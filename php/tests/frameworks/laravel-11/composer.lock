@@ -4,7 +4,7 @@
         "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
         "This file is @generated automatically"
     ],
-    "content-hash": "493f187e2322f83e578c7188f457a347",
+    "content-hash": "eebfc2dcce398ec4a2af3efe14cbf9b8",
     "packages": [
         {
             "name": "brick/math",
@@ -2398,11 +2398,11 @@
         },
         {
             "name": "litebackup/sdk",
-            "version": "1.10.0",
+            "version": "1.10.1",
             "dist": {
                 "type": "path",
                 "url": "../../..",
-                "reference": "286ec57dcf22bb41b68dad4f00a0cff240b0e8dd"
+                "reference": "aaf391d65eac319fa5fe56ce9608d411fc815e14"
             },
             "require": {
                 "ext-json": "*",
