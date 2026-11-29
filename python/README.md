@@ -5,11 +5,11 @@ and bucket. Python 3.11 or later on Linux or macOS.
 
 ```sh
 pip install litebackup
-export LITEBACKUP_API_KEY='JOIN_TOKEN@your-instance.litebackup.cloud'
+export LITEBACKUP_API_KEY='litebackup_join_<id>_<secret>@your-instance.litebackup.cloud'
 ```
 
 `LITEBACKUP_API_KEY` is the value from **Machines → Add machine**, or an API
-key followed by @ and your server address. Wheels for
+key (`litebackup_key_<id>_<secret>`), followed by @ and your server address. Wheels for
 Linux (glibc and musl) and macOS, on x64 and arm64, include the `litebackup`
 client, which the SDK starts on first use. On other platforms pip installs
 the source package, which uses an installed `litebackup` command: install it
@@ -53,6 +53,20 @@ with Litebackup() as litebackup:
 background. Call it on every start: the same path and settings return the
 saved rule, and other settings raise `LitebackupError` with code `rule_exists` and
 the saved rule in `details["rule"]`.
+
+Every failure is one `LitebackupError` with `code`, `message`, `status`,
+`request_id` (to quote when reporting a problem, or `None`), `field` (the
+request field at fault, or `None`), and `details`:
+
+```python
+from litebackup import Litebackup, LitebackupError
+
+with Litebackup() as litebackup:
+    try:
+        litebackup.databases.get("missing")
+    except LitebackupError as error:
+        print(error.code, error.request_id, error.field)
+```
 
 | Integration | Extra | Use |
 | --- | --- | --- |

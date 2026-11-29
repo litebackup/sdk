@@ -16,6 +16,8 @@ use crate::{MINIMUM_DAEMON_VERSION, VERSION};
 pub(crate) const SDK_VERSION_HEADER: &str = "litebackup-sdk-version";
 /// The daemon's version, on every answer.
 pub(crate) const CLIENT_VERSION_HEADER: &str = "litebackup-client-version";
+/// The response header with the ID of the request, to quote in a report.
+pub(crate) const REQUEST_ID_HEADER: &str = "litebackup-request-id";
 /// Added to a call's server-side timeout for its client-side deadline, so the
 /// daemon's own `timeout` answer arrives first.
 pub(crate) const DEADLINE_GRACE: Duration = Duration::from_secs(30);
@@ -251,35 +253,51 @@ pub(crate) fn check_daemon_version(client_version: &str, session: Option<&str>) 
         ErrorCode::DAEMON_UNSUPPORTED,
         format!(
             "the litebackup daemon {reported}, and this SDK needs {MINIMUM_DAEMON_VERSION} or later. \
-             Stop it with `{drain}` so the next call starts the new binary, \
-             or restart the service if `litebackup install service` runs it"
+             A release before 1.9.0 is not upgraded in place: stop the daemon with `{drain}`, \
+             or stop the service if `litebackup install service` runs it; \
+             set up a 1.9.0 server with a new data directory and a new, empty bucket; \
+             then install litebackup 1.9.0 here, delete the session's state directory, \
+             and join the new server with `litebackup up`"
         ),
     ))
 }
 
-/// The error of a non-200 answer: a JSON object's code verbatim, its message,
-/// and its other fields as details; anything else is `http_<status>` with
-/// the trimmed text, or a code-less object's message.
-pub(crate) fn response_error(status: u16, body: &[u8]) -> Error {
+/// The error of a non-200 answer. A JSON object gives its `request_id` (else
+/// the response header's) and its `field`, with or without a code; with a
+/// string code it gives that code verbatim, its message, and its other
+/// fields that are not null as details. Anything else is `http_<status>`
+/// with the trimmed text, or a code-less object's message.
+pub(crate) fn response_error(status: u16, header_request_id: Option<&str>, body: &[u8]) -> Error {
     let text = String::from_utf8_lossy(body);
-    let fallback = || Error::new(format!("http_{status}"), text.trim().to_owned()).with_status(status);
+    let header_request_id = header_request_id.filter(|id| !id.is_empty()).map(str::to_owned);
+    let fallback = Error::new(format!("http_{status}"), text.trim().to_owned()).with_status(status);
     let Ok(Value::Object(mut fields)) = serde_json::from_str::<Value>(&text) else {
-        return fallback();
+        return fallback.with_request_id(header_request_id);
     };
     let code = fields.remove("code");
     let message = match fields.remove("message") {
         Some(Value::String(message)) => Some(message),
         _ => None,
     };
-    match code {
+    let request_id = match fields.remove("request_id") {
+        Some(Value::String(id)) if !id.is_empty() => Some(id),
+        _ => header_request_id,
+    };
+    let field = match fields.remove("field") {
+        Some(Value::String(field)) => Some(field),
+        _ => None,
+    };
+    let error = match code {
         Some(Value::String(code)) if !code.is_empty() => {
+            fields.retain(|_, value| !value.is_null());
             Error::new(code, message.unwrap_or_default()).with_status(status).with_details(fields)
         }
         _ => match message {
             Some(message) => Error::new(format!("http_{status}"), message).with_status(status),
-            None => fallback(),
+            None => fallback,
         },
-    }
+    };
+    error.with_request_id(request_id).with_field(field)
 }
 
 /// Decodes a 200 answer, or fails with `invalid_response`.
@@ -297,6 +315,19 @@ pub(crate) fn page_limit(limit: Option<u32>) -> Result<String> {
         Some(_) => Err(Error::invalid_argument("the limit must be from 1 to 1000")),
     }
 }
+
+/// The query of a list page: its cursor, when there is one, and its limit.
+pub(crate) fn page_query(cursor: Option<&str>, limit: Option<u32>) -> Result<Vec<(&'static str, String)>> {
+    let mut query = vec![("limit", page_limit(limit)?)];
+    if let Some(cursor) = cursor.filter(|cursor| !cursor.is_empty()) {
+        query.push(("cursor", cursor.to_owned()));
+    }
+    Ok(query)
+}
+
+/// The page size of the list calls that read every page: the most a page
+/// holds.
+pub(crate) const LIST_PAGE_LIMIT: u32 = 1000;
 
 /// Errors that end an event watch instead of being retried.
 pub(crate) fn ends_watch(error: &Error) -> bool {
@@ -316,7 +347,7 @@ mod tests {
     use std::cmp::Ordering;
 
     #[test]
-    fn versions_compare_by_number_and_ignore_suffixes() {
+    fn versions_compare_numbers_and_ignore_suffixes() {
         assert_eq!(compare_versions("1.10.0", "1.9.9"), Ordering::Greater);
         assert_eq!(compare_versions("1.1.0-rc.1", "1.1.0"), Ordering::Equal);
         assert_eq!(compare_versions("1.1", "1.1.0"), Ordering::Equal);
@@ -336,13 +367,39 @@ mod tests {
     }
 
     #[test]
-    fn errors_keep_unknown_codes_and_fall_back_to_the_status() {
-        let error = response_error(503, br#"{"code":"bucket_unreachable","message":"m","extra":1}"#);
+    fn errors_preserve_unknown_codes_and_fall_back_to_the_status() {
+        let error = response_error(
+            503,
+            None,
+            br#"{"code":"bucket_unreachable","message":"m","request_id":"r1","field":"x","extra":1}"#,
+        );
         assert_eq!((error.code(), error.message(), error.status()), ("bucket_unreachable", "m", 503));
         assert_eq!(error.details().get("extra"), Some(&Value::from(1)));
-        let error = response_error(502, b"  <html>bad gateway</html>\n");
+        assert_eq!((error.request_id(), error.field()), (Some("r1"), Some("x")));
+        assert!(error.details().get("request_id").is_none() && error.details().get("field").is_none());
+        let error = response_error(502, Some("req-1"), b"  <html>bad gateway</html>\n");
         assert_eq!((error.code(), error.message()), ("http_502", "<html>bad gateway</html>"));
-        let error = response_error(500, br#"{"message":"no code"}"#);
+        assert_eq!((error.request_id(), error.field()), (Some("req-1"), None));
+        let error = response_error(500, None, br#"{"message":"no code"}"#);
         assert_eq!((error.code(), error.message()), ("http_500", "no code"));
+    }
+
+    #[test]
+    fn an_object_without_a_code_has_its_request_id_and_field() {
+        let error = response_error(500, Some("header-id"), br#"{"code":7,"request_id":"r1","field":"path"}"#);
+        assert_eq!(error.code(), "http_500");
+        assert_eq!((error.request_id(), error.field()), (Some("r1"), Some("path")));
+        assert!(error.details().is_empty());
+        let error = response_error(500, Some("header-id"), br#"{"message":"m","request_id":""}"#);
+        assert_eq!(error.request_id(), Some("header-id"));
+        let error = response_error(500, None, br#"{"message":"m","request_id":""}"#);
+        assert_eq!(error.request_id(), None);
+    }
+
+    #[test]
+    fn details_leave_null_fields_out() {
+        let error = response_error(404, None, br#"{"code":"not_found","message":"m","rule":null,"other":0}"#);
+        assert_eq!(error.details().get("rule"), None);
+        assert_eq!(error.details().get("other"), Some(&Value::from(0)));
     }
 }

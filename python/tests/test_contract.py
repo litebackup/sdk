@@ -10,9 +10,10 @@ import inspect
 import json
 import os
 import re
-from collections.abc import Callable, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
 from datetime import datetime
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
@@ -23,16 +24,19 @@ from litebackup import (
     AsyncLitebackup,
     DatabaseStatus,
     ErrorCode,
+    Event,
     LeaseCleanupError,
     Litebackup,
     LitebackupError,
     ReleaseResult,
     ShutdownResult,
+    Writer,
 )
 from litebackup._binary import litebackup_binary
 from litebackup._credential import credential_type
 from litebackup._decode import decode
 from litebackup._foreground import start_failure
+from litebackup._generated import models
 
 from .contract_daemon import ContractDaemon, Received, Reply
 
@@ -85,8 +89,10 @@ def operation_call(operation: str, args: dict[str, Any]) -> tuple[str, str, list
 
     group, _, method = operation.partition(".")
     positional: list[Any] = []
-    if operation in ("session.status", "databases.page"):
+    if operation == "session.status":
         pass_keywords("after", "limit")
+    elif operation == "databases.page":
+        pass_keywords("cursor", "limit")
     elif operation == "session.shutdown":
         pass_keywords("durability")
         pass_keywords("timeout", convert=duration)
@@ -134,7 +140,7 @@ def operation_call(operation: str, args: dict[str, Any]) -> tuple[str, str, list
         positional = [args["prefix"]]
         keyword["directory"] = args.get("directory")
     elif operation == "events.page":
-        pass_keywords("after", "limit")
+        pass_keywords("after", "cursor", "limit")
         pass_keywords("wait", convert=duration)
     elif operation not in ("rules.list", "replicas.list"):
         raise AssertionError(f"no Python mapping for {operation}")
@@ -185,7 +191,7 @@ def daemons() -> Iterator[list[ContractDaemon]]:
         daemon.close()
 
 
-def start_daemon(daemons: list[ContractDaemon], reply: Callable[[Received], Reply], client_version: str | None = "1.6.0") -> ContractDaemon:
+def start_daemon(daemons: list[ContractDaemon], reply: Callable[[Received], Reply], client_version: str | None = "1.9.0") -> ContractDaemon:
     daemon = ContractDaemon(reply, client_version)
     daemons.append(daemon)
     return daemon
@@ -218,17 +224,21 @@ async def test_requests(name: str, client_mode: str, cwd: str, daemons: list[Con
 async def test_errors(name: str, client_mode: str, daemons: list[ContractDaemon]) -> None:
     fixture = read_fixture("errors", name)
     response = fixture["response"]
-    daemon = start_daemon(daemons, lambda _received: (response["status"], response["content_type"], response["body"].encode()))
+    daemon = start_daemon(
+        daemons, lambda _received: (response["status"], response["content_type"], response["body"].encode(), response.get("headers", {}))
+    )
     client = make_client(client_mode, daemon)
     try:
         with pytest.raises(LitebackupError) as raised:
             await invoke(client, "rules.list", {})
         expected = fixture["expect"]
         error = raised.value
-        assert (error.code, error.message, error.status, error.details) == (
+        assert (error.code, error.message, error.status, error.request_id, error.field, error.details) == (
             expected["code"],
             expected["message"],
             expected["status"],
+            expected["request_id"],
+            expected["field"],
             expected["details"],
         )
         assert str(error) == f"{expected['code']}: {expected['message']}"
@@ -249,6 +259,8 @@ async def test_version(name: str, client_mode: str, daemons: list[ContractDaemon
             await connect(client)
         assert raised.value.code == fixture["expect"]["code"]
         assert MINIMUM_DAEMON_VERSION in raised.value.message and "litebackup drain" in raised.value.message
+        for phrase in fixture["expect"].get("message_contains", []):
+            assert phrase in raised.value.message
     finally:
         await close(client)
 
@@ -275,7 +287,31 @@ def iteration(client: Client, fixture: dict[str, Any]) -> Any:
         return client.databases.all_versions(args["name"], after=args.get("after", 0), limit=args.get("limit"))
     if operation == "events.watch":
         return client.events.watch(after=args.get("after", 0), wait=duration(args.get("wait")))
+    if operation in ("rules.list", "replicas.list"):
+        return listed(client, operation, fixture["item_key"])
     raise AssertionError(f"no Python mapping for {operation}")
+
+
+def listed_items(listing: Any, operation: str, key: str) -> list[Any]:
+    """What a list call that reads every page returned, as a pagination fixture's items."""
+    if operation == "rules.list":
+        return list(listing)
+    values = [prefix.prefix for prefix in listing.prefixes] + [replica.name for replica in listing.replicas]
+    return [SimpleNamespace(**{key: value}) for value in values]
+
+
+def listed(client: Any, operation: str, key: str) -> Any:
+    """Iterates what a list call returned, synchronously or not as the client is."""
+    group, _, method = operation.partition(".")
+    call = getattr(getattr(client, group), method)
+    if inspect.iscoroutinefunction(call):
+
+        async def async_items() -> AsyncIterator[Any]:
+            for item in listed_items(await call(), operation, key):
+                yield item
+
+        return async_items()
+    return iter(listed_items(call(), operation, key))
 
 
 def with_spent_cleanup(body: Any, expected: Any) -> Any:
@@ -564,9 +600,11 @@ def test_contract_credentials(name: str) -> None:
     if expect:
         with pytest.raises(LitebackupError) as raised:
             credential_type(fixture["api_key"])
-        assert raised.value.code == expect["code"]
-        secret = fixture["api_key"].strip().partition("@")[0]
-        assert not secret or secret not in raised.value.message
+        assert (raised.value.code, raised.value.message) == (expect["code"], expect["message"])
+        credential = fixture["api_key"].strip().rpartition("@")[0]
+        # The ID and the secret, litebackup_<type>_<id>_<secret>, are never repeated, whole or apart.
+        repeatable = [credential, *credential.split("_")[2:4]]
+        assert not [part for part in repeatable if part and part in raised.value.message]
         return
     assert credential_type(fixture["api_key"]) == fixture.get("type")
 
@@ -676,3 +714,38 @@ def test_override_under_a_file(tmp_path: Path) -> None:
     existing = tmp_path / "litebackup"
     existing.write_text("#!/bin/sh\n")
     assert start_failure(str(existing), NotADirectoryError()).code == fixture["interpreter_code"]
+
+
+def test_nullable_values() -> None:
+    """Null remains distinct from zero and empty values in shared responses."""
+    fixture = read_fixture("responses", "nullable-values")
+    absent = decode(Writer, fixture["null"]["writer"])
+    zero = decode(Writer, fixture["zero"]["writer"])
+    assert absent.lease_remaining_millis is None
+    assert absent.lock_acquired is None
+    assert zero.lease_remaining_millis == 0
+    assert zero.lock_acquired == datetime.fromisoformat("0001-01-01T00:00:00Z")
+    absent_event = decode(Event, fixture["null"]["event"])
+    zero_event = decode(Event, fixture["zero"]["event"])
+    assert (absent_event.name, absent_event.role, absent_event.path) == (None, None, None)
+    assert (zero_event.name, zero_event.role, zero_event.path) == ("", "", "")
+
+
+def test_nullable_response_families() -> None:
+    """Every generated nullable response family preserves null and present values."""
+    fixture = read_fixture("responses", "nullable-values")
+    for name, model_name in fixture["models"].items():
+        model = getattr(models, model_name)
+        absent = decode(model, fixture["null"][name])
+        zero = decode(model, fixture["zero"][name])
+        for field, absent_value in fixture["null"][name].items():
+            if absent_value is not None:
+                continue
+            assert getattr(absent, field) is None, (name, field)
+            actual = getattr(zero, field)
+            expected = fixture["zero"][name][field]
+            assert actual is not None, (name, field)
+            if isinstance(actual, datetime):
+                assert actual == datetime.fromisoformat(expected), (name, field)
+            elif not isinstance(expected, dict):
+                assert actual == expected, (name, field)

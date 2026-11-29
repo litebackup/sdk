@@ -53,10 +53,16 @@ func main() {
 				return err
 			}
 			defer tx.Rollback()
-			if _, err := tx.ExecContext(ctx, "CREATE TABLE IF NOT EXISTS steps (id INTEGER PRIMARY KEY, body TEXT NOT NULL)"); err != nil {
+			if _, err := tx.ExecContext(ctx, "CREATE TABLE IF NOT EXISTS steps "+
+				"(id INTEGER PRIMARY KEY, "+
+				"body TEXT NOT NULL)"); err != nil {
 				return err
 			}
-			if _, err := tx.ExecContext(ctx, "INSERT INTO steps (body) VALUES (?)", step); err != nil {
+			if _, err := tx.ExecContext(
+				ctx,
+				"INSERT INTO steps (body) VALUES (?)",
+				step,
+			); err != nil {
 				return err
 			}
 			return tx.Commit()

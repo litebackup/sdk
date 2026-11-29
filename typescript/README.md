@@ -105,6 +105,6 @@ await litebackup.backups.once(path);
 
 Every operation takes a `signal`; aborting stops the local wait, and the
 daemon may still finish. Errors are `LitebackupError` with `code`, `message`,
-`status`, and `details`. See the [SDK reference](https://github.com/litebackup/sdk/blob/main/docs/sdk-reference.md),
+`status`, `requestId`, `field`, and `details`. See the [SDK reference](https://github.com/litebackup/sdk/blob/main/docs/sdk-reference.md),
 [integrations](https://github.com/litebackup/sdk/blob/main/docs/sqlite-integrations.md), and
 [changelog](https://github.com/litebackup/sdk/blob/main/CHANGELOG.md).

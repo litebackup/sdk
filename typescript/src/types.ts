@@ -15,6 +15,7 @@ export const DatabaseStates = {
   retrying: "retrying",
   synced: "synced",
   waiting: "waiting",
+  offloading: "offloading",
   offloaded: "offloaded",
   stopped: "stopped",
   conflicted: "conflicted",
@@ -58,10 +59,10 @@ export type DrainFailure = Camelize<Schemas["DrainFailure"]>;
 export type ShutdownResult = Camelize<Schemas["ShutdownResult"]>;
 
 /** The SDK version sent with every call. */
-export const sdkVersion = "1.6.0";
+export const sdkVersion = "1.9.0";
 
 /** The oldest daemon this SDK talks to; connecting to an older one fails with daemon_unsupported. */
-export const minimumDaemonVersion = "1.6.0";
+export const minimumDaemonVersion = "1.9.0";
 
 /** Codes the SDK raises itself, with status 0, and the daemon codes worth matching. Other daemon codes are kept verbatim. */
 export const ErrorCode = {
@@ -110,10 +111,14 @@ export const ErrorCode = {
 
 /** Options for a LitebackupError beyond its code, message, and status. */
 export interface LitebackupErrorOptions {
-  /** The answer's fields besides code and message, under their wire names. */
+  /** The answer's fields besides code, message, request_id, and field whose values are not null, under their wire names. */
   details?: Record<string, unknown>;
   /** The underlying error. */
   cause?: unknown;
+  /** The ID of the failed request, to quote when reporting a problem. */
+  requestId?: string | null;
+  /** The request field at fault, when one is. */
+  field?: string | null;
 }
 
 /** Every failure the SDK throws: the daemon's answer, or an error the SDK raised itself with status 0. */
@@ -122,10 +127,15 @@ export class LitebackupError extends Error {
   readonly code: string;
   /** The HTTP status of the answer, or 0 for errors the SDK raised itself. */
   readonly status: number;
+  /** The ID of the failed request: the answer's request_id, else the Litebackup-Request-ID header, else null. Quote it when reporting a problem. */
+  readonly requestId: string | null;
+  /** The request field at fault, or null when the answer names none. */
+  readonly field: string | null;
   /**
-   * The answer's fields besides code and message, under their wire names,
-   * such as `rule` for rule_exists from backups.start(). For lease_cleanup_failed:
-   * step, name, path, and acquired or durability.
+   * The answer's fields besides code, message, request_id, and field whose
+   * values are not null, under their wire names, such as `rule` for
+   * rule_exists from backups.start(). For lease_cleanup_failed: step, name,
+   * path, and acquired or durability.
    */
   readonly details: Record<string, unknown>;
 
@@ -134,13 +144,16 @@ export class LitebackupError extends Error {
     this.name = "LitebackupError";
     this.code = code;
     this.status = status;
+    this.requestId = options.requestId ?? null;
+    this.field = options.field ?? null;
     this.details = options.details ?? {};
   }
 }
 
-/** Decodes a non-200 answer: a JSON object's code, message, and other fields, or http_<status> with the body's text. */
-export function responseError(status: number, body: string): LitebackupError {
-  const fallback = new LitebackupError(`http_${status}`, body.trim(), status);
+/** Decodes a non-200 answer: a JSON object's code, message, request_id, field, and other fields, or http_<status> with the body's text. headerRequestId is the Litebackup-Request-ID header, used when the body has no request_id. */
+export function responseError(status: number, body: string, headerRequestId?: string): LitebackupError {
+  const requestId = headerRequestId || null;
+  const fallback = new LitebackupError(`http_${status}`, body.trim(), status, { requestId });
   let decoded: unknown;
   try {
     decoded = JSON.parse(body);
@@ -150,11 +163,16 @@ export function responseError(status: number, body: string): LitebackupError {
   if (decoded === null || typeof decoded !== "object" || Array.isArray(decoded)) {
     return fallback;
   }
-  const { code, message, ...details } = decoded as Record<string, unknown>;
+  const { code, message, request_id: bodyRequestId, field, ...details } = decoded as Record<string, unknown>;
+  const options = {
+    requestId: typeof bodyRequestId === "string" && bodyRequestId ? bodyRequestId : requestId,
+    field: typeof field === "string" ? field : null,
+  };
   if (typeof code !== "string" || !code) {
-    return typeof message === "string" ? new LitebackupError(`http_${status}`, message, status) : fallback;
+    return typeof message === "string" ? new LitebackupError(`http_${status}`, message, status, options) : new LitebackupError(`http_${status}`, body.trim(), status, options);
   }
-  return new LitebackupError(code, typeof message === "string" ? message : "", status, { details });
+  const present = Object.fromEntries(Object.entries(details).filter(([, value]) => value !== null));
+  return new LitebackupError(code, typeof message === "string" ? message : "", status, { ...options, details: present });
 }
 
 /** Orders dotted numeric versions, ignoring any -suffix; unparsable parts count as zero. */

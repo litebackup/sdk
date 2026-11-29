@@ -1,14 +1,17 @@
 {
-  "description": "List replicas.",
+  "description": "List replicas, a page of the most the daemon returns at a time.",
   "operation": "replicas.list",
   "args": {},
   "request": {
     "method": "GET",
     "path": "/v1/replicas/list",
-    "query": {}
+    "query": {
+      "limit": "1000"
+    }
   },
   "response": {
     "prefixes": [],
-    "replicas": []
+    "replicas": [],
+    "next_cursor": null
   }
 }

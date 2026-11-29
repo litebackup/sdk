@@ -41,9 +41,21 @@ final class Replicas extends Group
         return $this->client->call(Wire::startPrefixReplica($prefix, $directory, $writeProtection));
     }
 
+    /** The prefix replicas and every replica on this machine, reading every page. */
     public function list(): ReplicaList
     {
-        return $this->client->call(Wire::listReplicas());
+        $prefixes = [];
+        $replicas = [];
+        $cursor = null;
+        while (true) {
+            $listing = $this->client->call(Wire::replicasPage($cursor));
+            array_push($prefixes, ...$listing->prefixes);
+            array_push($replicas, ...$listing->replicas);
+            if ($listing->nextCursor === null || $listing->nextCursor === '') {
+                return new ReplicaList($prefixes, $replicas, null);
+            }
+            $cursor = $listing->nextCursor;
+        }
     }
 
     /** @param string $name */

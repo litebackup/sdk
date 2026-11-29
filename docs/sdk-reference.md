@@ -82,8 +82,12 @@ bundles, then `litebackup` on `PATH`, then `~/.local/bin/litebackup`. Go,
 PHP, and Rust bundle none.
 
 Connecting fails with `daemon_unsupported` when the daemon is older than
-1.6.0, and the message says how to replace it: `litebackup drain --session
-NAME` stops it after a final sync, and the next call starts the new binary.
+1.9.0. 1.9.0 does not upgrade an earlier release in place, so the message
+says how to start afresh: stop the daemon with `litebackup drain --session
+NAME` (or stop the service `litebackup install service` set up), set up a
+1.9.0 server with a new data directory and a new, empty bucket, then install
+litebackup 1.9.0, delete the session's state directory, and join the new
+server with `litebackup up`.
 `close()` closes connections and stops watches; it never stops the daemon,
 its failovers, or its acquired databases.
 
@@ -109,11 +113,11 @@ a `Stream`.
 | --- | --- | --- | --- | --- | --- | --- |
 | `backups.start(path, options?)` | `backups.start(path, ...)` | `backups.start(path, ...)` | `backups->start(path, ...)` | `StartBackup(ctx, path, args)` | `backups().start(path, options)` | The rule is saved. Idempotent; other settings fail with `rule_exists` |
 | `backups.stop(name)` | `backups.stop(name)` | `backups.stop(name)` | `backups->stop(name)` | `StopBackup(ctx, name)` | `backups().stop(name)` | A single-file backup stopped |
-| `rules.list()` / `rules.stop(id)` | `rules.list()` / `rules.stop(id)` | `rules.list()` / `rules.stop(id)` | `rules->list()` / `rules->stop(id)` | `BackupRules(ctx)` / `StopBackupRule(ctx, id)` | `rules().list()` / `rules().stop(id)` | Saved rules; a whole rule stopped |
+| `rules.list()` / `rules.stop(id)` | `rules.list()` / `rules.stop(id)` | `rules.list()` / `rules.stop(id)` | `rules->list()` / `rules->stop(id)` | `BackupRules(ctx)` / `StopBackupRule(ctx, id)` | `rules().list()` / `rules().stop(id)` | Saved rules, every page read; a whole rule stopped |
 | `backups.once(path, options?)` | `backups.once(path, ...)` | `backups.once(path, ...)` | `backups->once(path, ...)` | `Backup(ctx, path, args)` | `backups().once(path, options)` | A foreground job is acknowledged at its `wait` |
 | `replicas.start(name, options?)` | `replicas.start(name, ...)` | `replicas.start(name, ...)` | `replicas->start(name, ...)` | `Replicate(ctx, name, args)` | `replicas().start(name, options)` | The first local version is available |
 | `replicas.startPrefix(prefix, { directory })` | `replicas.start_prefix(prefix, directory=)` | `replicas.start_prefix(prefix, directory:)` | `replicas->startPrefix(prefix, directory:)` | `ReplicatePrefix(ctx, prefix, args)` | `replicas().start_prefix(prefix, directory, options)` | The namespace is registered; files download in the background |
-| `replicas.list()`, `stop(name)`, `stopPrefix(prefix, directory)` | `replicas.list()`, `stop(name)`, `stop_prefix(prefix, directory=)` | `replicas.list()`, `stop(name)`, `stop_prefix(prefix, directory:)` | `replicas->list()`, `stop(name)`, `stopPrefix(prefix, directory:)` | `Replicas`, `StopReplica`, `StopReplicaPrefix` | `replicas().list()`, `stop(name)`, `stop_prefix(prefix, directory)` | Replicas; files stay when stopped |
+| `replicas.list()`, `stop(name)`, `stopPrefix(prefix, directory)` | `replicas.list()`, `stop(name)`, `stop_prefix(prefix, directory=)` | `replicas.list()`, `stop(name)`, `stop_prefix(prefix, directory:)` | `replicas->list()`, `stop(name)`, `stopPrefix(prefix, directory:)` | `Replicas`, `StopReplica`, `StopReplicaPrefix` | `replicas().list()`, `stop(name)`, `stop_prefix(prefix, directory)` | Prefix replicas and replicas, every page read; files stay when stopped |
 | `databases.restore(name, { path, version?, time?, umask? })` | `databases.restore(name, path=, version=, time=, umask=)` | `databases.restore(name, path:, version:, time:, umask:)` | `databases->restore(name, path:, version:, time:, umask:)` | `Restore(ctx, name, args)` | `databases().restore(name, path, options)` | A new file is written and checked; an existing file is never replaced. It gets 0666 less `umask`, this process's umask when omitted |
 | `databases.revert(name, { version?, time? })` | `databases.revert(name, version=, time=)` | `databases.revert(name, version:, time:)` | `databases->revert(name, version:, time:)` | `Revert(ctx, name, args)` | `databases().revert(name, options)` | To roll back: the content of `version`, or of the newest version at or before `time`, is a new head, one past the current head, and every later version stays restorable. Only on the machine that writes the database, with its file closed (`still_open` otherwise); a replica or a failover standby is `invalid_argument`, and a file holding writes the server lacks is `conflict`, left untouched. The daemon takes the write lock when it does not hold it and gives it back once the new head is synced; when that sync fails for any reason but a lost lock or a refused file, which are final, it keeps the lock and syncs again on its own, so release an acquired database afterwards; writes an app makes meanwhile sync before a lock it took goes back, and a file still open keeps it (`still_open`, or `changed` when it changes during every sync) |
 | `databases.versions(name, options?)` | `databases.versions(name, ...)` | `databases.versions(name, ...)` | `databases->versions(name, ...)` | `Versions(ctx, name, args)` | `databases().versions(name, options)` | Restorable versions, oldest first |
@@ -126,10 +130,10 @@ a `Stream`.
 | `databases.writer(name)` | `databases.writer(name)` | `databases.writer(name)` | `databases->writer(name)` | `Writer(ctx, name)` | `databases().writer(name)` | The writer's machine and lease |
 | `databases.get(name)` | `databases.get(name)` | `databases.get(name)` | `databases->get(name)` | `Database(ctx, name)` | `databases().get(name)` | One database's status |
 | `databases.sync(name)` | `databases.sync(name)` | `databases.sync(name)` | `databases->sync(name)` | `Sync(ctx, name)` | `databases().sync(name)` | The server acknowledged a sync; a released acquired database does not sync and is `invalid_argument` |
-| `databases.list()` / `page()` / `all()` | `databases.list()` / `page()` / `all()` | `databases.list()` / `page()` / `all()` | `databases->list()` / `page()` / `all()` | `Databases` / `DatabasesPage` / `AllDatabases` | `databases().list()` / `page(options)` / `all()` | Every database on this machine: all at once, a page, or one at a time |
+| `databases.list()` / `page()` / `all()` | `databases.list()` / `page()` / `all()` | `databases.list()` / `page()` / `all()` | `databases->list()` / `page()` / `all()` | `Databases` / `DatabasesPage` / `AllDatabases` | `databases().list()` / `page(options)` / `all()` | Every database on this machine: all at once, a page (pass its `next_cursor` as `cursor` to continue), or one at a time |
 | `failovers.start(path, options?)` | `failovers.start(path, ...)` | `failovers.start(path, ...)` | `failovers->start(path, ...)` | `StartFailover(ctx, path, args)` | `failovers().start(path, options)` | This machine is the origin or holds a replica |
 | `events.watch(options?)` | `events.watch(...)` | `events.watch(...)` | `events->watch(...)` | `WatchEvents(ctx, args)` | `events().watch(options)` | Events as they happen; failed long-polls are retried, and `cursor_expired` ends the watch |
-| `events.page(options?)` | `events.page(...)` | `events.page(...)` | `events->page(...)` | `Events(ctx, args)` | `events().page(options)` | One page of events |
+| `events.page(options?)` | `events.page(...)` | `events.page(...)` | `events->page(...)` | `Events(ctx, args)` | `events().page(options)` | One page of events, after an event ID (`after`) or after a page (`cursor`, its `next_cursor`) |
 | `session.status(options?)` | `session.status(...)` | `session.status(...)` | `session->status(...)` | `Status(ctx)` / `StatusPage` | `session().status(options)` | The session, its server, and a page of databases |
 | `session.shutdown(options?)` | `session.shutdown(...)` | `session.shutdown(...)` | `session->shutdown(...)` | `Shutdown(ctx, args)` | `session().shutdown(options)` | Every database final-synced and released, and the daemon stopped; each one that could not be is in `failures`, as is an acquired copy whose file holds writes the server lacks or is open again (`changed`, `still_open`) unless `durability` is `none`, and the daemon then runs on |
 
@@ -221,13 +225,18 @@ requests. Replica options are `path`, `writeProtection` (`lock`, `detect`, or
 server and bucket hold (`syncedServer`, with the `time` the server took it,
 and `syncedCloud`, with the time it was `archived`), `localChanged`,
 `acquired`, and diagnostics such as `error`. States are `pending`,
-`syncing`, `retrying`, `synced`, `waiting`, `offloaded`, `stopped`,
+`syncing`, `retrying`, `synced`, `waiting`, `offloading`, `offloaded`, `stopped`,
 `conflicted`, and `error`. A backup or failover origin is `pending` while it
 holds no write lock, as after a start or a drain, until a sync takes it. A
 `retrying` origin's `error` says why and `nextRetry` when the next attempt
 runs. A backup or failover origin is `synced` while the
 server holds every change seen, and `syncing` again from its next change; an
 acquired database is `syncing` until it is released, then `synced`.
+`offloading` means removal or its recovery is unfinished; the local file is
+not claimed present. Status remains available for every database while an
+offload runs or awaits recovery. `offloaded` means removal is complete.
+A rule pool acquires either state before opening its file, finishing recovery
+and bringing the copy back as needed.
 Five states have a timestamp of the same name: `syncing`, when the first
 change the server lacks was seen; `retrying`, when the current run of failed
 syncs began; `pending`, when the origin was left without its write lock;
@@ -272,7 +281,7 @@ try {
 | `launch_failed` | SDK | `litebackup launch` failed |
 | `drain_required` | SDK | `litebackup launch` refused another credential while the client holds write locks; shut down with the current one first |
 | `connection_failed` | SDK | The socket refused or dropped the connection |
-| `daemon_unsupported` | SDK | The daemon is older than 1.6.0 |
+| `daemon_unsupported` | SDK | The daemon is older than 1.9.0 |
 | `cancelled` | SDK | The caller cancelled; the daemon may still finish |
 | `timeout` | SDK or daemon | The operation's timeout ran out |
 | `closed` | SDK | The client was closed |
@@ -316,6 +325,13 @@ answered. Once the daemon answers again, the failover reads its role and
 reports it. A stopped failover is `unknown` too. The
 [contract](sdk-contract.md#failover-roles) has the exact rules.
 
+For write routing, check the local origin role, ask for the current writer with a short
+deadline, then check the local role again. Require an active lease held by this
+machine with enough time left for the load balancer to remove it. During a
+partition the old origin can still commit local writes. Background workers need
+the same check, and in-flight requests can still finish. The [routing example](https://litebackup.com/failover)
+includes the probe and load balancer settings.
+
 The refusal callback (`OnDenied`, `on_denied`, `onDenied`, the
 TypeScript `denied` listener, or Rust's `FailoverNotice::Denied`) hears the daemon's message when it refused this machine's file and
 the failover stays conflicted there: a file that differs from the server head when this
@@ -339,9 +355,9 @@ unless `discardLocal` asked for the head in its place.
 
 ## Release compatibility
 
-The SDKs and the litebackup client share one release version, 1.6.0. An SDK
-refuses a client older than 1.6.0 with `daemon_unsupported`, and the client
-answers an SDK older than 1.6.0 with 426 `sdk_unsupported`. A server that needs
+The SDKs and the litebackup client share one release version, 1.9.0. An SDK
+refuses a client older than 1.9.0 with `daemon_unsupported`, and the client
+answers an SDK older than 1.9.0 with 426 `sdk_unsupported`. A server that needs
 a newer client on the machine is refused with `client_unsupported`. Keep the
 npm package, wheel, gem, or Composer package, the Go module, the Rust
 crate's tag, and the client binary at the same version.

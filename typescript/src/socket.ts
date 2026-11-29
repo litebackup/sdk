@@ -19,10 +19,34 @@ export interface SocketRequest {
 
 /**
  * Sends one HTTP request over a unix socket and reads the whole response.
- * The client API answers small JSON documents, so buffering is fine.
+ * The client API answers small JSON documents, so buffering is fine. A GET
+ * whose reused pooled connection turns out to be closed before any answer
+ * arrives is sent once more, on a new connection: the request never reached
+ * the daemon. Nothing else is ever sent twice.
  */
-export function socketFetch(options: SocketRequest): Promise<SocketResponse> {
+export async function socketFetch(options: SocketRequest): Promise<SocketResponse> {
+  const first: Attempt = { newConnection: false, foundClosed: false };
+  try {
+    return await send(options, first);
+  } catch (error) {
+    if (!first.foundClosed || options.method !== "GET" || options.signal?.aborted) throw error;
+    return send(options, { newConnection: true, foundClosed: false });
+  }
+}
+
+/** One sending of a request: whether it takes a new connection, and whether its reused pooled connection was found closed before any answer. */
+interface Attempt {
+  newConnection: boolean;
+  foundClosed: boolean;
+}
+
+/** Socket error codes of a connection the daemon closed while it sat idle in the pool. */
+const closedConnectionCodes = new Set(["ECONNRESET", "EPIPE"]);
+
+/** Sends the request once and records in attempt whether a reused connection was found closed. */
+function send(options: SocketRequest, attempt: Attempt): Promise<SocketResponse> {
   return new Promise((resolve, reject) => {
+    let answered = false;
     const outgoing = request(
       {
         socketPath: options.socketPath,
@@ -33,8 +57,10 @@ export function socketFetch(options: SocketRequest): Promise<SocketResponse> {
           ...(options.body === undefined ? {} : { "content-type": "application/json", "content-length": Buffer.byteLength(options.body) }),
         },
         signal: options.signal,
+        ...(attempt.newConnection ? { agent: false } : {}),
       },
       (incoming) => {
+        answered = true;
         const chunks: Buffer[] = [];
         incoming.on("data", (chunk: Buffer) => chunks.push(chunk));
         incoming.on("error", reject);
@@ -55,7 +81,10 @@ export function socketFetch(options: SocketRequest): Promise<SocketResponse> {
         });
       },
     );
-    outgoing.on("error", reject);
+    outgoing.on("error", (error: NodeJS.ErrnoException) => {
+      attempt.foundClosed = !answered && outgoing.reusedSocket && closedConnectionCodes.has(error.code ?? "");
+      reject(error);
+    });
     if (options.body !== undefined) {
       outgoing.write(options.body);
     }

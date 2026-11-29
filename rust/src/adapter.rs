@@ -6,7 +6,7 @@ use std::path::Path;
 
 use crate::error::BoxError;
 
-/// Opens and closes one kind of database connection for a
+/// Opens and closes one type of database connection for a
 /// [`Pool`](crate::Pool). The crate has adapters for rusqlite (feature
 /// `rusqlite`) and sqlx (feature `sqlx`); implement it for another driver:
 ///

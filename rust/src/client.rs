@@ -161,7 +161,7 @@ impl ClientBuilder {
         let probe = Call::get("/v1/status/show", vec![("limit", "1".to_owned())]);
         let answer = client.exchange(&probe).await?;
         if answer.status != 200 {
-            return Err(wire::response_error(answer.status, &answer.body));
+            return Err(wire::response_error(answer.status, answer.request_id.as_deref(), &answer.body));
         }
         wire::check_daemon_version(&client.client_version(), client.session_name())?;
         Ok(client)
@@ -337,7 +337,7 @@ impl Client {
     pub(crate) async fn call<T: DeserializeOwned>(&self, call: Call) -> Result<T> {
         let answer = self.exchange(&call).await?;
         if answer.status != 200 {
-            return Err(wire::response_error(answer.status, &answer.body));
+            return Err(wire::response_error(answer.status, answer.request_id.as_deref(), &answer.body));
         }
         wire::decode_answer(call.path, &answer.body)
     }
@@ -360,7 +360,9 @@ impl Client {
                 None => request.await,
             };
             answer.map_err(|failure| match failure {
-                TransportFailure::Connection(message) => Error::new(ErrorCode::CONNECTION_FAILED, message),
+                TransportFailure::Connection { message, source } => {
+                    Error::new(ErrorCode::CONNECTION_FAILED, message).with_source(source)
+                }
                 TransportFailure::TooLarge => {
                     Error::new(ErrorCode::INVALID_RESPONSE, "the daemon's answer is too large")
                 }

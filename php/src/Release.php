@@ -19,7 +19,7 @@ final class Release
      * padding, as the litebackup command checks them.
      */
     public const RELEASE_KEYS = [
-        '01a1ead6-4b94-79ca-81f4-3a67c112bc0b' => 't3C_3l71PimyhkPZOzJ_Xi4dOuHJ1CmSdDZ8lTm0vNI',
+        '01a21b80-c106-7d2a-ab03-c305fbb7d46f' => 'iUAcapVFbnp7ojjxLMff2rnx4XZR5wLfLhnjoJY1hhI',
     ];
     public const COMMAND_PACKAGE = 'cli';
     public const STABLE_CHANNEL = 'stable';

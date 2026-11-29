@@ -14,9 +14,9 @@ use std::path::PathBuf;
 
 use futures_util::StreamExt as _;
 use litebackup::{
-    AcquireOptions, BackupOptions, Client, DatabaseStatus, Durability, Error, EventsOptions, OffloadOptions,
-    PageOptions, PrefixReplicaOptions, ReleaseOptions, ReleaseResult, ReplicaOptions, RestoreOptions, RevertOptions,
-    ShutdownOptions, VersionsOptions, WatchOptions, WriteProtection,
+    AcquireOptions, BackupOptions, Client, DatabasePageOptions, DatabaseStatus, Durability, Error, EventsOptions,
+    OffloadOptions, PageOptions, PrefixReplicaOptions, ReleaseOptions, ReleaseResult, ReplicaOptions, RestoreOptions,
+    RevertOptions, ShutdownOptions, VersionsOptions, WatchOptions, WriteProtection,
 };
 use serde_json::{Map, Value, json};
 use support::{Answer, FakeDaemon, client_to, duration, fixture_names, read_fixture, skip_reason};
@@ -87,7 +87,7 @@ async fn invoke(client: &Client, operation: &str, args: &Map<String, Value>) -> 
         "rules.list" => to_json(client.rules().list().await?),
         "rules.stop" => to_json(client.rules().stop(&args.required_text("id")).await?),
         "databases.get" => to_json(client.databases().get(&name).await?),
-        "databases.page" => to_json(client.databases().page(page_options(&args)).await?),
+        "databases.page" => to_json(client.databases().page(database_page_options(&args)).await?),
         "databases.sync" => to_json(client.databases().sync(&name).await?),
         "databases.writer" => to_json(client.databases().writer(&name).await?),
         "databases.offload" => {
@@ -151,6 +151,7 @@ async fn invoke(client: &Client, operation: &str, args: &Map<String, Value>) -> 
         "events.page" => {
             let mut options = EventsOptions::default();
             options.after = args.integer("after").unwrap_or(0);
+            options.cursor = args.text("cursor");
             options.wait = args.duration("wait");
             options.limit = args.count("limit");
             to_json(client.events().page(options).await?)
@@ -170,6 +171,13 @@ async fn invoke(client: &Client, operation: &str, args: &Map<String, Value>) -> 
 fn page_options(args: &Arguments<'_>) -> PageOptions {
     let mut options = PageOptions::default();
     options.after = args.text("after");
+    options.limit = args.count("limit");
+    options
+}
+
+fn database_page_options(args: &Arguments<'_>) -> DatabasePageOptions {
+    let mut options = DatabasePageOptions::default();
+    options.cursor = args.text("cursor");
     options.limit = args.count("limit");
     options
 }
@@ -194,6 +202,24 @@ async fn listed_items(
     limit: Option<usize>,
 ) -> (Vec<Value>, Option<Error>) {
     let arguments = Arguments(args);
+    // A list call that reads every page answers once, with every entry.
+    let listed = match operation {
+        "rules.list" => Some(client.rules().list().await.map(|rules| rules.into_iter().map(to_json).collect())),
+        "replicas.list" => Some(client.replicas().list().await.map(|list| {
+            let prefixes = list.prefixes.into_iter().map(|prefix| prefix.prefix);
+            prefixes
+                .chain(list.replicas.into_iter().map(|replica| replica.name))
+                .map(|name| json!({ "name": name }))
+                .collect()
+        })),
+        _ => None,
+    };
+    if let Some(listed) = listed {
+        return match listed {
+            Ok(items) => (items, None),
+            Err(error) => (Vec::new(), Some(error)),
+        };
+    }
     let stream = match operation {
         "databases.all" => client.databases().all().map(|item| item.map(to_json)).boxed(),
         "databases.versions" => client
@@ -281,12 +307,17 @@ async fn error_fixtures_decode_the_daemons_answer() {
         let fixture = read_fixture("errors", &name);
         let response = &fixture["response"];
         let status = u16::try_from(response["status"].as_u64().expect("a status")).expect("an HTTP status");
-        let answer = Answer::text(
+        let mut answer = Answer::text(
             "/v1/backup-rules/list",
             status,
             response["content_type"].as_str().expect("a content type"),
             response["body"].as_str().expect("a body"),
         );
+        if let Some(headers) = response["headers"].as_object() {
+            for (header, value) in headers {
+                answer = answer.header(header, value.as_str().expect("a header value"));
+            }
+        }
         let daemon = FakeDaemon::start(vec![answer]);
         let client = client_to(&daemon).await;
         let operation = fixture["operation"].as_str().expect("an operation");
@@ -295,6 +326,8 @@ async fn error_fixtures_decode_the_daemons_answer() {
         assert_eq!(error.code(), expected["code"].as_str().expect("a code"), "errors/{name}");
         assert_eq!(error.message(), expected["message"].as_str().expect("a message"), "errors/{name}");
         assert_eq!(u64::from(error.status()), expected["status"].as_u64().expect("a status"), "errors/{name}");
+        assert_eq!(error.request_id(), expected["request_id"].as_str(), "errors/{name}");
+        assert_eq!(error.field(), expected["field"].as_str(), "errors/{name}");
         assert_eq!(&Value::Object(error.details().clone()), &expected["details"], "errors/{name}");
     }
 }
@@ -318,6 +351,10 @@ async fn version_fixtures_accept_or_deny_the_daemon() {
             "version/{name}"
         );
         assert!(error.message().contains(litebackup::MINIMUM_DAEMON_VERSION), "version/{name}: {error}");
+        for phrase in fixture["expect"]["message_contains"].as_array().into_iter().flatten() {
+            let phrase = phrase.as_str().expect("a phrase");
+            assert!(error.message().contains(phrase), "version/{name}: {error} does not say {phrase}");
+        }
     }
 }
 
@@ -413,4 +450,22 @@ fn release_offloaded_says_when_it_removed_the_file() {
     assert_eq!(offloaded.offloaded, Some(fixture_time("2026-11-15T09:32:00Z")));
     let no_offload: ReleaseResult = answer("release-no-offload");
     assert_eq!(no_offload.offloaded, None);
+}
+
+#[test]
+fn nullable_values_preserve_zero_and_empty() {
+    let fixture = read_fixture("responses", "nullable-values");
+    let absent: litebackup::Writer = serde_json::from_value(fixture["null"]["writer"].clone()).unwrap();
+    let zero: litebackup::Writer = serde_json::from_value(fixture["zero"]["writer"].clone()).unwrap();
+    assert_eq!(absent.lease_remaining_millis, None);
+    assert_eq!(absent.lock_acquired, None);
+    assert_eq!(zero.lease_remaining_millis, Some(0));
+    assert_eq!(zero.lock_acquired, Some(fixture_time("0001-01-01T00:00:00Z")));
+    let absent_event: litebackup::Event = serde_json::from_value(fixture["null"]["event"].clone()).unwrap();
+    let zero_event: litebackup::Event = serde_json::from_value(fixture["zero"]["event"].clone()).unwrap();
+    assert_eq!((absent_event.name, absent_event.role, absent_event.path), (None, None, None));
+    assert_eq!(
+        (zero_event.name, zero_event.role, zero_event.path),
+        (Some(String::new()), Some(String::new()), Some(String::new()))
+    );
 }

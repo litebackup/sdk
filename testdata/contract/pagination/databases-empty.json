@@ -9,14 +9,14 @@
         "method": "GET",
         "path": "/v1/databases/list",
         "query": {
-          "after": "",
           "limit": "100"
         }
       },
       "response": {
         "status": 200,
         "body": {
-          "databases": []
+          "databases": [],
+          "next_cursor": null
         }
       }
     }

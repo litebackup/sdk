@@ -11,7 +11,7 @@ import tempfile
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from http.server import BaseHTTPRequestHandler
+from http.server import BaseHTTPRequestHandler  # vocabulary:allow the standard library's HTTP request handler
 from urllib.parse import parse_qsl, urlsplit
 
 from litebackup import SDK_VERSION
@@ -29,8 +29,8 @@ class Received:
         return json.loads(self.body) if self.body else None
 
 
-Reply = tuple[int, str, bytes]
-STATUS_BODY = b'{"session":"contract","server":"http://example","client_version":"1.6.0","session_id":"s","watch":"inotify","databases":[]}'
+Reply = tuple[int, str, bytes] | tuple[int, str, bytes, dict[str, str]]
+STATUS_BODY = b'{"session":"contract","server":"http://example","client_version":"1.9.0","session_id":"s","watch":"inotify","databases":[]}'
 
 
 class _Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
@@ -41,7 +41,7 @@ class _Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
 class ContractDaemon:
     """Answers the connect probe itself and hands every other request to reply."""
 
-    def __init__(self, reply: Callable[[Received], Reply], client_version: str | None = "1.6.0") -> None:
+    def __init__(self, reply: Callable[[Received], Reply], client_version: str | None = "1.9.0") -> None:
         self.directory = tempfile.mkdtemp(prefix="lbp-")
         self.socket_path = os.path.join(self.directory, "client.sock")
         self.received: list[Received] = []
@@ -52,7 +52,7 @@ class ContractDaemon:
         self._connections: set[socket.socket] = set()
         daemon = self
 
-        class Handler(BaseHTTPRequestHandler):
+        class Handler(BaseHTTPRequestHandler):  # vocabulary:allow an HTTP request handler
             protocol_version = "HTTP/1.1"
 
             def log_message(self, format: str, *args: object) -> None:
@@ -72,15 +72,16 @@ class ContractDaemon:
                     return
                 url = urlsplit(self.path)
                 length = int(self.headers.get("Content-Length") or 0)
-                received = Received(
-                    self.command, url.path, dict(parse_qsl(url.query, keep_blank_values=True)), self.rfile.read(length), dict(self.headers)
-                )
+                query = dict(parse_qsl(url.query, keep_blank_values=True))  # vocabulary:allow parse_qsl owns keep_blank_values
+                received = Received(self.command, url.path, query, self.rfile.read(length), dict(self.headers))
                 daemon.sdk_versions.add(self.headers.get("Litebackup-SDK-Version", ""))
                 if received.method == "GET" and received.path == "/v1/status/show" and received.query == {"limit": "1"}:
-                    status, content_type, body = 200, "application/json", STATUS_BODY
+                    status, content_type, body, extra_headers = 200, "application/json", STATUS_BODY, {}
                 else:
                     daemon.received.append(received)
-                    status, content_type, body = reply(received)
+                    answer = reply(received)
+                    status, content_type, body = answer[:3]
+                    extra_headers = answer[3] if len(answer) == 4 else {}
                 if daemon.stopped:
                     # The daemon stopped while this request waited: it gets no answer.
                     self.close_connection = True
@@ -88,6 +89,8 @@ class ContractDaemon:
                 self.send_response(status)
                 if client_version is not None:
                     self.send_header("Litebackup-Client-Version", client_version)
+                for name, value in extra_headers.items():
+                    self.send_header(name, value)
                 self.send_header("Content-Type", content_type)
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
@@ -96,13 +99,13 @@ class ContractDaemon:
             do_GET = _answer
             do_POST = _answer
 
-        self._handler = Handler
+        self._handler = Handler  # vocabulary:allow an HTTP request handler
         self.serve()
 
     def serve(self) -> None:
         """Listens on the socket and answers there until stop."""
         self.stopped = False
-        self._server = _Server(self.socket_path, self._handler)
+        self._server = _Server(self.socket_path, self._handler)  # vocabulary:allow an HTTP request handler
         self._thread = threading.Thread(target=self._server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
         self._thread.start()
 

@@ -1,5 +1,5 @@
 {
-  "description": "Database iteration follows next until it is absent.",
+  "description": "Database iteration passes next_cursor as cursor until it is null.",
   "operation": "databases.all",
   "args": {},
   "item_key": "name",
@@ -9,7 +9,6 @@
         "method": "GET",
         "path": "/v1/databases/list",
         "query": {
-          "after": "",
           "limit": "100"
         }
       },
@@ -56,7 +55,7 @@
               "hint_misses": 0
             }
           ],
-          "next": "b.sqlite"
+          "next_cursor": "WyJiLnNxbGl0ZSJd"
         }
       }
     },
@@ -65,7 +64,7 @@
         "method": "GET",
         "path": "/v1/databases/list",
         "query": {
-          "after": "b.sqlite",
+          "cursor": "WyJiLnNxbGl0ZSJd",
           "limit": "100"
         }
       },
@@ -93,7 +92,7 @@
               "hint_misses": 0
             }
           ],
-          "next": ""
+          "next_cursor": null
         }
       }
     }

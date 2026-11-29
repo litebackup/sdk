@@ -2,7 +2,8 @@ package litebackup
 
 import (
 	"context"
-	"encoding/json"
+	"encoding/json/jsontext"
+	json "encoding/json/v2"
 	"errors"
 	"io"
 	"io/fs"
@@ -11,11 +12,13 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -26,9 +29,9 @@ import (
 type contractExchange struct {
 	Request  contractRequest `json:"request"`
 	Response struct {
-		Status      int             `json:"status"`
-		ContentType string          `json:"content_type"`
-		Body        json.RawMessage `json:"body"`
+		Status      int            `json:"status"`
+		ContentType string         `json:"content_type"`
+		Body        jsontext.Value `json:"body"`
 	} `json:"response"`
 }
 
@@ -37,7 +40,7 @@ type contractRequest struct {
 	Method string            `json:"method"`
 	Path   string            `json:"path"`
 	Query  map[string]string `json:"query"`
-	Body   json.RawMessage   `json:"body"`
+	Body   jsontext.Value    `json:"body"`
 }
 
 // receivedRequest is a request the contract daemon received.
@@ -51,12 +54,14 @@ type receivedRequest struct {
 // contractDaemon answers the connect probe itself and hands every other
 // request to answer.
 type contractDaemon struct {
+	listener      *pipeListener
 	t             *testing.T
 	socket        string
 	clientVersion *string
 
 	mutex    sync.Mutex
 	received []receivedRequest
+	headers  map[string]string
 	answer   func(request receivedRequest) (status int, contentType string, body []byte)
 }
 
@@ -67,24 +72,59 @@ func newContractDaemon(
 	answer func(request receivedRequest) (int, string, []byte),
 ) *contractDaemon {
 	t.Helper()
+	return newTestContractDaemon(t, clientVersion, answer, false)
+}
+
+// newMemoryContractDaemon serves contract fixtures through in-memory HTTP connections.
+func newMemoryContractDaemon(t *testing.T, clientVersion *string,
+	answer func(receivedRequest) (int, string, []byte)) *contractDaemon {
+	t.Helper()
+	return newTestContractDaemon(t, clientVersion, answer, true)
+}
+
+func newTestContractDaemon(t *testing.T, clientVersion *string,
+	answer func(receivedRequest) (int, string, []byte), memory bool) *contractDaemon {
+	t.Helper()
 	daemon := &contractDaemon{
 		t:             t,
 		socket:        filepath.Join(shortDirectory(t), "client.sock"),
 		clientVersion: clientVersion,
 		answer:        answer,
 	}
-	listener, err := net.Listen("unix", daemon.socket)
-	if err != nil {
-		t.Fatal(err)
+	var listener net.Listener
+	if memory {
+		daemon.listener = newPipeListener()
+		listener = daemon.listener
+	} else {
+		var err error
+		listener, err = net.Listen("unix", daemon.socket)
+		if err != nil {
+			t.Fatal(err)
+		}
 	}
-	server := &http.Server{Handler: daemon}
+	var serving sync.WaitGroup
+	served := make(chan struct{})
+	server := &http.Server{
+		Handler: daemon, ConnState: func(_ net.Conn, phase http.ConnState) {
+			switch phase {
+			case http.StateNew:
+				serving.Add(1)
+			case http.StateClosed:
+				serving.Done()
+			}
+		}}
 	go func() {
+		defer close(served)
 		if serveErr := server.Serve(listener); serveErr != nil &&
 			!errors.Is(serveErr, http.ErrServerClosed) {
 			t.Error(serveErr)
 		}
 	}()
-	t.Cleanup(func() { _ = server.Close() })
+	t.Cleanup(func() {
+		_ = server.Close()
+		<-served
+		serving.Wait()
+	})
 	return daemon
 }
 
@@ -114,13 +154,18 @@ func (d *contractDaemon) ServeHTTP(writer http.ResponseWriter, request *http.Req
 		writer.Header().Set("Content-Type", "application/json")
 		_, _ = writer.Write(
 			[]byte(
-				`{"session":"contract","server":"http://example","client_version":"1.6.0","session_id":"s","watch":"inotify","databases":[]}`,
+				"{\"session\":\"contract\",\"server\":\"http://example\",\"" +
+					"client_version\":\"1.9.0\",\"session_id\":\"s\",\"watch\":" +
+					"\"inotify\",\"databases\":[]}",
 			),
 		)
 		return
 	}
 	d.mutex.Lock()
 	d.received = append(d.received, received)
+	for key, header := range d.headers {
+		writer.Header().Set(key, header)
+	}
 	d.mutex.Unlock()
 	status, contentType, answer := d.answer(received)
 	writer.Header().Set("Content-Type", contentType)
@@ -138,6 +183,9 @@ func (d *contractDaemon) requests() []receivedRequest {
 // connect connects a client and closes it when the test ends.
 func (d *contractDaemon) connect(t *testing.T) *Client {
 	t.Helper()
+	if d.listener != nil {
+		return connectPipe(t, d.listener.dial)
+	}
 	client, err := Connect(t.Context(), &ConnectArgs{SocketPath: d.socket})
 	if err != nil {
 		t.Fatal(err)
@@ -221,23 +269,23 @@ type fixtureArgs map[string]any
 
 func (a fixtureArgs) text(t *testing.T, key string) string {
 	t.Helper()
-	switch value := a[key].(type) {
+	switch actual := a[key].(type) {
 	case nil:
 		return ""
 	case string:
-		return value
+		return actual
 	case map[string]any:
-		path, _ := value["$path"].(string)
+		path, _ := actual["$path"].(string)
 		return path
 	default:
-		t.Fatalf("argument %s is %T", key, value)
+		t.Fatalf("argument %s is %T", key, actual)
 		return ""
 	}
 }
 
 func (a fixtureArgs) number(key string) int64 {
-	value, _ := a[key].(float64)
-	return int64(value)
+	number, _ := a[key].(float64)
+	return int64(number)
 }
 
 // umask is a umask argument, nil when absent; a negative one wraps past
@@ -252,8 +300,8 @@ func (a fixtureArgs) umask(key string) *fs.FileMode {
 }
 
 func (a fixtureArgs) flag(key string) bool {
-	value, _ := a[key].(bool)
-	return value
+	flag, _ := a[key].(bool)
+	return flag
 }
 
 func (a fixtureArgs) duration(t *testing.T, key string) time.Duration {
@@ -313,7 +361,7 @@ func invokeOperation(
 	case "databases.page":
 		_, err = client.DatabasesPage(
 			ctx,
-			&DatabasesPageArgs{After: args.text(t, "after"), Limit: int(args.number("limit"))},
+			&DatabasesPageArgs{Cursor: args.text(t, "cursor"), Limit: int(args.number("limit"))},
 		)
 	case "databases.get":
 		_, err = client.Database(ctx, args.text(t, "name"))
@@ -349,7 +397,11 @@ func invokeOperation(
 			Path: args.text(
 				t,
 				"path",
-			), Maintenance: args.flag("maintenance"), OffloadOnRelease: args.flag("offload_on_release"),
+			), Maintenance: args.flag(
+				"maintenance",
+			), OffloadOnRelease: args.flag(
+				"offload_on_release",
+			),
 			OffloadDurability: Durability(args.text(t, "offload_durability")),
 			MachineLabel: args.text(
 				t,
@@ -420,9 +472,10 @@ func invokeOperation(
 		_, err = client.Events(
 			ctx,
 			&EventsArgs{
-				After: args.number("after"),
-				Wait:  args.duration(t, "wait"),
-				Limit: int(args.number("limit")),
+				After:  args.number("after"),
+				Cursor: args.text(t, "cursor"),
+				Wait:   args.duration(t, "wait"),
+				Limit:  int(args.number("limit")),
 			},
 		)
 	default:
@@ -501,7 +554,7 @@ func TestContractRequests(t *testing.T) {
 		Operation string           `json:"operation"`
 		Args      fixtureArgs      `json:"args"`
 		Request   *contractRequest `json:"request"`
-		Response  json.RawMessage  `json:"response"`
+		Response  jsontext.Value   `json:"response"`
 		Error     *struct {
 			Code string `json:"code"`
 		} `json:"error"`
@@ -511,7 +564,7 @@ func TestContractRequests(t *testing.T) {
 			cwd := contractDirectory(t)
 			t.Chdir(cwd)
 			fixture := contractFixtures[requestFixture](t, "requests", cwd)[name]
-			version := "1.6.0"
+			version := "1.9.0"
 			daemon := newContractDaemon(t, &version, func(receivedRequest) (int, string, []byte) {
 				return http.StatusOK, "application/json", fixture.Response
 			})
@@ -540,28 +593,42 @@ func TestContractRequests(t *testing.T) {
 	}
 }
 
+// valueOrEmpty is the string a fixture's nullable string holds, "" for null.
+func valueOrEmpty(optional *string) string {
+	if optional == nil {
+		return ""
+	}
+	return *optional
+}
+
 func TestContractErrors(t *testing.T) {
 	type errorFixture struct {
 		Response struct {
-			Status      int    `json:"status"`
-			ContentType string `json:"content_type"`
-			Body        string `json:"body"`
+			Status      int               `json:"status"`
+			ContentType string            `json:"content_type"`
+			Headers     map[string]string `json:"headers"`
+			Body        string            `json:"body"`
 		} `json:"response"`
 		Expect struct {
-			Code    string         `json:"code"`
-			Message string         `json:"message"`
-			Status  int            `json:"status"`
-			Details map[string]any `json:"details"`
+			Code      string         `json:"code"`
+			Message   string         `json:"message"`
+			Status    int            `json:"status"`
+			RequestID *string        `json:"request_id"`
+			Field     *string        `json:"field"`
+			Details   map[string]any `json:"details"`
 		} `json:"expect"`
 	}
 	for name, fixture := range contractFixtures[errorFixture](t, "errors", "/") {
 		t.Run(name, func(t *testing.T) {
-			version := "1.6.0"
+			version := "1.9.0"
 			daemon := newContractDaemon(t, &version, func(receivedRequest) (int, string, []byte) {
 				return fixture.Response.Status, fixture.Response.ContentType, []byte(
 					fixture.Response.Body,
 				)
 			})
+			daemon.mutex.Lock()
+			daemon.headers = fixture.Response.Headers
+			daemon.mutex.Unlock()
 			_, err := daemon.connect(t).BackupRules(t.Context())
 			var answered *Error
 			if !errors.As(err, &answered) {
@@ -579,6 +646,16 @@ func TestContractErrors(t *testing.T) {
 					fixture.Expect.Status,
 				)
 			}
+			if answered.RequestID != valueOrEmpty(fixture.Expect.RequestID) ||
+				answered.Field != valueOrEmpty(fixture.Expect.Field) {
+				t.Fatalf(
+					"got request_id %q field %q, want %v %v",
+					answered.RequestID,
+					answered.Field,
+					fixture.Expect.RequestID,
+					fixture.Expect.Field,
+				)
+			}
 			if !reflect.DeepEqual(answered.Details, fixture.Expect.Details) {
 				t.Fatalf("details %v, want %v", answered.Details, fixture.Expect.Details)
 			}
@@ -591,7 +668,8 @@ func TestContractVersion(t *testing.T) {
 		ClientVersion *string `json:"client_version"`
 		Accepted      bool    `json:"accepted"`
 		Expect        struct {
-			Code string `json:"code"`
+			Code            string   `json:"code"`
+			MessageContains []string `json:"message_contains"`
 		} `json:"expect"`
 	}
 	for name, fixture := range contractFixtures[versionFixture](t, "version", "/") {
@@ -615,6 +693,11 @@ func TestContractVersion(t *testing.T) {
 					MinimumDaemonVersion,
 				)
 			}
+			for _, phrase := range fixture.Expect.MessageContains {
+				if !strings.Contains(err.Error(), phrase) {
+					t.Errorf("%v does not say %q", err, phrase)
+				}
+			}
 		})
 	}
 }
@@ -624,7 +707,7 @@ func exchangeDaemon(t *testing.T, exchanges []contractExchange) *contractDaemon 
 	t.Helper()
 	var mutex sync.Mutex
 	next := 0
-	version := "1.6.0"
+	version := "1.9.0"
 	return newContractDaemon(t, &version, func(received receivedRequest) (int, string, []byte) {
 		mutex.Lock()
 		defer mutex.Unlock()
@@ -693,13 +776,46 @@ func TestContractPaginationAndEvents(t *testing.T) {
 						}
 					}
 				case "databases.versions":
-					for version, err := range client.AllVersions(ctx, fixture.Args.text(t, "name"), &VersionsArgs{After: fixture.Args.number("after"), Limit: int(fixture.Args.number("limit"))}) {
+					for version, err := range client.AllVersions(
+						ctx,
+						fixture.Args.text(t, "name"),
+						&VersionsArgs{
+							After: fixture.Args.number("after"),
+							Limit: int(fixture.Args.number("limit")),
+						},
+					) {
 						if !appendItem(versionItem(t, version, fixture.ItemKey), err) {
 							break
 						}
 					}
+				case "rules.list":
+					rules, err := client.BackupRules(ctx)
+					for _, rule := range rules {
+						appendItem(rule.ID, nil)
+					}
+					if err != nil {
+						appendItem(nil, err)
+					}
+				case "replicas.list":
+					list, err := client.Replicas(ctx)
+					if err != nil {
+						appendItem(nil, err)
+						break
+					}
+					for _, prefix := range list.Prefixes {
+						appendItem(prefix.Prefix, nil)
+					}
+					for _, replica := range list.Replicas {
+						appendItem(replica.Name, nil)
+					}
 				case "events.watch":
-					for event, err := range client.WatchEvents(ctx, &WatchEventsArgs{After: fixture.Args.number("after"), Wait: fixture.Args.duration(t, "wait")}) {
+					for event, err := range client.WatchEvents(
+						ctx,
+						&WatchEventsArgs{
+							After: fixture.Args.number("after"),
+							Wait:  fixture.Args.duration(t, "wait"),
+						},
+					) {
 						if !appendItem(float64(event.ID), err) {
 							break
 						}
@@ -737,7 +853,7 @@ func versionItem(t *testing.T, version RestorableVersion, itemKey string) any {
 	case "version":
 		return float64(version.Version)
 	case "archived":
-		if version.Archived.IsZero() {
+		if version.Archived == nil {
 			return nil
 		}
 		return version.Archived.UTC().Format(time.RFC3339)
@@ -802,218 +918,258 @@ func TestContractLifecycle(t *testing.T) {
 		} `json:"lease"`
 		Fail            []string          `json:"fail"`
 		Cancel          string            `json:"cancel"`
-		AcquireResponse json.RawMessage   `json:"acquire_response"`
+		AcquireResponse jsontext.Value    `json:"acquire_response"`
 		Skip            map[string]string `json:"skip"`
 		Expect          struct {
-			Steps       []string        `json:"steps"`
-			AcquireBody json.RawMessage `json:"acquire_body"`
-			OpenPath    string          `json:"open_path"`
-			ReleaseBody json.RawMessage `json:"release_body"`
-			Raised      []raisedError   `json:"raised"`
-			CloseRaised []raisedError   `json:"close_raised"`
-			CreatedFile string          `json:"created_file"`
-			MissingFile string          `json:"missing_file"`
+			Steps       []string       `json:"steps"`
+			AcquireBody jsontext.Value `json:"acquire_body"`
+			OpenPath    string         `json:"open_path"`
+			ReleaseBody jsontext.Value `json:"release_body"`
+			Raised      []raisedError  `json:"raised"`
+			CloseRaised []raisedError  `json:"close_raised"`
+			CreatedFile string         `json:"created_file"`
+			MissingFile string         `json:"missing_file"`
 		} `json:"expect"`
 	}
 	for name := range contractFixtures[lifecycleFixture](t, "lifecycle", "/") {
 		t.Run(name, func(t *testing.T) {
-			cwd := contractDirectory(t)
-			t.Chdir(cwd)
-			fixture := contractFixtures[lifecycleFixture](t, "lifecycle", cwd)[name]
-			skipInGo(t, fixture.Skip)
-			failing := map[string]bool{}
-			for _, step := range fixture.Fail {
-				failing[step] = true
-			}
-			steps := &scopeSteps{}
-			version := "1.6.0"
-			daemon := newContractDaemon(
-				t,
-				&version,
-				func(received receivedRequest) (int, string, []byte) {
-					if !strings.HasPrefix(received.Path, "/v1/databases/") {
-						// The pool's watch for lock events: nothing happens.
-						time.Sleep(50 * time.Millisecond)
-						return http.StatusOK, "application/json", []byte(`{"events":[],"next":0}`)
-					}
-					step := strings.TrimPrefix(received.Path, "/v1/databases/")
-					steps.add(step)
-					if failing[step] {
-						return http.StatusServiceUnavailable, "application/json", []byte(
-							`{"code":"unavailable","message":"` + step + ` failed"}`,
-						)
-					}
-					switch step {
-					case "acquire":
-						return http.StatusOK, "application/json", fixture.AcquireResponse
-					case "sync":
-						return http.StatusOK, "application/json", []byte(
-							`{"name":"agents/42.sqlite","path":"/x","role":"origin","state":"synced","acquired":true}`,
-						)
-					}
-					return http.StatusOK, "application/json", []byte(
-						`{"database":{"name":"agents/42.sqlite","path":"/x","role":"origin","state":"synced"},"checkpointed":false,"vacuumed":false}`,
-					)
-				},
-			)
-			client := daemon.connect(t)
-			openErr := errors.New("open failed")
-			closeErr := errors.New("close failed")
-			adapter := &stepLoggingAdapter{steps: steps}
-			if failing["open"] {
-				adapter.failOpen = openErr
-			}
-			if failing["close"] {
-				adapter.failClose = closeErr
-			}
-			ctx, cancel := context.WithCancel(t.Context())
-			defer cancel()
-			if fixture.Cancel == "before" {
-				cancel()
-			}
-			var workErr error
-			cleanupTimeout := time.Duration(0)
-			if fixture.Lease.CleanupTimeout != "" {
-				cleanupTimeout, _ = time.ParseDuration(fixture.Lease.CleanupTimeout)
-			}
-			pool, err := NewPool(client, &PoolArgs[string]{
-				Adapter:        adapter,
-				CleanupTimeout: cleanupTimeout,
-			})
-			var closeRaisedErr error
-			if err == nil {
-				err = pool.Lease(ctx, fixture.Lease.Name, &LeaseArgs{
-					Path:            fixture.Lease.Path,
-					Durability:      Durability(fixture.Lease.Durability),
-					Offload:         fixture.Lease.Offload,
-					RequireExisting: fixture.Lease.RequireExisting,
-				}, func(ctx context.Context, connection string) error {
-					steps.add("work")
-					switch {
-					case fixture.Cancel == "work":
-						cancel()
-						workErr = ctx.Err()
-					case fixture.Cancel == "work-returns":
-						cancel()
-					case failing["work"]:
-						workErr = errors.New("work failed")
-					}
-					return workErr
-				})
-				closeRaisedErr = pool.Close(t.Context())
-			}
-			expectedSteps := fixture.Expect.Steps
-			if expectedSteps == nil {
-				expectedSteps = []string{}
-			}
-			if !reflect.DeepEqual(steps.all(), expectedSteps) {
-				t.Fatalf("steps %v, want %v", steps.all(), expectedSteps)
-			}
-			if fixture.Expect.CreatedFile != "" {
-				if _, statErr := os.Stat(fixture.Expect.CreatedFile); statErr != nil {
-					t.Fatalf("the lease did not create %s: %v", fixture.Expect.CreatedFile, statErr)
+			synctest.Test(t, func(t *testing.T) {
+				cwd := contractDirectory(t)
+				t.Chdir(cwd)
+				fixture := contractFixtures[lifecycleFixture](t, "lifecycle", cwd)[name]
+				skipInGo(t, fixture.Skip)
+				failing := map[string]bool{}
+				for _, step := range fixture.Fail {
+					failing[step] = true
 				}
-			}
-			if fixture.Expect.MissingFile != "" {
-				if _, statErr := os.Stat(fixture.Expect.MissingFile); statErr == nil {
-					t.Fatalf("the lease created %s", fixture.Expect.MissingFile)
-				}
-			}
-			if fixture.Expect.OpenPath != "" && adapter.openPath != fixture.Expect.OpenPath {
-				t.Fatalf("opened %s, want %s", adapter.openPath, fixture.Expect.OpenPath)
-			}
-			for _, received := range daemon.requests() {
-				var expected json.RawMessage
-				switch received.Path {
-				case "/v1/databases/acquire":
-					expected = fixture.Expect.AcquireBody
-				case "/v1/databases/release":
-					expected = fixture.Expect.ReleaseBody
-				default:
-					continue
-				}
-				if !sameJSON(t, withSpentCleanup(t, received.Body, expected), expected) {
-					t.Fatalf("%s sent %s, want %s", received.Path, received.Body, expected)
-				}
-			}
-			requireRaised := func(call string, err error, expectedErrors []raisedError) {
-				t.Helper()
-				raised := []error{}
-				if err != nil {
-					raised = append(raised, err)
-					var joined interface{ Unwrap() []error }
-					if errors.As(err, &joined) {
-						raised = joined.Unwrap()
-					}
-				}
-				if len(raised) != len(expectedErrors) {
-					t.Fatalf("%s raised %v, want %d errors", call, err, len(expectedErrors))
-				}
-				for index, expected := range expectedErrors {
-					actual := raised[index]
-					switch {
-					case expected.Source == "work":
-						if actual != workErr {
-							t.Fatalf("%s error %d is %v, want the work's error %v", call, index, actual, workErr)
-						}
-					case expected.Source == "open":
-						if actual != openErr {
-							t.Fatalf("%s error %d is %v, want the open error", call, index, actual)
-						}
-					case expected.Code != "":
-						var answered *Error
-						if !errors.As(actual, &answered) || answered.Code != expected.Code {
-							t.Fatalf("%s error %d is %v, want %s", call, index, actual, expected.Code)
-						}
-						if expected.Details != nil &&
-							!reflect.DeepEqual(answered.Details, expected.Details) {
-							t.Fatalf("details %v, want %v", answered.Details, expected.Details)
-						}
-						if expected.Step != "" {
-							var cleanup *LeaseCleanupError
-							if !errors.As(actual, &cleanup) || string(cleanup.Step) != expected.Step {
-								t.Fatalf("%s error %d is %v, want a %s LeaseCleanupError", call, index, actual, expected.Step)
-							}
-						}
-						if expected.Cause == "close" && !errors.Is(actual, closeErr) ||
-							expected.Cause == "release" && !IsCode(answered.Err, "unavailable") {
-							t.Fatalf(
-								"%s error %d's cause is %v, want the %s error",
-								call,
-								index,
-								answered.Err,
-								expected.Cause,
+				steps := &scopeSteps{}
+				version := "1.9.0"
+				daemon := newMemoryContractDaemon(
+					t,
+					&version,
+					func(received receivedRequest) (int, string, []byte) {
+						if !strings.HasPrefix(received.Path, "/v1/databases/") {
+							// The pool's watch for lock events: nothing happens.
+							time.Sleep(50 * time.Millisecond)
+							return http.StatusOK, "application/json", []byte(
+								`{"events":[],"next":0}`,
 							)
 						}
+						step := strings.TrimPrefix(received.Path, "/v1/databases/")
+						steps.add(step)
+						if failing[step] {
+							return http.StatusServiceUnavailable, "application/json", []byte(
+								`{"code":"unavailable","message":"` + step + ` failed"}`,
+							)
+						}
+						switch step {
+						case "acquire":
+							return http.StatusOK, "application/json", fixture.AcquireResponse
+						case "sync":
+							return http.StatusOK, "application/json", []byte(
+								`{"name":"agents/42.sqlite","path":"/x",` +
+									`"role":"origin","state":"synced","acquired":true}`,
+							)
+						}
+						return http.StatusOK, "application/json", []byte(
+							`{"database":{"name":"agents/42.sqlite","path":"/x",` +
+								`"role":"origin","state":"synced"},` +
+								`"checkpointed":false,"vacuumed":false}`,
+						)
+					},
+				)
+				client := daemon.connect(t)
+				openErr := errors.New("open failed")
+				closeErr := errors.New("close failed")
+				adapter := &stepLoggingAdapter{steps: steps}
+				if failing["open"] {
+					adapter.failOpen = openErr
+				}
+				if failing["close"] {
+					adapter.failClose = closeErr
+				}
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				if fixture.Cancel == "before" {
+					cancel()
+				}
+				var workErr error
+				cleanupTimeout := time.Duration(0)
+				if fixture.Lease.CleanupTimeout != "" {
+					cleanupTimeout, _ = time.ParseDuration(fixture.Lease.CleanupTimeout)
+				}
+				pool, err := NewPool(client, &PoolArgs[string]{
+					Adapter:        adapter,
+					CleanupTimeout: cleanupTimeout,
+				})
+				var closeRaisedErr error
+				if err == nil {
+					err = pool.Lease(ctx, fixture.Lease.Name, &LeaseArgs{
+						Path:            fixture.Lease.Path,
+						Durability:      Durability(fixture.Lease.Durability),
+						Offload:         fixture.Lease.Offload,
+						RequireExisting: fixture.Lease.RequireExisting,
+					}, func(ctx context.Context, connection string) error {
+						steps.add("work")
+						switch {
+						case fixture.Cancel == "work":
+							cancel()
+							workErr = ctx.Err()
+						case fixture.Cancel == "work-returns":
+							cancel()
+						case failing["work"]:
+							workErr = errors.New("work failed")
+						}
+						return workErr
+					})
+					closeRaisedErr = pool.Close(t.Context())
+				}
+				expectedSteps := fixture.Expect.Steps
+				if expectedSteps == nil {
+					expectedSteps = []string{}
+				}
+				if !reflect.DeepEqual(steps.all(), expectedSteps) {
+					t.Fatalf("steps %v, want %v", steps.all(), expectedSteps)
+				}
+				if fixture.Expect.CreatedFile != "" {
+					if _, statErr := os.Stat(fixture.Expect.CreatedFile); statErr != nil {
+						t.Fatalf(
+							"the lease did not create %s: %v",
+							fixture.Expect.CreatedFile, statErr,
+						)
 					}
 				}
-			}
-			requireRaised("the lease", err, fixture.Expect.Raised)
-			requireRaised("closing the pool", closeRaisedErr, fixture.Expect.CloseRaised)
+				if fixture.Expect.MissingFile != "" {
+					if _, statErr := os.Stat(fixture.Expect.MissingFile); statErr == nil {
+						t.Fatalf("the lease created %s", fixture.Expect.MissingFile)
+					}
+				}
+				if fixture.Expect.OpenPath != "" && adapter.openPath != fixture.Expect.OpenPath {
+					t.Fatalf("opened %s, want %s", adapter.openPath, fixture.Expect.OpenPath)
+				}
+				for _, received := range daemon.requests() {
+					var expected jsontext.Value
+					switch received.Path {
+					case "/v1/databases/acquire":
+						expected = fixture.Expect.AcquireBody
+					case "/v1/databases/release":
+						expected = fixture.Expect.ReleaseBody
+					default:
+						continue
+					}
+					if !sameJSON(t, withSpentCleanup(t, received.Body, expected), expected) {
+						t.Fatalf("%s sent %s, want %s", received.Path, received.Body, expected)
+					}
+				}
+				requireRaised := func(call string, err error, expectedErrors []raisedError) {
+					t.Helper()
+					raised := []error{}
+					if err != nil {
+						raised = append(raised, err)
+						var joined interface{ Unwrap() []error }
+						if errors.As(err, &joined) {
+							raised = joined.Unwrap()
+						}
+					}
+					if len(raised) != len(expectedErrors) {
+						t.Fatalf("%s raised %v, want %d errors", call, err, len(expectedErrors))
+					}
+					for index, expected := range expectedErrors {
+						actual := raised[index]
+						switch {
+						case expected.Source == "work":
+							if actual != workErr {
+								t.Fatalf(
+									"%s error %d is %v, want the work's error %v",
+									call,
+									index,
+									actual,
+									workErr,
+								)
+							}
+						case expected.Source == "open":
+							if actual != openErr {
+								t.Fatalf(
+									"%s error %d is %v, want the open error",
+									call, index, actual,
+								)
+							}
+						case expected.Code != "":
+							var answered *Error
+							if !errors.As(actual, &answered) || answered.Code != expected.Code {
+								t.Fatalf(
+									"%s error %d is %v, want %s",
+									call,
+									index,
+									actual,
+									expected.Code,
+								)
+							}
+							if expected.Details != nil &&
+								!reflect.DeepEqual(answered.Details, expected.Details) {
+								t.Fatalf("details %v, want %v", answered.Details, expected.Details)
+							}
+							if expected.Step != "" {
+								var cleanup *LeaseCleanupError
+								if !errors.As(actual, &cleanup) ||
+									string(cleanup.Step) != expected.Step {
+									t.Fatalf(
+										"%s error %d is %v, want a %s LeaseCleanupError",
+										call,
+										index,
+										actual,
+										expected.Step,
+									)
+								}
+							}
+							if expected.Cause == "close" && !errors.Is(actual, closeErr) ||
+								expected.Cause == "release" &&
+									!IsCode(answered.Err, "unavailable") {
+								t.Fatalf(
+									"%s error %d's cause is %v, want the %s error",
+									call,
+									index,
+									answered.Err,
+									expected.Cause,
+								)
+							}
+						}
+					}
+				}
+				requireRaised("the lease", err, fixture.Expect.Raised)
+				requireRaised("closing the pool", closeRaisedErr, fixture.Expect.CloseRaised)
+			})
 		})
 	}
 }
 
 // TestContractCredentials checks that a LITEBACKUP_API_KEY value is told
-// apart by prefix, and that a refusal never repeats the credential.
+// apart by type, that a refusal gives the fixture's exact message, and that
+// it never repeats the credential, its ID, or its secret.
 func TestContractCredentials(t *testing.T) {
 	type credentialFixture struct {
 		APIKey string          `json:"api_key"`
 		Type   *credentialType `json:"type"`
 		Expect *struct {
-			Code string `json:"code"`
+			Code    string `json:"code"`
+			Message string `json:"message"`
 		} `json:"expect"`
 	}
 	for name, fixture := range contractFixtures[credentialFixture](t, "credentials", "/") {
 		t.Run(name, func(t *testing.T) {
 			found, err := checkCredential(fixture.APIKey)
 			if fixture.Expect != nil {
-				if !IsCode(err, fixture.Expect.Code) {
+				var denied *Error
+				if !errors.As(err, &denied) || denied.Code != fixture.Expect.Code {
 					t.Fatalf("got %v, want %s", err, fixture.Expect.Code)
 				}
-				secret, _, _ := strings.Cut(strings.TrimSpace(fixture.APIKey), "@")
-				if secret != "" && strings.Contains(err.Error(), secret) {
-					t.Fatalf("the refusal %q repeats the credential", err)
+				if denied.Message != fixture.Expect.Message {
+					t.Fatalf("message %q, want %q", denied.Message, fixture.Expect.Message)
+				}
+				for _, part := range credentialSecretParts(fixture.APIKey) {
+					if strings.Contains(err.Error(), part) {
+						t.Fatalf("the refusal %q repeats %q from the credential", err, part)
+					}
 				}
 				return
 			}
@@ -1031,12 +1187,27 @@ func TestContractCredentials(t *testing.T) {
 	}
 }
 
+// credentialSecretParts returns what a refusal must not repeat: the value
+// before @, and its ID and its secret, the third and fourth parts split on _.
+func credentialSecretParts(keyAndServer string) []string {
+	credential, _, _ := strings.Cut(strings.TrimSpace(keyAndServer), "@")
+	parts := []string{credential}
+	split := strings.Split(credential, "_")
+	if len(split) > 2 {
+		parts = append(parts, split[2])
+	}
+	if len(split) > 3 {
+		parts = append(parts, split[3])
+	}
+	return slices.DeleteFunc(parts, func(part string) bool { return part == "" })
+}
+
 // TestContractStatusTimes decodes the databases-get fixture's answer: the
 // server time under synced_server.time and the archive time under
 // synced_cloud.archived.
 func TestContractStatusTimes(t *testing.T) {
 	type answerFixture struct {
-		Response json.RawMessage `json:"response"`
+		Response jsontext.Value `json:"response"`
 	}
 	fixture := contractFixtures[answerFixture](t, "requests", "/")["databases-get"]
 	var status DatabaseStatus
@@ -1055,7 +1226,7 @@ func TestContractStatusTimes(t *testing.T) {
 // the databases-get-pending one's pending origin.
 func TestContractStateTimes(t *testing.T) {
 	type answerFixture struct {
-		Response json.RawMessage `json:"response"`
+		Response jsontext.Value `json:"response"`
 	}
 	fixtures := contractFixtures[answerFixture](t, "requests", "/")
 	fixtureTime := func(minute, second int) time.Time {
@@ -1065,9 +1236,15 @@ func TestContractStateTimes(t *testing.T) {
 	if err := json.Unmarshal(fixtures["databases-offload"].Response, &offloaded); err != nil {
 		t.Fatal(err)
 	}
-	if !offloaded.Offloaded.Equal(fixtureTime(32, 0)) || !offloaded.Synced.Equal(fixtureTime(31, 0)) ||
+	if !offloaded.Offloaded.Equal(fixtureTime(32, 0)) ||
+		!offloaded.Synced.Equal(fixtureTime(31, 0)) ||
 		!offloaded.Released.Equal(fixtureTime(31, 30)) {
-		t.Fatalf("offloaded %v, synced %v, released %v", offloaded.Offloaded, offloaded.Synced, offloaded.Released)
+		t.Fatalf(
+			"offloaded %v, synced %v, released %v",
+			offloaded.Offloaded,
+			offloaded.Synced,
+			offloaded.Released,
+		)
 	}
 	var retrying DatabaseStatus
 	if err := json.Unmarshal(fixtures["databases-sync"].Response, &retrying); err != nil {
@@ -1075,14 +1252,15 @@ func TestContractStateTimes(t *testing.T) {
 	}
 	if retrying.State != "retrying" || !retrying.Retrying.Equal(fixtureTime(25, 0)) ||
 		!retrying.Failed.Equal(fixtureTime(29, 0)) || !retrying.Syncing.Equal(fixtureTime(20, 0)) ||
-		retrying.Error != "unavailable: the server did not answer" {
+		(retrying.Error == nil || *retrying.Error != "unavailable: the server did not answer") {
 		t.Fatalf("retrying status %+v", retrying)
 	}
 	var pending DatabaseStatus
 	if err := json.Unmarshal(fixtures["databases-get-pending"].Response, &pending); err != nil {
 		t.Fatal(err)
 	}
-	if pending.State != "pending" || !pending.Pending.Equal(fixtureTime(33, 0)) || !pending.Syncing.IsZero() {
+	if pending.State != "pending" || !pending.Pending.Equal(fixtureTime(33, 0)) ||
+		pending.Syncing != nil {
 		t.Fatalf("pending status %+v", pending)
 	}
 }
@@ -1092,7 +1270,7 @@ func TestContractStateTimes(t *testing.T) {
 // release-no-offload one, which kept it and has none.
 func TestContractReleaseOffloaded(t *testing.T) {
 	type answerFixture struct {
-		Response json.RawMessage `json:"response"`
+		Response jsontext.Value `json:"response"`
 	}
 	fixtures := contractFixtures[answerFixture](t, "requests", "/")
 	var offloaded ReleaseResult
@@ -1106,7 +1284,7 @@ func TestContractReleaseOffloaded(t *testing.T) {
 	if err := json.Unmarshal(fixtures["release-no-offload"].Response, &noOffload); err != nil {
 		t.Fatal(err)
 	}
-	if !noOffload.Offloaded.IsZero() {
+	if noOffload.Offloaded != nil {
 		t.Fatalf("offloaded %v after a release that kept the file", noOffload.Offloaded)
 	}
 }
@@ -1116,7 +1294,7 @@ func TestContractReleaseOffloaded(t *testing.T) {
 // shutdown-default one, an empty list.
 func TestContractShutdownFailed(t *testing.T) {
 	type answerFixture struct {
-		Response json.RawMessage `json:"response"`
+		Response jsontext.Value `json:"response"`
 	}
 	fixture := contractFixtures[answerFixture](t, "requests", "/")["shutdown-all"]
 	var shutdown ShutdownResult
@@ -1130,13 +1308,19 @@ func TestContractShutdownFailed(t *testing.T) {
 	); err != nil {
 		t.Fatal(err)
 	}
-	failed := []DrainFailure{{
-		Name:    "orders.sqlite",
-		Code:    CodeLockUnavailable,
-		Message: "another machine writes the database (worker-3)",
-	}}
+	failed := []DrainFailure{
+		{
+			Name:    "orders.sqlite",
+			Code:    CodeLockUnavailable,
+			Message: "another machine writes the database (worker-3)",
+		}}
 	if shutdown.ReleasedCount != 2 || !reflect.DeepEqual(shutdown.Failures, failed) {
-		t.Fatalf("released %d, failed %+v, want 2 and %+v", shutdown.ReleasedCount, shutdown.Failures, failed)
+		t.Fatalf(
+			"released %d, failed %+v, want 2 and %+v",
+			shutdown.ReleasedCount,
+			shutdown.Failures,
+			failed,
+		)
 	}
 	if defaultShutdown.Failures == nil || len(defaultShutdown.Failures) != 0 {
 		t.Fatalf("failed %#v after a drain that released everything", defaultShutdown.Failures)
@@ -1148,16 +1332,17 @@ func TestContractShutdownFailed(t *testing.T) {
 // database that is not acquired and has none.
 func TestContractStatusOffloadDurability(t *testing.T) {
 	type answerFixture struct {
-		Response json.RawMessage `json:"response"`
+		Response jsontext.Value `json:"response"`
 	}
 	fixtures := contractFixtures[answerFixture](t, "requests", "/")
 	var acquired AcquireResult
 	if err := json.Unmarshal(fixtures["acquire-all"].Response, &acquired); err != nil {
 		t.Fatal(err)
 	}
-	if acquired.Database.OffloadDurability != DurabilityCloud {
+	if acquired.Database.OffloadDurability == nil ||
+		*acquired.Database.OffloadDurability != DurabilityCloud {
 		t.Fatalf(
-			"an acquired database's offload_durability %q",
+			"an acquired database's offload_durability %v",
 			acquired.Database.OffloadDurability,
 		)
 	}
@@ -1165,9 +1350,9 @@ func TestContractStatusOffloadDurability(t *testing.T) {
 	if err := json.Unmarshal(fixtures["databases-get"].Response, &status); err != nil {
 		t.Fatal(err)
 	}
-	if status.OffloadDurability != "" {
+	if status.OffloadDurability != nil {
 		t.Fatalf(
-			"a database that is not acquired has offload_durability %q",
+			"a database that is not acquired has offload_durability %v",
 			status.OffloadDurability,
 		)
 	}

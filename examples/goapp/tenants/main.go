@@ -32,12 +32,18 @@ func createTenant(ctx context.Context, id string) error {
 	if err := os.MkdirAll(tenantDirectory, 0o755); err != nil {
 		return err
 	}
-	db, err := sql.Open("sqlite", "file:"+filepath.Join(tenantDirectory, id+".sqlite")+"?_pragma=journal_mode(WAL)")
+	db, err := sql.Open(
+		"sqlite",
+		"file:"+filepath.Join(tenantDirectory, id+".sqlite")+"?_pragma=journal_mode(WAL)",
+	)
 	if err != nil {
 		return err
 	}
 	defer db.Close()
-	_, err = db.ExecContext(ctx, "CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY, body TEXT NOT NULL)")
+	_, err = db.ExecContext(
+		ctx,
+		"CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY, body TEXT NOT NULL)",
+	)
 	return err
 }
 

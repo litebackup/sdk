@@ -522,7 +522,7 @@ module Litebackup
             "use lease for a database that moves between machines"
           )
         end
-        @client.databases.acquire(entry.name) if status.state == Wire::STATE_OFFLOADED
+        @client.databases.acquire(entry.name) if [Wire::STATE_OFFLOADED, Wire::STATE_OFFLOADING].include?(status.state)
         begin
           handle = @adapter.open(status.path)
         rescue StandardError

@@ -45,6 +45,7 @@ type Schemas = components["schemas"];
 /** Header names of the daemon's version negotiation. */
 const sdkVersionHeader = "litebackup-sdk-version";
 const clientVersionHeader = "litebackup-client-version";
+const requestIdHeader = "litebackup-request-id";
 
 /** How long one events long-poll waits unless told otherwise. */
 const eventWaitMillis = 30_000;
@@ -177,10 +178,18 @@ export interface VersionsOptions extends SignalOptions {
   limit?: number;
 }
 
-/** A cursor and page size for status and database pages. */
+/** A name cursor and page size for status pages. */
 export interface PageOptions extends SignalOptions {
   /** Return databases whose names sort after this one; pass `next` to continue. */
   after?: string;
+  /** Return at most this many databases, from 1 to 1000; 100 by default. */
+  limit?: number;
+}
+
+/** A cursor and page size for database pages. */
+export interface DatabasePageOptions extends SignalOptions {
+  /** Read the page after the one that returned this as `nextCursor`; the first page without it. */
+  cursor?: string;
   /** Return at most this many databases, from 1 to 1000; 100 by default. */
   limit?: number;
 }
@@ -189,6 +198,8 @@ export interface PageOptions extends SignalOptions {
 export interface EventPageOptions extends SignalOptions {
   /** Return events with IDs greater than this one; -1 returns none and, as next, where the log ends. */
   after?: number;
+  /** Read the page after the one that returned this as `nextCursor`, instead of after. */
+  cursor?: string;
   /** How long to wait for the first new event. */
   wait?: Duration;
   limit?: number;
@@ -217,6 +228,15 @@ export interface CallOptions {
   timeoutMillis?: number;
   /** A client-side deadline in milliseconds for a call without a server-side timeout. */
   deadlineMillis?: number;
+}
+
+/** The query of a list page: its cursor, when there is one, and its limit. */
+function pageQuery(cursor: string | undefined, limit: number): URLSearchParams {
+  checkPageLimit(limit);
+  const query = new URLSearchParams();
+  if (cursor) query.set("cursor", cursor);
+  query.set("limit", String(limit));
+  return query;
 }
 
 /** Refuses a page limit the daemon does not take: a whole number from 1 to 1000. */
@@ -268,8 +288,7 @@ export class Litebackup {
   };
   /** Saved backup and failover rules. */
   readonly rules = {
-    list: async (options: SignalOptions = {}): Promise<BackupRule[]> =>
-      (await this.call<Schemas["BackupList"]>("GET", "/v1/backup-rules/list", undefined, options)).rules,
+    list: this.#listRules.bind(this),
     stop: this.#stopBackupRule.bind(this),
   };
   /** Databases on this machine and on the server. */
@@ -300,7 +319,7 @@ export class Litebackup {
   readonly replicas = {
     start: this.#replicate.bind(this),
     startPrefix: this.#replicatePrefix.bind(this),
-    list: (options: SignalOptions = {}): Promise<ReplicaList> => this.call("GET", "/v1/replicas/list", undefined, options),
+    list: this.#listReplicas.bind(this),
     stop: async (name: string, options: SignalOptions = {}): Promise<void> => {
       await this.call("POST", "/v1/replicas/stop", { name }, options);
     },
@@ -395,7 +414,12 @@ export class Litebackup {
     const drain = session ? `litebackup drain --session ${session}` : "litebackup drain";
     throw new LitebackupError(
       ErrorCode.daemonUnsupported,
-      `the litebackup daemon ${reported}, and this SDK needs ${minimumDaemonVersion} or later. Stop it with \`${drain}\` so the next call starts the new binary, or restart the service if \`litebackup install service\` runs it`,
+      `the litebackup daemon ${reported}, and this SDK needs ${minimumDaemonVersion} or later. ` +
+        `A release before 1.9.0 is not upgraded in place: stop the daemon with \`${drain}\`, ` +
+        "or stop the service if `litebackup install service` runs it; " +
+        "set up a 1.9.0 server with a new data directory and a new, empty bucket; " +
+        "then install litebackup 1.9.0 here, delete the session's state directory, " +
+        "and join the new server with `litebackup up`",
       0,
     );
   }
@@ -438,7 +462,7 @@ export class Litebackup {
     });
     this.clientVersion = response.headers[clientVersionHeader] ?? "";
     if (response.status !== 200) {
-      throw responseError(response.status, response.body);
+      throw responseError(response.status, response.body, response.headers[requestIdHeader]);
     }
     try {
       return camelize(JSON.parse(response.body) as T);
@@ -661,20 +685,49 @@ export class Litebackup {
   }
 
   /** Yields every database on this machine, a page at a time. */
-  async *#allDatabases(options: PageOptions = {}): AsyncGenerator<DatabaseStatus> {
-    let after = options.after ?? "";
+  async *#allDatabases(options: DatabasePageOptions = {}): AsyncGenerator<DatabaseStatus> {
+    let cursor = options.cursor;
     for (;;) {
-      const page = await this.#databasesPage({ after, limit: options.limit, signal: options.signal });
+      const page = await this.#databasesPage({ cursor, limit: options.limit, signal: options.signal });
       yield* page.databases;
-      after = page.next ?? "";
-      if (!after) return;
+      if (!page.nextCursor) return;
+      cursor = page.nextCursor;
     }
   }
 
-  /** One page of databases. Pass the returned next cursor as after to continue. */
-  async #databasesPage({ after = "", limit = 100, signal }: PageOptions = {}): Promise<DatabaseStatusList> {
-    checkPageLimit(limit);
-    return this.call("GET", `/v1/databases/list?${new URLSearchParams({ after, limit: String(limit) })}`, undefined, { signal });
+  /** One page of databases in name order. Pass the returned nextCursor as cursor to continue; it is null on the last page. */
+  async #databasesPage({ cursor, limit = 100, signal }: DatabasePageOptions = {}): Promise<DatabaseStatusList> {
+    return this.call("GET", `/v1/databases/list?${pageQuery(cursor, limit)}`, undefined, { signal });
+  }
+
+  /** Lists every backup and failover rule on this machine, reading every page. */
+  async #listRules(options: SignalOptions = {}): Promise<BackupRule[]> {
+    const rules: BackupRule[] = [];
+    let cursor: string | undefined;
+    for (;;) {
+      const page: { rules: BackupRule[]; nextCursor: string | null } = await this.call(
+        "GET",
+        `/v1/backup-rules/list?${pageQuery(cursor, 1000)}`,
+        undefined,
+        options,
+      );
+      rules.push(...page.rules);
+      if (!page.nextCursor) return rules;
+      cursor = page.nextCursor;
+    }
+  }
+
+  /** Lists the prefix replicas and every replica on this machine, reading every page. */
+  async #listReplicas(options: SignalOptions = {}): Promise<ReplicaList> {
+    const list: ReplicaList = { prefixes: [], replicas: [], nextCursor: null };
+    let cursor: string | undefined;
+    for (;;) {
+      const page: ReplicaList = await this.call("GET", `/v1/replicas/list?${pageQuery(cursor, 1000)}`, undefined, options);
+      list.prefixes.push(...page.prefixes);
+      list.replicas.push(...page.replicas);
+      if (!page.nextCursor) return list;
+      cursor = page.nextCursor;
+    }
   }
 
   /** One database: its role, state, and the versions the server and the bucket hold. */
@@ -702,6 +755,7 @@ export class Litebackup {
       // -1 answers no events and, as next, where the log ends.
       query.set("after", String(options.after));
     }
+    if (options.cursor) query.set("cursor", options.cursor);
     const waitMillis = optionalMillis(options.wait);
     if (waitMillis) query.set("wait_millis", String(waitMillis));
     if (options.limit) query.set("limit", String(options.limit));

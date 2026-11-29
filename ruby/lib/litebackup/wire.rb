@@ -21,6 +21,7 @@ module Litebackup
   module Wire
     SDK_VERSION_HEADER = "Litebackup-SDK-Version"
     CLIENT_VERSION_HEADER = "litebackup-client-version"
+    REQUEST_ID_HEADER = "litebackup-request-id"
     SDK_VERSION_VALUE = "ruby/#{VERSION}".freeze
     # Added to a call's server-side timeout for its client-side deadline, so
     # the daemon's own timeout answer arrives first.
@@ -33,6 +34,7 @@ module Litebackup
 
     ROLE_ORIGIN = Models::DatabaseStatus::ROLE_ORIGIN
     STATE_OFFLOADED = Models::DatabaseStatus::STATE_OFFLOADED
+    STATE_OFFLOADING = Models::DatabaseStatus::STATE_OFFLOADING
     STATE_CONFLICTED = Models::DatabaseStatus::STATE_CONFLICTED
     JOURNAL_MODE_ROLLBACK = "rollback"
 
@@ -76,8 +78,8 @@ module Litebackup
     NOTHING = ->(_value) {}
 
     # Decodes an answer, raising Error for anything but 200.
-    def decode_answer(call, status, body)
-      raise response_error(status, body) unless status == 200
+    def decode_answer(call, status, body, header_request_id = "")
+      raise response_error(status, body, header_request_id) unless status == 200
 
       begin
         call.decoder.call(JSON.parse(body.dup.force_encoding(Encoding::UTF_8)))
@@ -86,11 +88,15 @@ module Litebackup
       end
     end
 
-    # A non-200 answer: a JSON object's code, message, and remaining fields,
-    # or http_<status> with the text.
-    def response_error(status, body)
+    # A non-200 answer: a JSON object's code, message, request_id, field, and
+    # remaining fields that are not null, or http_<status> with the text. Any
+    # JSON object, with a code or without one, gives its request_id and
+    # field. The request ID is the body's, else the Litebackup-Request-ID
+    # header's, else none; an empty one is none.
+    def response_error(status, body, header_request_id = "")
+      header_id = header_request_id.to_s.empty? ? nil : header_request_id
       text = body.dup.force_encoding(Encoding::UTF_8).scrub
-      fallback = Error.new("http_#{status}", text.strip, status)
+      fallback = Error.new("http_#{status}", text.strip, status, nil, request_id: header_id)
       begin
         decoded = JSON.parse(text)
       rescue JSON::ParserError
@@ -98,13 +104,20 @@ module Litebackup
       end
       return fallback unless decoded.is_a?(Hash)
 
+      # A member whose value is null is absent.
+      decoded = decoded.compact
       code = decoded.delete("code")
       message = decoded.delete("message")
+      body_id = decoded.delete("request_id")
+      field = decoded.delete("field")
+      request_id = body_id.is_a?(String) && !body_id.empty? ? body_id : header_id
+      field = nil unless field.is_a?(String)
       unless code.is_a?(String) && !code.empty?
-        return message.is_a?(String) ? Error.new("http_#{status}", message, status) : fallback
+        return Error.new("http_#{status}", message.is_a?(String) ? message : fallback.message, status, nil,
+                         request_id: request_id, field: field)
       end
 
-      Error.new(code, message.is_a?(String) ? message : "", status, decoded)
+      Error.new(code, message.is_a?(String) ? message : "", status, decoded, request_id: request_id, field: field)
     end
 
     # Orders dotted numeric versions, ignoring any -suffix; parts that are not
@@ -130,8 +143,11 @@ module Litebackup
       raise Error.new(
         ErrorCode::DAEMON_UNSUPPORTED,
         "the litebackup daemon #{reported}, and this SDK needs #{MINIMUM_DAEMON_VERSION} or later. " \
-        "Stop it with `#{drain}` so the next call starts the new binary, " \
-        "or restart the service if `litebackup install service` runs it"
+        "A release before 1.9.0 is not upgraded in place: stop the daemon with `#{drain}`, " \
+        "or stop the service if `litebackup install service` runs it; " \
+        "set up a 1.9.0 server with a new data directory and a new, empty bucket; " \
+        "then install litebackup 1.9.0 here, delete the session's state directory, " \
+        "and join the new server with `litebackup up`"
       )
     end
 
@@ -219,9 +235,15 @@ module Litebackup
       Call.get("/v1/status/show", { "after" => after.to_s, "limit" => page_limit(limit) }, decoder: model(Models::Status))
     end
 
-    def databases_page(after: "", limit: 100)
-      Call.get("/v1/databases/list", { "after" => after.to_s, "limit" => page_limit(limit) },
-               decoder: model(Models::DatabaseStatusList))
+    # A list page's query: its cursor, when there is one, and its limit.
+    def page_query(cursor, limit)
+      query = { "limit" => page_limit(limit) }
+      query["cursor"] = cursor.to_s if supplied?(cursor)
+      query
+    end
+
+    def databases_page(cursor: nil, limit: 100)
+      Call.get("/v1/databases/list", page_query(cursor, limit), decoder: model(Models::DatabaseStatusList))
     end
 
     def database(name)
@@ -346,8 +368,11 @@ module Litebackup
       Call.post("/v1/backup-rules/stop", { "rule_id" => rule_id }, decoder: model(Models::StopBackupResult))
     end
 
-    def list_rules
-      Call.get("/v1/backup-rules/list", decoder: ->(value) { Models::BackupList.from_wire(value).rules })
+    # The page size of the list calls that read every page: the most a page holds.
+    LIST_PAGE_LIMIT = 1000
+
+    def rules_page(cursor: nil)
+      Call.get("/v1/backup-rules/list", page_query(cursor, LIST_PAGE_LIMIT), decoder: model(Models::BackupList))
     end
 
     def start_replica(name, path: nil, write_protection: nil, timeout: nil)
@@ -383,8 +408,8 @@ module Litebackup
       Call.post("/v1/replicas/start", body, decoder: decoder)
     end
 
-    def list_replicas
-      Call.get("/v1/replicas/list", decoder: model(Models::ReplicaList))
+    def replicas_page(cursor: nil)
+      Call.get("/v1/replicas/list", page_query(cursor, LIST_PAGE_LIMIT), decoder: model(Models::ReplicaList))
     end
 
     def stop_replica(name)
@@ -397,10 +422,11 @@ module Litebackup
       Call.post("/v1/replicas/stop", { "prefix" => prefix, "directory" => absolute_path(directory) }, decoder: NOTHING)
     end
 
-    def events_page(after: 0, wait: nil, limit: nil)
+    def events_page(after: 0, cursor: nil, wait: nil, limit: nil)
       wait_seconds = seconds(wait, "the event wait")
       query = {}
       query["after"] = after.to_s unless after.zero?
+      query["cursor"] = cursor.to_s if supplied?(cursor)
       query["wait_millis"] = millis(wait_seconds).to_s unless wait_seconds.nil?
       query["limit"] = limit.to_s unless limit.nil? || limit.zero?
       Call.get("/v1/events/list", query, timeout_seconds: wait_seconds, decoder: model(Models::EventList))

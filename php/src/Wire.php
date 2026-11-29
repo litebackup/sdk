@@ -43,6 +43,7 @@ final class Wire
 {
     public const SDK_VERSION_HEADER = 'Litebackup-SDK-Version';
     public const CLIENT_VERSION_HEADER = 'litebackup-client-version';
+    public const REQUEST_ID_HEADER = 'litebackup-request-id';
     public const SDK_VERSION_VALUE = 'php/' . Version::VERSION;
     /**
      * Added to a call's server-side timeout for its client-side deadline, so
@@ -78,10 +79,10 @@ final class Wire
      * @param Call<T> $call
      * @return T
      */
-    public static function decodeAnswer(Call $call, int $status, string $body): mixed
+    public static function decodeAnswer(Call $call, int $status, string $body, ?string $requestId = null): mixed
     {
         if ($status !== 200) {
-            throw self::responseError($status, $body);
+            throw self::responseError($status, $body, $requestId);
         }
         try {
             $decoded = json_decode($body, true, 512, JSON_THROW_ON_ERROR);
@@ -99,32 +100,49 @@ final class Wire
 
     /**
      * A non-200 answer: a JSON object's code, message, and remaining fields,
-     * or http_<status> with the text.
+     * or http_<status> with the text. For any JSON object, with a code or
+     * without one, the request ID is the object's request_id, or else the
+     * header's, and the field is the object's field; an empty one is none.
+     * Members whose value is null stay out of details.
      */
-    public static function responseError(int $status, string $body): LitebackupError
+    public static function responseError(int $status, string $body, ?string $headerRequestId = null): LitebackupError
     {
         $text = self::validText($body);
-        $fallback = new LitebackupError('http_' . $status, trim($text), $status);
+        $headerRequestId = $headerRequestId === '' ? null : $headerRequestId;
         try {
             $shape = json_decode($text, false, 512, JSON_THROW_ON_ERROR);
             $decoded = json_decode($text, true, 512, JSON_THROW_ON_ERROR);
         } catch (JsonException) {
-            return $fallback;
+            $shape = $decoded = null;
         }
         if (!$shape instanceof stdClass || !is_array($decoded)) {
-            return $fallback;
+            return new LitebackupError('http_' . $status, trim($text), $status, [], null, $headerRequestId);
         }
         $code = $decoded['code'] ?? null;
         $message = $decoded['message'] ?? null;
-        unset($decoded['code'], $decoded['message']);
+        $bodyRequestId = $decoded['request_id'] ?? null;
+        $requestId = is_string($bodyRequestId) && $bodyRequestId !== '' ? $bodyRequestId : $headerRequestId;
+        $bodyField = $decoded['field'] ?? null;
+        $field = is_string($bodyField) && $bodyField !== '' ? $bodyField : null;
+        unset($decoded['code'], $decoded['message'], $decoded['request_id'], $decoded['field']);
         if (!is_string($code) || $code === '') {
-            return is_string($message) ? new LitebackupError('http_' . $status, $message, $status) : $fallback;
+            return new LitebackupError(
+                'http_' . $status,
+                is_string($message) ? $message : trim($text),
+                $status,
+                [],
+                null,
+                $requestId,
+                $field,
+            );
         }
         $details = [];
-        foreach ($decoded as $field => $value) {
-            $details[(string) $field] = $value;
+        foreach ($decoded as $detail => $value) {
+            if ($value !== null) {
+                $details[(string) $detail] = $value;
+            }
         }
-        return new LitebackupError($code, is_string($message) ? $message : '', $status, $details);
+        return new LitebackupError($code, is_string($message) ? $message : '', $status, $details, null, $requestId, $field);
     }
 
     /** The text with invalid UTF-8 replaced, so it can go into an error message. */
@@ -175,8 +193,11 @@ final class Wire
         throw new LitebackupError(
             ErrorCode::DAEMON_UNSUPPORTED,
             'the litebackup daemon ' . $reported . ', and this SDK needs ' . Version::MINIMUM_DAEMON_VERSION
-            . ' or later. Stop it with `' . $drain . '` so the next call starts the new binary, '
-            . 'or restart the service if `litebackup install service` runs it',
+            . ' or later. A release before 1.9.0 is not upgraded in place: stop the daemon with `' . $drain . '`, '
+            . 'or stop the service if `litebackup install service` runs it; '
+            . 'set up a 1.9.0 server with a new data directory and a new, empty bucket; '
+            . "then install litebackup 1.9.0 here, delete the session's state directory, "
+            . 'and join the new server with `litebackup up`',
         );
     }
 
@@ -364,14 +385,28 @@ final class Wire
         );
     }
 
-    /** @return Call<DatabaseStatusList> */
-    public static function databasesPage(mixed $after = '', mixed $limit = 100): Call
+    /**
+     * A list page's query: its cursor, when there is one, and its limit.
+     *
+     * @return array<string, string>
+     */
+    public static function pageQuery(mixed $cursor, mixed $limit): array
     {
-        return Call::get(
-            '/v1/databases/list',
-            ['after' => self::cursor($after), 'limit' => self::pageLimit($limit)],
-            DatabaseStatusList::fromWire(...),
-        );
+        $query = ['limit' => self::pageLimit($limit)];
+        $cursor = self::optionalText($cursor, 'cursor');
+        if ($cursor !== null && $cursor !== '') {
+            $query['cursor'] = $cursor;
+        }
+        return $query;
+    }
+
+    /** The page size of the list calls that read every page: the most a page holds. */
+    public const LIST_PAGE_LIMIT = 1000;
+
+    /** @return Call<DatabaseStatusList> */
+    public static function databasesPage(mixed $cursor = null, mixed $limit = 100): Call
+    {
+        return Call::get('/v1/databases/list', self::pageQuery($cursor, $limit), DatabaseStatusList::fromWire(...));
     }
 
     /** @return Call<DatabaseStatus> */
@@ -594,13 +629,13 @@ final class Wire
         );
     }
 
-    /** @return Call<list<BackupRule>> */
-    public static function listRules(): Call
+    /** @return Call<BackupList> */
+    public static function rulesPage(mixed $cursor = null): Call
     {
         return Call::get(
             '/v1/backup-rules/list',
-            [],
-            static fn(mixed $value): array => BackupList::fromWire($value)->rules,
+            self::pageQuery($cursor, self::LIST_PAGE_LIMIT),
+            BackupList::fromWire(...),
         );
     }
 
@@ -649,9 +684,13 @@ final class Wire
     }
 
     /** @return Call<ReplicaList> */
-    public static function listReplicas(): Call
+    public static function replicasPage(mixed $cursor = null): Call
     {
-        return Call::get('/v1/replicas/list', [], ReplicaList::fromWire(...));
+        return Call::get(
+            '/v1/replicas/list',
+            self::pageQuery($cursor, self::LIST_PAGE_LIMIT),
+            ReplicaList::fromWire(...),
+        );
     }
 
     /** @return Call<null> */
@@ -674,14 +713,22 @@ final class Wire
     }
 
     /** @return Call<EventList> */
-    public static function eventsPage(mixed $after = 0, mixed $wait = null, mixed $limit = null): Call
-    {
+    public static function eventsPage(
+        mixed $after = 0,
+        mixed $wait = null,
+        mixed $limit = null,
+        mixed $cursor = null,
+    ): Call {
         $waitSeconds = self::seconds($wait, 'the event wait');
         $after = self::optionalInteger($after, 'after') ?? 0;
         $limit = self::optionalInteger($limit, 'limit');
+        $cursor = self::optionalText($cursor, 'cursor');
         $query = [];
         if ($after !== 0) {
             $query['after'] = (string) $after;
+        }
+        if ($cursor !== null && $cursor !== '') {
+            $query['cursor'] = $cursor;
         }
         if ($waitSeconds !== null) {
             $query['wait_millis'] = (string) self::millis($waitSeconds);

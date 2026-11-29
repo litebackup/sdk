@@ -27,7 +27,7 @@ interface Received {
 }
 
 /** An answer: status, content type, and body text. */
-type Reply = [number, string, string];
+type Reply = [number, string, string, Record<string, string>?];
 
 /** Lists the fixture names in one fixture directory. */
 function fixtureNames(fixtureDirectory: string): string[] {
@@ -45,7 +45,7 @@ function readFixture<T>(fixtureDirectory: string, name: string, cwd = "/"): T {
 }
 
 /** A daemon on a unix socket that answers the connect probe itself and hands every other request to reply. */
-async function contractDaemon(t: TestContext, reply: (request: Received) => Reply | Promise<Reply>, clientVersion: string | null = "1.6.0") {
+async function contractDaemon(t: TestContext, reply: (request: Received) => Reply | Promise<Reply>, clientVersion: string | null = "1.9.0") {
   const directory = await mkdtemp(join(tmpdir(), "lbc-"));
   const socketPath = join(directory, "client.sock");
   const received: Received[] = [];
@@ -59,13 +59,14 @@ async function contractDaemon(t: TestContext, reply: (request: Received) => Repl
       if (clientVersion !== null) res.setHeader("litebackup-client-version", clientVersion);
       if (request.method === "GET" && request.path === "/v1/status/show" && JSON.stringify(request.query) === JSON.stringify({ limit: "1" })) {
         res.setHeader("content-type", "application/json");
-        res.end(JSON.stringify({ session: "contract", server: "http://example", client_version: "1.6.0", session_id: "s", watch: "inotify", databases: [] }));
+        res.end(JSON.stringify({ session: "contract", server: "http://example", client_version: "1.9.0", session_id: "s", watch: "inotify", databases: [] }));
         return;
       }
       received.push(request);
-      const [status, contentType, body] = await reply(request);
+      const [status, contentType, body, headers] = await reply(request);
       res.statusCode = status;
       res.setHeader("content-type", contentType);
+      for (const [name, value] of Object.entries(headers ?? {})) res.setHeader(name, value);
       res.end(body);
     });
   });
@@ -112,7 +113,7 @@ async function invoke(client: Litebackup, operation: string, args: Args, cwd: st
     case "session.shutdown":
       return client.session.shutdown({ durability: args.durability as "cloud" | undefined, timeout: args.timeout as string | undefined });
     case "databases.page":
-      return client.databases.page({ after: args.after as string | undefined, limit: number("limit") });
+      return client.databases.page({ cursor: args.cursor as string | undefined, limit: number("limit") });
     case "databases.get":
       return client.databases.get(text("name"));
     case "databases.sync":
@@ -158,7 +159,7 @@ async function invoke(client: Litebackup, operation: string, args: Args, cwd: st
     case "replicas.stop_prefix":
       return client.replicas.stopPrefix(text("prefix"), pathArg(args.directory, cwd)!);
     case "events.page":
-      return client.events.page({ after: number("after"), wait: args.wait as string | undefined, limit: number("limit") });
+      return client.events.page({ after: number("after"), cursor: args.cursor as string | undefined, wait: args.wait as string | undefined, limit: number("limit") });
     default:
       throw new Error(`no TypeScript mapping for ${operation}`);
   }
@@ -201,19 +202,21 @@ for (const name of fixtureNames("requests")) {
 }
 
 interface ErrorFixture {
-  response: { status: number; content_type: string; body: string };
-  expect: { code: string; message: string; status: number; details: Record<string, unknown> };
+  response: { status: number; content_type: string; body: string; headers?: Record<string, string> };
+  expect: { code: string; message: string; status: number; request_id: string | null; field: string | null; details: Record<string, unknown> };
 }
 
 for (const name of fixtureNames("errors")) {
   test(`contract error ${name}`, async (t) => {
     const fixture = readFixture<ErrorFixture>("errors", name);
-    const daemon = await contractDaemon(t, () => [fixture.response.status, fixture.response.content_type, fixture.response.body]);
+    const daemon = await contractDaemon(t, () => [fixture.response.status, fixture.response.content_type, fixture.response.body, fixture.response.headers]);
     await assert.rejects(daemon.client.rules.list(), (error: unknown) => {
       assert.ok(error instanceof LitebackupError);
       assert.equal(error.code, fixture.expect.code);
       assert.equal(error.message, `${fixture.expect.code}: ${fixture.expect.message}`);
       assert.equal(error.status, fixture.expect.status);
+      assert.equal(error.requestId, fixture.expect.request_id);
+      assert.equal(error.field, fixture.expect.field);
       assert.deepEqual(error.details, fixture.expect.details);
       return true;
     });
@@ -223,7 +226,7 @@ for (const name of fixtureNames("errors")) {
 interface VersionFixture {
   client_version: string | null;
   accepted: boolean;
-  expect?: { code: string };
+  expect?: { code: string; message_contains?: string[] };
 }
 
 for (const name of fixtureNames("version")) {
@@ -239,6 +242,7 @@ for (const name of fixtureNames("version")) {
       assert.equal(error.code, fixture.expect!.code);
       assert.match(error.message, new RegExp(minimumDaemonVersion.replaceAll(".", "\\.")));
       assert.match(error.message, /litebackup drain/);
+      for (const phrase of fixture.expect!.message_contains ?? []) assert.ok(error.message.includes(phrase), `${error.message} does not say ${phrase}`);
       return true;
     });
   });
@@ -295,7 +299,14 @@ for (const fixtureDirectory of ["pagination", "events"]) {
             ? (daemon.client.databases.allVersions(fixture.args.name as string, { after: fixture.args.after as number | undefined, limit: fixture.args.limit as number | undefined }) as AsyncIterable<never>)
             : fixture.operation === "events.watch"
               ? (daemon.client.events.watch({ after: fixture.args.after as number | undefined, wait: fixture.args.wait as string | undefined }) as AsyncIterable<never>)
-              : undefined;
+              : fixture.operation === "rules.list"
+                ? listed(async () => (await daemon.client.rules.list()) as never[])
+                : fixture.operation === "replicas.list"
+                  ? listed(async () => {
+                      const list = await daemon.client.replicas.list();
+                      return [...list.prefixes.map((prefix) => prefix.prefix), ...list.replicas.map((replica) => replica.name)].map((value) => ({ [fixture.item_key]: value }));
+                    })
+                  : undefined;
       assert.ok(iterable, `no TypeScript mapping for ${fixture.operation}`);
       try {
         for await (const item of iterable) {
@@ -314,6 +325,11 @@ for (const fixtureDirectory of ["pagination", "events"]) {
       assert.equal(daemon.received.length, fixture.exchanges.length);
     });
   }
+}
+
+/** Yields what a list call returned, for a pagination fixture of a call that reads every page. */
+async function* listed(read: () => Promise<Record<string, Json>[]>): AsyncIterable<Record<string, Json>> {
+  yield* await read();
 }
 
 interface RaisedError {
@@ -461,11 +477,20 @@ for (const name of fixtureNames("lifecycle")) {
 test("contract credentials", async (t) => {
   for (const name of fixtureNames("credentials")) {
     await t.test(name, () => {
-      const fixture = readFixture<{ api_key: string; type?: CredentialType | null; expect?: { code: string } }>("credentials", name);
+      const fixture = readFixture<{ api_key: string; type?: CredentialType | null; expect?: { code: string; message: string } }>("credentials", name);
       if (fixture.expect) {
-        const secret = fixture.api_key.trim().split("@")[0]!;
-        assert.throws(() => credentialType(fixture.api_key), (error: unknown) =>
-          error instanceof LitebackupError && error.code === fixture.expect!.code && (!secret || !error.message.includes(secret)));
+        const expected = fixture.expect;
+        const value = fixture.api_key.trim();
+        const credential = value.includes("@") ? value.slice(0, value.lastIndexOf("@")) : value;
+        const [, , id = "", ...secretParts] = credential.split("_");
+        const repeatable = [credential, id, secretParts.join("_")].filter((part) => part);
+        assert.throws(() => credentialType(fixture.api_key), (error: unknown) => {
+          assert.ok(error instanceof LitebackupError);
+          assert.equal(error.code, expected.code);
+          assert.equal(error.message, `${expected.code}: ${expected.message}`);
+          for (const part of repeatable) assert.ok(!error.message.includes(part), `the message repeats ${JSON.stringify(part)}`);
+          return true;
+        });
         return;
       }
       assert.equal(credentialType(fixture.api_key), fixture.type ?? undefined);
@@ -501,7 +526,7 @@ test("contract state times: an offloaded, a retrying, and a pending database", a
   assert.equal(pending.syncing, undefined);
 });
 
-test("contract release offloaded: when an offloading release removed the file, and none when it kept it", async (t) => {
+test("contract release offloaded: when an offloading release removed the file, and none when it left the file", async (t) => {
   const offloadedDaemon = await contractDaemon(t, () => [200, "application/json", JSON.stringify(readFixture<RequestFixture>("requests", "release-all").response)]);
   const offloaded = await offloadedDaemon.client.databases.release("agents/42.sqlite", { offload: true });
   assert.equal(offloaded.offloaded, "2026-11-15T09:32:00Z");
@@ -628,5 +653,55 @@ test("contract binary: a start error is binary_not_found only when the file is g
     const startError = Object.assign(new Error(code), { code });
     assert.equal(startFailure(underFile, startError).code, fixture.code, code);
     assert.equal(startFailure(existing, startError).code, fixture.interpreter_code, code);
+  }
+});
+
+// Null remains distinct from zero and empty values in shared responses.
+test("contract nullable values preserve zero and empty", async (t) => {
+  const fixture = readFixture<Record<string, { writer: Json; event: Json }>>("responses", "nullable-values");
+  for (const name of ["null", "zero"]) {
+    const answer = fixture[name]!;
+    const daemon = await contractDaemon(t, (request) => [200, "application/json", JSON.stringify(
+      request.path === "/v1/databases/writer" ? answer.writer : { events: [answer.event], next: 0, next_cursor: null }
+    )]);
+    const writer = await daemon.client.databases.writer("main.sqlite");
+    assert.equal(writer.leaseRemainingMillis, name === "null" ? null : 0);
+    assert.equal(writer.lockAcquired, name === "null" ? null : "0001-01-01T00:00:00Z");
+    const page = await daemon.client.events.page();
+    assert.equal(page.events[0]?.name, name === "null" ? null : "");
+    assert.equal(page.events[0]?.role, name === "null" ? null : "");
+    assert.equal(page.events[0]?.path, name === "null" ? null : "");
+  }
+});
+
+
+test("contract nullable response families preserve null and present values", async (t) => {
+  const fixture = readFixture<{
+    models: Record<string, string>;
+    null: Record<string, Args>;
+    zero: Record<string, Args>;
+  }>("responses", "nullable-values");
+  const daemon = await contractDaemon(t, (request) => {
+    const [variant, name] = request.path.slice(1).split("/");
+    assert.ok(variant === "null" || variant === "zero");
+    assert.ok(name);
+    return [200, "application/json", JSON.stringify(fixture[variant][name])];
+  });
+  for (const name of Object.keys(fixture.models)) {
+    for (const variant of ["null", "zero"] as const) {
+      const response: Args = await daemon.client.call("POST", `/${variant}/${name}`);
+      for (const [field, absentValue] of Object.entries(fixture.null[name]!)) {
+        if (absentValue !== null) continue;
+        const property = field.replace(/_([a-z])/g, (_, letter: string) => letter.toUpperCase());
+        const actual = response[property];
+        assert.notEqual(actual, undefined, `${name}.${field}`);
+        if (variant === "null") assert.equal(actual, null, `${name}.${field}`);
+        else {
+          assert.notEqual(actual, null, `${name}.${field}`);
+          const expected = fixture.zero[name]![field];
+          if (typeof expected !== "object") assert.equal(actual, expected, `${name}.${field}`);
+        }
+      }
+    }
   }
 });

@@ -104,7 +104,7 @@ final class Client
 
     /**
      * Connects, starting the daemon when needed; fails with
-     * daemon_unsupported for a daemon older than 1.6.0.
+     * daemon_unsupported for a daemon older than 1.9.0.
      */
     public function connect(): void
     {
@@ -220,7 +220,7 @@ final class Client
         $this->ensureOpen();
         $answer = $this->transport->request($call->method, $call->target(), $body, $deadlineSeconds);
         $this->clientVersion = $answer->clientVersion;
-        return Wire::decodeAnswer($call, $answer->status, $answer->body);
+        return Wire::decodeAnswer($call, $answer->status, $answer->body, $answer->requestId);
     }
 
     /** @param Call<mixed> $call */

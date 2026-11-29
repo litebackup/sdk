@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: Litebackup socket API
-  version: 1.6.0
+  version: 1.9.0
   description: The Litebackup client's unix-socket API for SDKs and the litebackup CLI. Every call carries Litebackup-SDK-Version; responses carry Litebackup-Client-Version and Litebackup-Minimum-SDK-Version, and an SDK older than the minimum is denied with 426 sdk_unsupported.
 paths:
   /v1/status/show:
@@ -76,7 +76,7 @@ paths:
   /v1/databases/list:
     get:
       operationId: listDatabases
-      description: A page of databases on this machine with its role and state.
+      description: A page of databases on this machine in name order, with each one's role and state.
       parameters:
         - name: Litebackup-SDK-Version
           in: header
@@ -86,17 +86,20 @@ paths:
             type: string
           x-go-name: SDKVersion
         - in: query
-          name: after
+          name: cursor
+          required: false
           schema:
             type: string
-          description: Return names after this cursor in binary sort order.
+          description: The next_cursor of the previous page; without it the first page. A cursor no page of this list returned is denied with 400 invalid_argument naming cursor.
         - in: query
           name: limit
+          required: false
           schema:
             type: integer
             minimum: 1
             maximum: 1000
             default: 100
+          description: The most entries the page holds; any other value is denied with 400 invalid_argument naming limit.
       responses:
         '200':
           description: success
@@ -1059,7 +1062,7 @@ paths:
   /v1/backup-rules/list:
     get:
       operationId: listBackups
-      description: Registered continuous backup and failover rules.
+      description: Registered continuous backup and failover rules, a page at a time, in pattern order.
       responses:
         '200':
           description: success
@@ -1113,6 +1116,21 @@ paths:
           schema:
             type: string
           x-go-name: SDKVersion
+        - in: query
+          name: cursor
+          required: false
+          schema:
+            type: string
+          description: The next_cursor of the previous page; without it the first page. A cursor no page of this list returned is denied with 400 invalid_argument naming cursor.
+        - in: query
+          name: limit
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 1000
+            default: 100
+          description: The most entries the page holds; any other value is denied with 400 invalid_argument naming limit.
   /v1/backup-rules/stop:
     post:
       operationId: stopBackup
@@ -1382,7 +1400,7 @@ paths:
   /v1/replicas/list:
     get:
       operationId: listReplicas
-      description: Prefix replicas and every replica with its version.
+      description: 'Prefix replicas, then every replica with its version, a page at a time: prefix replicas in prefix order, then replicas in name order.'
       responses:
         '200':
           description: success
@@ -1436,6 +1454,21 @@ paths:
           schema:
             type: string
           x-go-name: SDKVersion
+        - in: query
+          name: cursor
+          required: false
+          schema:
+            type: string
+          description: The next_cursor of the previous page; without it the first page. A cursor no page of this list returned is denied with 400 invalid_argument naming cursor.
+        - in: query
+          name: limit
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 1000
+            default: 100
+          description: The most entries the page holds; any other value is denied with 400 invalid_argument naming limit.
   /v1/replicas/stop:
     post:
       operationId: stopReplica
@@ -1573,19 +1606,29 @@ paths:
           schema:
             type: integer
             format: int64
-          description: return events with IDs greater than this one; -1 returns no events and, as next, the newest event's ID, to follow events from now on
+          description: return events with IDs greater than this one, for a watch that follows events by ID (not with cursor); -1 returns no events and, as next, the newest event's ID, to follow events from now on
         - name: wait_millis
           in: query
           required: false
           schema:
             type: integer
             format: int64
+        - in: query
+          name: cursor
+          required: false
+          schema:
+            type: string
+          description: The next_cursor of the previous page; without it the first page. A cursor no page of this list returned is denied with 400 invalid_argument naming cursor.
         - name: limit
           in: query
           required: false
           schema:
             type: integer
             format: int64
+            minimum: 1
+            maximum: 1000
+            default: 100
+          description: The most events the page holds.
   /v1/session/restart:
     post:
       operationId: restartSession
@@ -1719,6 +1762,9 @@ components:
         - local_write
         - lock_lost
         - offloaded
+        - offloading
+        - offload_undone
+        - offload_failed
         - path_unreadable
         - rebased
         - released
@@ -1740,6 +1786,9 @@ components:
         - LocalWrite
         - LockLost
         - Offloaded
+        - Offloading
+        - OffloadUndone
+        - OffloadFailed
         - PathUnreadable
         - Rebased
         - Released
@@ -1762,6 +1811,8 @@ components:
           format: date-time
         name:
           type: string
+          nullable: true
+          x-go-type-skip-optional-pointer: false
         type:
           $ref: '#/components/schemas/EventType'
         message:
@@ -1769,14 +1820,21 @@ components:
         role:
           type: string
           description: for role_changed, the new role
+          nullable: true
+          x-go-type-skip-optional-pointer: false
         path:
           type: string
           description: for refused, the refused file; for path_unreadable, the path the rule could not read
+          nullable: true
+          x-go-type-skip-optional-pointer: false
       required:
         - id
         - time
         - type
         - message
+        - name
+        - role
+        - path
     SyncedState:
       type: object
       properties:
@@ -1786,8 +1844,11 @@ components:
         time:
           type: string
           format: date-time
+          nullable: true
+          x-go-type-skip-optional-pointer: false
       required:
         - version
+        - time
       description: A version the server acknowledged. Clients decide what durability is enough.
     ArchivedVersion:
       type: object
@@ -1799,8 +1860,11 @@ components:
           type: string
           format: date-time
           description: when the server recorded the version as archived
+          nullable: true
+          x-go-type-skip-optional-pointer: false
       required:
         - version
+        - archived
       description: The newest version the server reported the primary bucket holds.
     Durability:
       type: string
@@ -1832,11 +1896,12 @@ components:
             - retrying
             - synced
             - waiting
+            - offloading
             - offloaded
             - stopped
             - conflicted
             - error
-          description: 'pending while a backup or failover origin holds no write lock, as after a start or a drain, until a sync takes it (a start takes back the lock of each backup a drain left pending while the head is still the version it last synced); syncing while changes stream; retrying while an origin''s syncs fail, with error saying why and next_retry when the next attempt runs; synced when the server holds every change: a backup or failover origin whose last sync landed with no change seen after it, until its next change, or a released database whose last version is on the server; waiting while another machine is the origin; offloaded when the local file was removed because the server, or the bucket when the offload asked for it, holds its last version; stopped for a stopped replica; conflicted when this copy was refused and left as it is, because its file differs from the server head or its write lock was lost or broken; error, with error saying why'
+          description: 'pending while a backup or failover origin holds no write lock, as after a start or a drain, until a sync takes it (a start takes back the lock of each backup a drain left pending while the head is still the version it last synced); syncing while changes stream; retrying while an origin''s syncs fail, with error saying why and next_retry when the next attempt runs; synced when the server holds every change: a backup or failover origin whose last sync landed with no change seen after it, until its next change, or a released database whose last version is on the server; waiting while another machine is the origin; offloading while being removed locally after its last sync, or finishing a removal a stop interrupted; acquire brings it back; offloaded when the local file was removed because the server, or the bucket when the offload asked for it, holds its last version; stopped for a stopped replica; conflicted when this copy was refused and left as it is, because its file differs from the server head or its write lock was lost or broken; error, with error saying why'
         acquired:
           type: boolean
           description: the database is acquired and released by a worker rather than backed up continuously
@@ -1846,6 +1911,8 @@ components:
         backup_rule_id:
           type: string
           description: the backup or failover rule that tracks the database on this machine; absent for an acquired database and a replica
+          nullable: true
+          x-go-type-skip-optional-pointer: false
         local_changed:
           type: boolean
         synced_server:
@@ -1866,56 +1933,90 @@ components:
           format: int64
         full_scan_reason:
           type: string
+          description: why the newest sync read every page; null when it did not
+          nullable: true
+          x-go-type-skip-optional-pointer: false
         writer_machine_label:
           type: string
-          description: the machine label of the last writer this machine saw; empty once this machine released the database, drained it, or offloaded a copy whose write lock it held, as no writer is known then
+          description: the machine label of the last writer this machine saw; null when that writer has none, and once this machine released the database, drained it, or offloaded a copy whose write lock it held, as no writer is known then
+          nullable: true
+          x-go-type-skip-optional-pointer: false
         error:
           type: string
+          nullable: true
+          x-go-type-skip-optional-pointer: false
         failed:
           type: string
           format: date-time
+          nullable: true
+          x-go-type-skip-optional-pointer: false
         syncing:
           type: string
           format: date-time
           description: when the first change the server lacks was seen; absent when the server has every change seen. It survives restarts and may be earlier than the real first change, never later.
+          nullable: true
+          x-go-type-skip-optional-pointer: false
         retrying:
           type: string
           format: date-time
           description: when the current run of failed syncs began, with the first failure after the last success; absent once a sync succeeds
+          nullable: true
+          x-go-type-skip-optional-pointer: false
         synced:
           type: string
           format: date-time
           description: when the newest sync landed, the time synced_server holds
+          nullable: true
+          x-go-type-skip-optional-pointer: false
         pending:
           type: string
           format: date-time
           description: when a backup or failover origin was left without its write lock, by a start, a drain, or a dropped lock; absent once a sync takes the lock
+          nullable: true
+          x-go-type-skip-optional-pointer: false
         released:
           type: string
           format: date-time
           description: when this machine last released the database
+          nullable: true
+          x-go-type-skip-optional-pointer: false
         offloaded:
           type: string
           format: date-time
           description: when the local file was removed because the server or the bucket holds its version; absent once an acquire brings it back
+          nullable: true
+          x-go-type-skip-optional-pointer: false
         next_retry:
           type: string
           format: date-time
           description: when the next attempt of a failed sync runs; absent when none is scheduled
+          nullable: true
+          x-go-type-skip-optional-pointer: false
         draining:
           type: boolean
           description: set on a failover origin while this machine drains, and on one a drain released, which holds no write lock until it takes one again; a failover then reports its role as unknown, as after a draining event
+          nullable: true
+          x-go-type-skip-optional-pointer: false
         machine_label:
           type: string
-          description: the name this machine shows on the server and as the writer of its databases
+          description: the name this machine shows on the server and as the writer of its databases; null when it has none
+          nullable: true
+          x-go-type-skip-optional-pointer: false
         maintenance:
           type: boolean
+          nullable: true
+          x-go-type-skip-optional-pointer: false
         offload_on_release:
           type: boolean
           description: the client deletes the released copy once offload_durability holds it
+          nullable: true
+          x-go-type-skip-optional-pointer: false
         offload_durability:
-          $ref: '#/components/schemas/Durability'
+          allOf:
+            - $ref: '#/components/schemas/Durability'
           description: 'what an offload of this acquired copy waits for: server removes the released copy once the server holds its last version, cloud once the bucket holds it too. An acquire, a release with offload, and an explicit offload each save the durability they asked for. Absent when the database is not acquired'
+          nullable: true
+          x-go-type-skip-optional-pointer: false
       required:
         - name
         - path
@@ -1930,12 +2031,31 @@ components:
         - page_count
         - sync_count
         - hint_misses
+        - backup_rule_id
+        - full_scan_reason
+        - writer_machine_label
+        - error
+        - failed
+        - syncing
+        - retrying
+        - synced
+        - pending
+        - released
+        - offloaded
+        - next_retry
+        - draining
+        - machine_label
+        - maintenance
+        - offload_on_release
+        - offload_durability
     Status:
       type: object
       properties:
         next:
           type: string
           description: Pass this name as after to read the next page. Omitted on the last page.
+          nullable: true
+          x-go-type-skip-optional-pointer: false
         session:
           type: string
         server:
@@ -1947,12 +2067,16 @@ components:
         lease_expires:
           type: string
           format: date-time
+          nullable: true
+          x-go-type-skip-optional-pointer: false
         watch:
           type: string
         open_file_limit:
           description: The soft limit on open files the daemon runs with. Each active backup holds about four, and the daemon lowers its default number of active backups to fit.
           type: integer
           format: int64
+          nullable: true
+          x-go-type-skip-optional-pointer: false
         unreadable_paths:
           description: the paths a backup rule cannot read, most recent first; the events API has the history
           type: array
@@ -1969,9 +2093,13 @@ components:
         - session_id
         - watch
         - databases
+        - next
+        - lease_expires
+        - open_file_limit
+        - unreadable_paths
     ErrorCode:
       type: string
-      description: 'What went wrong, in one word. The socket answers with file_exists (the file a restore or an acquire would write, or a -journal, -wal, or -shm beside it, already exists), rule_exists (a backup rule with other settings already covers the path, and the error carries that rule), lock_unavailable (another machine holds the write lock a command asks for, as an acquire, a revert, or a failover does), not_found, still_open, invalid_argument, timeout, cursor_expired (an events cursor older than the oldest event kept), changed (an offload or acquire refused because the local file changed under it: written after its last sync, never synced, or written while an acquire replaced it), rule_database (a release of a database a backup rule on this machine keeps, whose write lock the rule never gives up; stop its backup to hand it off), not_durable (an offload refused until the server, or the bucket when it waits for cloud, holds the synced version, or a cloud wait whose name now holds another server database), and the others by their names; busy (a foreground backup refused because another job, a continuous backup, or another machine writes the database), cancelled (a command interrupted before it finished), drain_required (a credential other than the one the client took its write locks with, refused until a drain released them), and launch_failed (the command could not start the client on this machine, or the client exited before it listened) come from the litebackup command alone, which also answers unauthenticated when this machine has not joined a server. A refusal from the server becomes client_unsupported (426: the server needs a newer litebackup on this machine) or, with 503, not_configured (the server waits for setup), wrong_server (the server this machine reached is not the one its session joined, or does not own the database), unauthenticated (the server no longer accepts this machine''s key), forbidden (the key may not do this), plan_limit (the server''s plan has no room for another database), rate_limited (the server sheds load and asks to be tried later: a restore retries it for about 30 seconds, as its Retry-After says, before it answers so), or integrity (the version''s bucket objects failed an integrity check). A restore answers integrity too when every page of the version arrived intact but SQLite''s quick_check finds the database damaged: the version itself is corrupt, so a retry gives the same file, and an earlier version is the way back. A transfer cut short stays unavailable. lock_unavailable, lock_lost, not_found, invalid_argument, and timeout keep their meaning, and any other refusal (a busy server, one short of disk, one unreachable) is unavailable. A client treats a code it does not know as a failure.'
+      description: 'What went wrong, in one word. The socket answers with file_exists (the file a restore or an acquire would write, or a -journal, -wal, or -shm beside it, already exists), rule_exists (a backup rule with other settings already covers the path, and the error carries that rule), lock_unavailable (another machine holds the write lock a command asks for, as an acquire, a revert, or a failover does), not_found, still_open, invalid_argument, timeout, cursor_expired (an events cursor older than the oldest event kept), changed (an offload or acquire refused because the local file changed under it: written after its last sync, never synced, or written while an acquire replaced it), rule_database (a release of a database a backup rule on this machine keeps, whose write lock the rule never gives up; stop its backup to hand it off), not_durable (an offload refused until the server, or the bucket when it waits for cloud, holds the synced version, or a cloud wait whose name now holds another server database), and the others by their names; busy (a foreground backup refused because another job, a continuous backup, or another machine writes the database), cancelled (a command interrupted before it finished), drain_required (a credential other than the one the client took its write locks with, refused until a drain released them), and launch_failed (the command could not start the client on this machine, or the client exited before it listened) come from the litebackup command alone, which also answers unauthenticated when this machine has not joined a server. A refusal from the server becomes client_unsupported (426: the server needs a newer litebackup on this machine) or, with 503, not_configured (the server waits for setup), wrong_server (the server this machine reached is not the one its session joined, or does not own the database), unauthenticated (the server no longer accepts this machine''s key), forbidden (the key may not do this), plan_limit (the server''s plan has no room for another database), rate_limited (the server limits requests and asks to be tried later: a restore retries it for about 30 seconds, as its Retry-After says, before it answers so), or integrity (the version''s bucket objects failed an integrity check). A restore answers integrity too when every page of the version arrived intact but SQLite''s quick_check finds the database damaged: the version itself is corrupt, so a retry gives the same file, and an earlier version is the way back. A transfer cut short stays unavailable. lock_unavailable, lock_lost, not_found, invalid_argument, and timeout keep their meaning, and any other refusal (a busy server, one short of disk, one unreachable) is unavailable. A client treats a code it does not know as a failure.'
       enum:
         - busy
         - cancelled
@@ -2076,24 +2204,41 @@ components:
           $ref: '#/components/schemas/ErrorCode'
         message:
           type: string
+        request_id:
+          type: string
+          description: 'the ID of the request that failed, also in the Litebackup-Request-ID response header: the server''s, when the server refused or failed the call, or else the client''s own; quote it when reporting a problem'
+        field:
+          type: string
+          description: on 400 invalid_argument, the request field at fault, when one is
+          nullable: true
+          x-go-type-skip-optional-pointer: false
         rule:
-          $ref: '#/components/schemas/BackupRule'
+          allOf:
+            - $ref: '#/components/schemas/BackupRule'
           description: for rule_exists from backup-rules/start, the rule already saved for the path; stop it by its ID before saving different settings
+          nullable: true
+          x-go-type-skip-optional-pointer: false
       required:
         - code
         - message
+        - request_id
+        - field
+        - rule
     DatabaseStatusList:
       type: object
       properties:
-        next:
+        next_cursor:
           type: string
-          description: Pass this name as after to read the next page. Omitted on the last page.
+          nullable: true
+          x-go-type-skip-optional-pointer: false
+          description: pass as cursor to read the next page; null on the last page
         databases:
           type: array
           items:
             $ref: '#/components/schemas/DatabaseStatus'
       required:
         - databases
+        - next_cursor
     RestorableVersion:
       type: object
       properties:
@@ -2110,10 +2255,13 @@ components:
           type: string
           format: date-time
           description: when the server recorded the primary bucket's object of this version as archived; absent when the primary bucket does not hold the version, as for one synced between archive passes, which restores only until history pruning removes its segment
+          nullable: true
+          x-go-type-skip-optional-pointer: false
       required:
         - version
         - state_digest
         - time
+        - archived
     VersionList:
       type: object
       properties:
@@ -2125,8 +2273,11 @@ components:
           type: integer
           format: int64
           description: pass as after to read the next page
+          nullable: true
+          x-go-type-skip-optional-pointer: false
       required:
         - versions
+        - next
     RestoreRequest:
       type: object
       properties:
@@ -2309,10 +2460,13 @@ components:
           type: string
           format: date-time
           description: when the release removed the local file; absent when it kept the file
+          nullable: true
+          x-go-type-skip-optional-pointer: false
       required:
         - database
         - checkpointed
         - vacuumed
+        - offloaded
     OffloadRequest:
       type: object
       properties:
@@ -2341,14 +2495,20 @@ components:
           type: string
           format: date-time
           description: when the writer took the lock
+          nullable: true
+          x-go-type-skip-optional-pointer: false
         lease_expires:
           type: string
           format: date-time
           description: on the server's clock
+          nullable: true
+          x-go-type-skip-optional-pointer: false
         lease_remaining_millis:
           type: integer
           format: int64
           description: how long the lease still runs, negative once it ran out
+          nullable: true
+          x-go-type-skip-optional-pointer: false
         lapsed:
           type: boolean
           description: the writer's lease ran out, so another machine may take over
@@ -2358,6 +2518,9 @@ components:
         - this_machine
         - writer_machine_label
         - lapsed
+        - lock_acquired
+        - lease_expires
+        - lease_remaining_millis
     BackupRequest:
       type: object
       properties:
@@ -2394,8 +2557,14 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/BackupRule'
+        next_cursor:
+          type: string
+          nullable: true
+          x-go-type-skip-optional-pointer: false
+          description: pass as cursor to read the next page; null on the last page
       required:
         - rules
+        - next_cursor
     StopBackupRequest:
       type: object
       minProperties: 1
@@ -2511,9 +2680,18 @@ components:
       description: The replica for a name, or the prefix replica for a prefix.
       properties:
         database:
-          $ref: '#/components/schemas/DatabaseStatus'
+          allOf:
+            - $ref: '#/components/schemas/DatabaseStatus'
+          nullable: true
+          x-go-type-skip-optional-pointer: false
         prefix_replica:
-          $ref: '#/components/schemas/PrefixReplica'
+          allOf:
+            - $ref: '#/components/schemas/PrefixReplica'
+          nullable: true
+          x-go-type-skip-optional-pointer: false
+      required:
+        - database
+        - prefix_replica
     ReplicaList:
       type: object
       properties:
@@ -2525,9 +2703,15 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/DatabaseStatus'
+        next_cursor:
+          type: string
+          nullable: true
+          x-go-type-skip-optional-pointer: false
+          description: pass as cursor to read the next page; null on the last page
       required:
         - prefixes
         - replicas
+        - next_cursor
     StopReplicaRequest:
       type: object
       description: Either name for one replica, or prefix and directory for a prefix.
@@ -2553,10 +2737,16 @@ components:
         next:
           type: integer
           format: int64
-          description: pass as after to continue
+          description: pass as after to continue a watch
+        next_cursor:
+          type: string
+          nullable: true
+          x-go-type-skip-optional-pointer: false
+          description: pass as cursor to read the next page; null once the page holds the newest event
       required:
         - events
         - next
+        - next_cursor
     ShutdownRequest:
       type: object
       properties:

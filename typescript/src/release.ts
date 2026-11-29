@@ -2,7 +2,7 @@ import { createPublicKey, verify } from "node:crypto";
 
 /** Litebackup's Ed25519 release keys by key ID, base64url without padding, as the litebackup command checks them. */
 export const releaseKeys: Readonly<Record<string, string>> = {
-  "01a1ead6-4b94-79ca-81f4-3a67c112bc0b": "t3C_3l71PimyhkPZOzJ_Xi4dOuHJ1CmSdDZ8lTm0vNI",
+  "01a21b80-c106-7d2a-ab03-c305fbb7d46f": "iUAcapVFbnp7ojjxLMff2rnx4XZR5wLfLhnjoJY1hhI",
 };
 
 /** Frames signed release metadata: context, key ID, separator, document. */

@@ -4,8 +4,9 @@ Start with the [README](../README.md), or pick a guide below.
 
 | Task | Guide |
 | --- | --- |
-| Install a server and connect machines | [Server](litebackup-server.md), [client runtime](litebackup-client.md) |
+| Install a server and connect machines | [Server](litebackup-server.md), [behind your firewall](litebackup-behind-firewall.md), [client runtime](litebackup-client.md) |
 | Connect a bucket | [Storage providers](sqlite-cloud-backup.md) |
+| Monitor the server with Prometheus and Grafana | [Metrics](litebackup-metrics.md) |
 | Back up SQLite continuously | [SQLite backup](sqlite-backup.md) |
 | Add backups to an app's driver or framework | [Integrations](sqlite-integrations.md) |
 | Back up while the app keeps writing | [Live SQLite backup and WAL](sqlite-live-backup.md) |

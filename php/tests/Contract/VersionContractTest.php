@@ -34,11 +34,14 @@ final class VersionContractTest extends DaemonTestCase
             $client->connect();
             self::fail('the connect did not fail');
         } catch (LitebackupError $error) {
-            /** @var array{code: string} $expected */
+            /** @var array{code: string, message_contains?: list<string>} $expected */
             $expected = $fixture['expect'];
             self::assertSame($expected['code'], $error->errorCode);
             self::assertStringContainsString(Version::MINIMUM_DAEMON_VERSION, $error->getMessage());
             self::assertStringContainsString('litebackup drain', $error->getMessage());
+            foreach ($expected['message_contains'] ?? [] as $phrase) {
+                self::assertStringContainsString($phrase, $error->getMessage());
+            }
         }
     }
 }

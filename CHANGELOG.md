@@ -1,5 +1,56 @@
 # Changelog
 
+## 1.9.0
+
+The SDKs require litebackup client 1.9.0 and refuse an older one with
+`daemon_unsupported`; the client refuses an SDK older than 1.9.0 with
+426 `sdk_unsupported`. Install the server, client, and SDKs afresh at 1.9.0
+with protocol 5, a new server data directory, a new empty bucket, and new
+client state, then join again with `litebackup up`.
+
+- `LITEBACKUP_API_KEY` holds a credential, `litebackup_<type>_<id>_<secret>`
+  with type `key` or `join`, a canonical lowercase UUIDv7, and a 64-digit
+  lowercase hexadecimal secret, then `@` and the server's address; malformed credentials and invite tokens return
+  `invalid_argument` before anything runs, without repeating the secret.
+- Errors carry `request_id` and `field` outside `details`, retain the
+  cause of errors raised by the SDK, and omit null values from `details`.
+- Every response field is present, with absent values represented as null;
+  TypeScript fields previously typed `field?: T` are now `field: T | null`,
+  and Go's nullable fields are pointers that distinguish nil from zero,
+  false, and empty strings.
+- List calls use opaque `cursor` and `next_cursor`, replacing database
+  pages' `after` and `next`, with `next_cursor` null on the last page;
+  `databases.all` and `databases.list` follow every page for you, and
+  `rules.list` and `replicas.list` return everything, as before.
+- `events.page` accepts `cursor` or `after`, never both, and event watchers
+  continue to follow `after`.
+- Calls are not retried except for one resend of a GET whose pooled
+  connection closed before any response arrived.
+- Database status adds `offloading` while a local copy is being removed
+  or an interrupted removal is being recovered; call `acquire` before
+  opening it again or reverting it.
+- Events add `offloading`, `offload_undone`, and `offload_failed` to report
+  local removal and its recovery.
+- Go requires Go 1.27.
+- Go restore and revert requests omit a zero `time.Time`, request strings
+  send `<`, `>`, and `&` without escaping them, and response decoding
+  matches field names exactly and rejects duplicate keys with
+  `invalid_response`.
+- Go `Pool.Close` also waits for release-error callbacks, and every
+  concurrent or later close returns the same shutdown result; retry a
+  failed lease release with `Release`, not `Close`.
+- Go `SQLAdapter` keeps an unfinished database close for a later close to
+  wait on, keeping the lease acquired meanwhile.
+- Rust's `PoolOptions::on_release_error` uses `ReleaseErrorCallback`;
+  replace references to the removed `ReleaseErrorHandler` type.
+
+## 1.8.0
+
+The SDKs work with the litebackup client 1.8.0 and refuse an older one with
+`daemon_unsupported`; their APIs are unchanged. To run the server in a
+container behind your own proxy, see
+[Run behind your firewall](docs/litebackup-behind-firewall.md).
+
 ## 1.6.0
 
 The SDKs work with the litebackup client 1.6.0 and refuse an older one with

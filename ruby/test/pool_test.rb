@@ -130,7 +130,7 @@ class PoolTest < Minitest::Test
 
   # Only the first lease acquires and opens, a lease with durability syncs
   # without releasing, and close closes and releases once.
-  def test_lease_keeps_lock_between_calls
+  def test_lease_holds_lock_between_calls
     daemon = lease_daemon(acquired_status(path))
     with_pool(daemon) do |pool|
       [nil, "server", nil].each do |durability|
@@ -145,7 +145,7 @@ class PoolTest < Minitest::Test
     assert_path_exists(path)
   end
 
-  def test_failed_block_keeps_the_lease_and_does_not_offload
+  def test_failed_block_holds_the_lease_and_does_not_offload
     daemon = lease_daemon(acquired_status(path))
     with_pool(daemon) do |pool|
       assert_raises(RuntimeError) { pool.lease(LEASED_NAME, path: path, offload: true) { raise "work failed" } }
@@ -223,19 +223,21 @@ class PoolTest < Minitest::Test
 
   # An offloaded rule database used from several threads is brought back
   # once and opened once; lease is refused for it, and use for an acquired database.
-  def test_use_brings_back_and_keeps_open
-    rule_path = File.join(@working_directory, "42.sqlite")
-    daemon = lease_daemon(rule_status(rule_path, "offloaded"))
-    with_pool(daemon) do |pool|
-      handles = Array.new(4) { Thread.new { pool.use(RULE_NAME) { |db| db } } }.map(&:value)
-      assert_equal(["db"] * 4, handles)
-      assert_equal([1, 1], [daemon.steps.count("open"), daemon.steps.count("acquire")])
-      assert_equal("invalid_argument", assert_raises(Litebackup::Error) { pool.lease(RULE_NAME) { nil } }.code)
-      daemon.lock.synchronize do
-        daemon.status.merge!("name" => LEASED_NAME, "acquired" => true)
-        daemon.status.delete("backup_rule_id")
+  %w[offloaded offloading].each do |database_state|
+    define_method("test_use_brings_back_and_holds_open_#{database_state}") do
+      rule_path = File.join(@working_directory, "42.sqlite")
+      daemon = lease_daemon(rule_status(rule_path, database_state))
+      with_pool(daemon) do |pool|
+        handles = Array.new(4) { Thread.new { pool.use(RULE_NAME) { |db| db } } }.map(&:value)
+        assert_equal(["db"] * 4, handles)
+        assert_equal([1, 1], [daemon.steps.count("open"), daemon.steps.count("acquire")])
+        assert_equal("invalid_argument", assert_raises(Litebackup::Error) { pool.lease(RULE_NAME) { nil } }.code)
+        daemon.lock.synchronize do
+          daemon.status.merge!("name" => LEASED_NAME, "acquired" => true)
+          daemon.status.delete("backup_rule_id")
+        end
+        assert_equal("invalid_argument", assert_raises(Litebackup::Error) { pool.use(LEASED_NAME) { nil } }.code)
       end
-      assert_equal("invalid_argument", assert_raises(Litebackup::Error) { pool.use(LEASED_NAME) { nil } }.code)
     end
   end
 
@@ -379,7 +381,7 @@ class PoolTest < Minitest::Test
     end
   end
 
-  def test_failed_idle_close_keeps_the_handle
+  def test_failed_idle_close_holds_the_handle
     Litebackup::Pool.check_seconds = 0.01
     warnings = WarningLog.new
     Litebackup.logger = warnings

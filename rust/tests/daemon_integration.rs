@@ -5,8 +5,10 @@
 #![allow(clippy::expect_used, clippy::unwrap_used, reason = "tests assert with expect")]
 #![cfg(feature = "rusqlite")]
 
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use futures_util::StreamExt as _;
@@ -27,6 +29,7 @@ struct Server {
     environment: Vec<(String, String)>,
     /// The server process.
     child: Child,
+    cleanup: Mutex<Child>,
     clients: Vec<Client>,
 }
 
@@ -58,6 +61,19 @@ impl Server {
             ("LITEBACKUP_SESSION".to_owned(), String::new()),
         ]);
         let log = std::fs::File::create(directory.path().join("server.log")).unwrap();
+        let mut cleanup = Command::new("setsid")
+            .args(["python3", "../testdata/stop_sessions.py"])
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        writeln!(
+            cleanup.stdin.as_mut().unwrap(),
+            "{}",
+            serde_json::json!({
+                "arguments": [&binary, "server", "run", "--development", "--data-directory", &format!("{root}/server")]
+            })
+        )
+        .unwrap();
         let child = Command::new(&binary)
             .args(["server", "run", "--development", "--data-directory", &format!("{root}/server")])
             .args(["--listen-address", &address, "--archive-delay", "1s", "--minimum-sync-interval", "0s"])
@@ -69,8 +85,16 @@ impl Server {
             .stderr(log)
             .spawn()
             .unwrap();
-        let started =
-            Self { binary: PathBuf::from(binary), directory, tag, address, environment, child, clients: Vec::new() };
+        let started = Self {
+            binary: PathBuf::from(binary),
+            directory,
+            tag,
+            address,
+            environment,
+            child,
+            cleanup: Mutex::new(cleanup),
+            clients: Vec::new(),
+        };
         eventually(Duration::from_secs(30), || started.join_token("probe")).await;
         let bucket = format!("file://{root}/bucket");
         started.admin(&[
@@ -133,7 +157,17 @@ impl Server {
 
     /// A session of this run; its name carries the tag, so stray daemons are found.
     fn session(&self, name: &str) -> String {
-        format!("{name}-{}", self.tag)
+        let session = format!("{name}-{}", self.tag);
+        let mut cleanup = self.cleanup.lock().unwrap();
+        writeln!(
+            cleanup.stdin.as_mut().unwrap(),
+            "{}",
+            serde_json::json!({
+                "arguments": [self.binary.to_str().unwrap(), "daemon", "--session", &session]
+            })
+        )
+        .unwrap();
+        session
     }
 
     /// A client of a new session that joins with its own join token, as an
@@ -166,10 +200,20 @@ impl Server {
 
     /// Stops a session's daemon with SIGKILL, so its lease runs out on the server.
     fn kill(&self, name: &str) {
-        let wanted = format!("daemon --session {}", self.session(name));
-        for pid in pids(|command| command.ends_with(&wanted)) {
-            let _ = Command::new("kill").args(["-KILL", &pid.to_string()]).status();
-        }
+        let mut cleanup = Command::new("python3")
+            .args(["../testdata/stop_sessions.py", "--kill"])
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        writeln!(
+            cleanup.stdin.take().unwrap(),
+            "{}",
+            serde_json::json!({
+                "arguments": [self.binary.to_str().unwrap(), "daemon", "--session", &self.session(name)]
+            })
+        )
+        .unwrap();
+        assert!(cleanup.wait().unwrap().success(), "kill daemon failed");
     }
 
     fn path(&self, elements: &[&str]) -> PathBuf {
@@ -191,26 +235,15 @@ impl Server {
 impl Drop for Server {
     /// Kills the daemons of this run and the server, also when a test panics.
     fn drop(&mut self) {
-        let tag = self.tag.clone();
-        for pid in pids(|command| command.contains(&tag) && command.contains("daemon --session")) {
-            let _ = Command::new("kill").args(["-KILL", &pid.to_string()]).status();
+        let cleanup = self.cleanup.get_mut().unwrap();
+        drop(cleanup.stdin.take());
+        match cleanup.wait() {
+            Ok(status) if status.success() => {}
+            result => eprintln!("session cleanup failed: {result:?}"),
         }
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
-}
-
-/// The PIDs whose command line matches, read from /proc.
-fn pids(matches: impl Fn(&str) -> bool) -> Vec<u32> {
-    std::fs::read_dir("/proc")
-        .unwrap()
-        .filter_map(|entry| {
-            let pid: u32 = entry.ok()?.file_name().to_str()?.parse().ok()?;
-            let command = std::fs::read(format!("/proc/{pid}/cmdline")).ok()?;
-            let command = String::from_utf8_lossy(&command).replace('\0', " ").trim().to_owned();
-            matches(&command).then_some(pid)
-        })
-        .collect()
 }
 
 /// Calls the check until it succeeds or the time passes.
@@ -379,7 +412,7 @@ impl Adapter for FirstCloseFails {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_failed_close_keeps_the_database_acquired_until_release() {
+async fn a_failed_close_leaves_the_database_acquired_until_release() {
     let Some(mut server) = Server::start().await else {
         eprintln!("skipping: set LITEBACKUP_INTEGRATION=1 and LITEBACKUP_PATH");
         return;
@@ -455,12 +488,25 @@ async fn fails_over_and_denies_the_old_origins_diverged_file() {
     let denied_path = first_path.display().to_string();
     let deadline = Instant::now() + Duration::from_secs(60);
     loop {
-        let page = restarted.events().page(EventsOptions::default().limit(10_000)).await.unwrap();
-        let denied = page.events.iter().any(|event| {
-            event.r#type.as_str() == "denied"
-                && event.name.as_deref() == Some("shared.db")
-                && event.path.as_deref() == Some(denied_path.as_str())
-        });
+        let mut cursor = None;
+        let denied = loop {
+            let mut options = EventsOptions::default().limit(1000);
+            if let Some(next) = cursor {
+                options = options.cursor(next);
+            }
+            let page = restarted.events().page(options).await.unwrap();
+            if page.events.iter().any(|event| {
+                event.r#type.as_str() == "denied"
+                    && event.name.as_deref() == Some("shared.db")
+                    && event.path.as_deref() == Some(denied_path.as_str())
+            }) {
+                break true;
+            }
+            cursor = page.next_cursor;
+            if cursor.is_none() {
+                break false;
+            }
+        };
         if denied {
             break;
         }

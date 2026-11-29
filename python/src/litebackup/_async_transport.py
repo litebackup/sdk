@@ -39,10 +39,11 @@ class AsyncTransport:
         self._active: set[_AsyncConnection] = set()
         self.closed = False
 
-    async def _pooled_connection(self) -> tuple[_AsyncConnection, bool]:
+    async def _pooled_connection(self, fresh: bool) -> tuple[_AsyncConnection, bool]:
+        """An idle connection, or a new one when there is none or fresh is set; reports whether it was reused."""
         if self.closed:
             raise LitebackupError(ErrorCode.CLOSED, "the client is closed")
-        while self._idle:
+        while self._idle and not fresh:
             connection = self._idle.pop()
             if connection.dropped():
                 connection.close()
@@ -69,13 +70,14 @@ class AsyncTransport:
         """Sends one request and reads its whole answer; see SyncTransport.request."""
         loop = asyncio.get_running_loop()
         deadline = None if deadline_seconds is None else loop.time() + deadline_seconds
+        resent = False
         while True:
             reader = AnswerReader()
             connection: _AsyncConnection | None = None
             reused = False
             try:
                 async with asyncio.timeout_at(deadline):
-                    connection, reused = await self._pooled_connection()
+                    connection, reused = await self._pooled_connection(fresh=resent)
                     answer = await self._exchange(connection, method, target, body, reader)
             except asyncio.CancelledError:
                 if connection is not None:
@@ -96,7 +98,8 @@ class AsyncTransport:
                     self._return_connection(connection, False)
                 if self.closed:
                     raise LitebackupError(ErrorCode.CLOSED, "the client is closed") from error
-                if reused and method == "GET" and not reader.started:
+                if reused and method == "GET" and not reader.started and not resent:
+                    resent = True
                     continue
                 raise LitebackupError(ErrorCode.CONNECTION_FAILED, str(error) or type(error).__name__) from error
             protocol = connection.protocol

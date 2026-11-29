@@ -25,20 +25,35 @@ final class CredentialsContractTest extends TestCase
         $fixture = ContractFixtures::read('credentials', $name);
         $apiKey = is_string($fixture['api_key'] ?? null) ? $fixture['api_key'] : null;
         if (isset($fixture['expect'])) {
-            /** @var array{code: string} $expected */
+            /** @var array{code: string, message: string} $expected */
             $expected = $fixture['expect'];
             try {
                 Credential::credentialType($apiKey);
                 self::fail('the credential was accepted');
             } catch (LitebackupError $error) {
-                self::assertSame($expected['code'], $error->errorCode);
-                $secret = explode('@', trim((string) $apiKey), 2)[0];
-                if ($secret !== '') {
-                    self::assertStringNotContainsString($secret, $error->getMessage());
+                self::assertSame([$expected['code'], $expected['message']], [$error->errorCode, $error->getMessage()]);
+                foreach (self::secretParts((string) $apiKey) as $part) {
+                    self::assertStringNotContainsString($part, $error->getMessage());
                 }
             }
             return;
         }
         self::assertSame($fixture['type'] ?? null, Credential::credentialType($apiKey));
+    }
+
+    /**
+     * The parts of a credential a message must never repeat: the whole
+     * value before the server's address, and its ID and secret parts on
+     * their own, so a message repeating either alone is caught too.
+     *
+     * @return list<string>
+     */
+    private static function secretParts(string $apiKey): array
+    {
+        $trimmed = (string) preg_replace('/\A\s+|\s+\z/u', '', $apiKey);
+        $separator = strrpos($trimmed, '@');
+        $credential = $separator === false ? $trimmed : substr($trimmed, 0, $separator);
+        $parts = explode('_', $credential);
+        return array_values(array_filter([$credential, $parts[2] ?? '', $parts[3] ?? ''], fn(string $part) => $part !== ''));
     }
 }

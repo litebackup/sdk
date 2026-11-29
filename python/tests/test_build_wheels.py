@@ -78,7 +78,7 @@ def build(*arguments: str) -> subprocess.CompletedProcess[str]:
 
 def test_tampered_metadata_builds_nothing(tmp_path: Path) -> None:
     completed = build(
-        "--version", "0.3.30", "--output", str(tmp_path / "out"), str(tmp_path), str(METADATA / "package-metadata-tampered.json")
+        "--version", "1.8.0", "--output", str(tmp_path / "out"), str(tmp_path), str(METADATA / "package-metadata-tampered.json")
     )
     assert completed.returncode == 1 and "does not hold a verified release" in completed.stderr
     assert not (tmp_path / "out").exists()
@@ -86,8 +86,8 @@ def test_tampered_metadata_builds_nothing(tmp_path: Path) -> None:
 
 def test_a_binary_that_does_not_match_builds_nothing(tmp_path: Path) -> None:
     (tmp_path / "litebackup-linux-amd64").write_bytes(b"not the signed binary")
-    completed = build("--version", "0.3.30", "--output", str(tmp_path / "out"), str(tmp_path), str(METADATA / "package-metadata.json"))
-    assert completed.returncode == 1 and "does not match release 0.3.30" in completed.stderr
+    completed = build("--version", "1.8.0", "--output", str(tmp_path / "out"), str(tmp_path), str(METADATA / "package-metadata.json"))
+    assert completed.returncode == 1 and "does not match release 1.8.0" in completed.stderr
     assert not (tmp_path / "out").exists()
 
 
@@ -102,7 +102,7 @@ def test_package_metadata_names_the_license_and_project_links() -> None:
 
 
 def test_a_missing_platform_builds_nothing(tmp_path: Path) -> None:
-    completed = build("--version", "0.3.30", "--output", str(tmp_path / "out"), str(tmp_path), str(METADATA / "package-metadata.json"))
+    completed = build("--version", "1.8.0", "--output", str(tmp_path / "out"), str(tmp_path), str(METADATA / "package-metadata.json"))
     assert completed.returncode == 1 and "is missing; every platform is built together" in completed.stderr
     assert not (tmp_path / "out").exists()
 

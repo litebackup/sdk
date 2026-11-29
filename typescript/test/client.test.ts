@@ -12,7 +12,7 @@ import { specErrorCodes } from "../src/generated/error_codes.js";
 import { foregroundBackup } from "../src/backup.js";
 import { failoverTiming } from "../src/failover.js";
 import { launchDenial, startFailureMessage } from "../src/launch.js";
-import { FakeDaemon, databaseStatus } from "./fake.js";
+import { FakeDaemon, databaseStatus, hangUp } from "./fake.js";
 
 /** The refusal a test daemon reports for a failover's file. */
 const deniedMessage = "/var/lib/app/main.db differs from the server head; it was left as it is";
@@ -24,7 +24,7 @@ test("sends the SDK version, converts answers to camelCase, and maps errors", as
   daemon.route("POST /v1/databases/offload", () => [426, "not json"]);
   const litebackup = new Litebackup({ socketPath: daemon.socketPath });
   await litebackup.connect();
-  assert.equal(litebackup.clientVersion, "1.6.0");
+  assert.equal(litebackup.clientVersion, "1.9.0");
 
   const status = await litebackup.databases.get("app/main.db");
   assert.equal(status.syncedServer.version, 3);
@@ -44,7 +44,36 @@ test("sends the SDK version, converts answers to camelCase, and maps errors", as
   for (const request of daemon.requests) {
     assert.equal(request.headers["litebackup-sdk-version"], `typescript/${sdkVersion}`);
   }
-  assert.equal(sdkVersion, "1.6.0");
+  assert.equal(sdkVersion, "1.9.0");
+});
+
+test("a GET that finds its connection closed is sent once more on a new one", async (t) => {
+  const daemon = await FakeDaemon.start(t);
+  let calls = 0;
+  daemon.route("GET /v1/backup-rules/list", () => (calls++ === 0 ? hangUp : [200, { rules: [] }]));
+  const client = new Litebackup({ socketPath: daemon.socketPath });
+  await client.connect();
+  assert.deepEqual(await client.rules.list(), []);
+  const [probe] = daemon.received("/v1/status/show");
+  assert.deepEqual(daemon.received("/v1/backup-rules/list").map((request) => request.connection), [probe!.connection, probe!.connection + 1]);
+});
+
+test("a GET is sent again only once", async (t) => {
+  const daemon = await FakeDaemon.start(t);
+  daemon.route("GET /v1/backup-rules/list", () => hangUp);
+  const client = new Litebackup({ socketPath: daemon.socketPath });
+  await client.connect();
+  await assert.rejects(client.rules.list(), (error: unknown) => error instanceof LitebackupError && error.code === ErrorCode.connectionFailed && error.status === 0);
+  assert.equal(daemon.received("/v1/backup-rules/list").length, 2);
+});
+
+test("a POST is never sent twice", async (t) => {
+  const daemon = await FakeDaemon.start(t);
+  daemon.route("POST /v1/databases/offload", () => hangUp);
+  const client = new Litebackup({ socketPath: daemon.socketPath });
+  await client.connect();
+  await assert.rejects(client.databases.offload("a.sqlite"), (error: unknown) => error instanceof LitebackupError && error.code === ErrorCode.connectionFailed);
+  assert.equal(daemon.received("/v1/databases/offload").length, 1);
 });
 
 test("startBackup awaits the local rule and stop reports a pending lease", async (t) => {
@@ -892,11 +921,11 @@ test("closing the client during a foreground backup reports closed, not cancelle
 });
 
 test("credentials other than an API key or a join token are rejected without echoing them", async () => {
-  const invite = "litebackup_invite_exampleinvitevalue@backups.example.com";
+  const invite = "litebackup_invite_019f6391-ab47-7a60-980f-7027b891bdc7_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef@backups.example.com";
   for (const client of [new Litebackup({ apiKey: invite }), new Litebackup({ environment: { [apiKeyEnvironment]: invite } })]) {
     for (const call of [() => client.connect(), () => client.backups.once("main.sqlite")]) {
       await assert.rejects(call(), (err: unknown) => err instanceof LitebackupError &&
-        err.code === "invalid_argument" && err.message.includes("invite token") && !err.message.includes("exampleinvitevalue"));
+        err.code === "invalid_argument" && err.message.includes("invite token") && !err.message.includes("0123456789abcdef"));
     }
   }
 });
@@ -913,8 +942,8 @@ async function credentialStandIn(t: { after: (fn: () => Promise<void>) => void }
 }
 
 test("launch gets the apiKey option over LITEBACKUP_API_KEY, the variable without it, and nothing when neither is set", async (t) => {
-  const joinToken = "litebackup_join_exampletokenvalue@backups.example.com";
-  const apiKey = "litebackup_examplekeyvalue@backups.example.com";
+  const joinToken = "litebackup_join_019f6391-ab47-7a60-980f-7027b891bdc7_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef@backups.example.com";
+  const apiKey = "litebackup_key_019f6391-ab47-7a60-980f-7027b891bdc7_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef@backups.example.com";
   const connects: { variable?: string; option?: string; launched: string }[] = [
     { option: joinToken, launched: `launch ${joinToken}` },
     { variable: joinToken, option: apiKey, launched: `launch ${apiKey}` },
@@ -938,8 +967,8 @@ test("launch gets the apiKey option over LITEBACKUP_API_KEY, the variable withou
 
 test("a foreground backup gets the apiKey option", async (t) => {
   const standIn = await credentialStandIn(t);
-  const apiKey = "litebackup_examplekeyvalue@backups.example.com";
-  const environment = { ...standIn.environment, [apiKeyEnvironment]: "litebackup_join_exampletokenvalue@backups.example.com" };
+  const apiKey = "litebackup_key_019f6391-ab47-7a60-980f-7027b891bdc7_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef@backups.example.com";
+  const environment = { ...standIn.environment, [apiKeyEnvironment]: "litebackup_join_019f6391-ab47-7a60-980f-7027b891bdc7_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef@backups.example.com" };
   const client = new Litebackup({ binaryPath: standIn.binaryPath, session: "unit", environment, apiKey });
   await client.backups.once("/var/lib/app/main.sqlite").catch(() => undefined);
   client.close();
@@ -995,7 +1024,7 @@ test("a foreground backup that outlives its timeout and grace is stopped and rej
     (e: unknown) => e instanceof LitebackupError && e.code === "timeout" && e.message.includes("the job timed out after 50ms"));
 });
 
-test("a stopped foreground backup settles even when a process it started keeps its output open", { timeout: 10_000 }, async (t) => {
+test("a stopped foreground backup settles even when a process it started holds its output open", { timeout: 10_000 }, async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "lb-deadline-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const wedged = join(directory, "wedged");
@@ -1007,7 +1036,7 @@ test("a stopped foreground backup settles even when a process it started keeps i
   assert.ok(Date.now() - started < 5_000);
 });
 
-test("a foreground backup settles when the CLI exits while a process it started keeps its output open", { timeout: 10_000 }, async (t) => {
+test("a foreground backup settles when the CLI exits while a process it started holds its output open", { timeout: 10_000 }, async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "lb-deadline-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const early = join(directory, "early");
@@ -1034,7 +1063,7 @@ test("a foreground backup timeout past the timer limit does not fire at once", {
   await foregroundBackup(join(directory, "main.db"), { timeout: "600h" }, { PATH: process.env.PATH }, "unit", slow);
 });
 
-test("a failed foreground backup keeps its first diagnostic after long output", async (t) => {
+test("a failed foreground backup reports its first diagnostic after long output", async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "lb-diagnostic-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const noisy = join(directory, "noisy");
@@ -1193,7 +1222,7 @@ test("launch_failed carries the launch command's own message, which it asks for 
   assert.deepEqual(launchDenial("plain text\n"), { code: ErrorCode.launchFailed, message: "plain text" });
 });
 
-test("a launch that refuses another credential while locks are taken keeps drain_required", async (t) => {
+test("a launch that refuses another credential while locks are taken reports drain_required", async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "lb-drain-required-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const binaryPath = join(directory, "litebackup");

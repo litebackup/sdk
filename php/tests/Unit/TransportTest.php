@@ -126,6 +126,46 @@ final class TransportTest extends DaemonTestCase
         self::assertSame(['/v1/first', '/v1/second', '/v1/second'], array_column($daemon->requests(), 'path'));
     }
 
+    public function testGetIsSentAgainOnlyOnce(): void
+    {
+        $daemon = $this->startDaemon([
+            FakeDaemon::json(['path' => '/v1/first'], ['n' => 1]),
+            ['match' => ['path' => '/v1/second'], 'close' => true, 'uses' => 2],
+            FakeDaemon::json(['path' => '/v1/second'], ['n' => 2]),
+        ]);
+        $transport = new Transport($daemon->socketPath);
+        $transport->request('GET', '/v1/first', null, 5.0);
+        $failure = $this->callFailure(fn() => $transport->request('GET', '/v1/second', null, 5.0));
+        self::assertSame(ErrorCode::CONNECTION_FAILED, $failure->errorCode);
+        self::assertSame(['/v1/first', '/v1/second', '/v1/second'], array_column($daemon->requests(), 'path'));
+    }
+
+    public function testGetOnANewConnectionIsNeverSentTwice(): void
+    {
+        $daemon = $this->startDaemon([
+            ['match' => ['path' => '/v1/first'], 'close' => true],
+            FakeDaemon::json(['path' => '/v1/first'], ['n' => 1]),
+        ]);
+        $transport = new Transport($daemon->socketPath);
+        $failure = $this->callFailure(fn() => $transport->request('GET', '/v1/first', null, 5.0));
+        self::assertSame(ErrorCode::CONNECTION_FAILED, $failure->errorCode);
+        self::assertSame(['/v1/first'], array_column($daemon->requests(), 'path'));
+    }
+
+    public function testGetIsNeverSentAgainOnceTheAnswerStarted(): void
+    {
+        $daemon = $this->startDaemon([
+            FakeDaemon::json(['path' => '/v1/first'], ['n' => 1]),
+            self::raw("HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nab", ['match' => ['path' => '/v1/second'], 'close' => true]),
+            FakeDaemon::json(['path' => '/v1/second'], ['n' => 2]),
+        ]);
+        $transport = new Transport($daemon->socketPath);
+        $transport->request('GET', '/v1/first', null, 5.0);
+        $failure = $this->callFailure(fn() => $transport->request('GET', '/v1/second', null, 5.0));
+        self::assertSame(ErrorCode::CONNECTION_FAILED, $failure->errorCode);
+        self::assertSame(['/v1/first', '/v1/second'], array_column($daemon->requests(), 'path'));
+    }
+
     public function testPostIsNeverSentTwice(): void
     {
         $daemon = $this->startDaemon([

@@ -27,7 +27,7 @@ docker build --quiet \
     --build-arg "RUBY_IMAGE=ruby:${RUBY_VERSION}-slim" \
     --tag "litebackup-ruby-test:${RUBY_VERSION}" \
     --file "${GEM_DIRECTORY}/test/Dockerfile" \
-    "${GEM_DIRECTORY}/test" >/dev/null
+    "${GEM_DIRECTORY}/test" > /dev/null
 mkdir --parents "${RUBY_CACHE}/bundle" "${RUBY_CACHE}/home"
 FORWARDED_VARIABLES=()
 for VARIABLE in LITEBACKUP_API_KEY LITEBACKUP_SESSION LITEBACKUP_PATH XDG_RUNTIME_DIR XDG_STATE_HOME \

@@ -17,6 +17,9 @@ EventType: TypeAlias = Literal[
     "local_write",
     "lock_lost",
     "offloaded",
+    "offloading",
+    "offload_undone",
+    "offload_failed",
     "path_unreadable",
     "rebased",
     "released",
@@ -38,14 +41,14 @@ What happened to a database: role_changed (role is origin or replica, and messag
 class Event:
     id: int
     time: datetime
+    name: str | None
     type: EventType
     message: str
-    name: str | None = None
-    role: str | None = None
+    role: str | None
     """
     for role_changed, the new role
     """
-    path: str | None = None
+    path: str | None
     """
     for refused, the refused file; for path_unreadable, the path the rule could not read
     """
@@ -54,13 +57,13 @@ class Event:
 @dataclass(frozen=True, kw_only=True, slots=True)
 class SyncedState:
     version: int
-    time: datetime | None = None
+    time: datetime | None
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
 class ArchivedVersion:
     version: int
-    archived: datetime | None = None
+    archived: datetime | None
     """
     when the server recorded the version as archived
     """
@@ -86,13 +89,14 @@ class DatabaseStatus:
         "retrying",
         "synced",
         "waiting",
+        "offloading",
         "offloaded",
         "stopped",
         "conflicted",
         "error",
     ]
     """
-    pending while a backup or failover origin holds no write lock, as after a start or a drain, until a sync takes it (a start takes back the lock of each backup a drain left pending while the head is still the version it last synced); syncing while changes stream; retrying while an origin's syncs fail, with error saying why and next_retry when the next attempt runs; synced when the server holds every change: a backup or failover origin whose last sync landed with no change seen after it, until its next change, or a released database whose last version is on the server; waiting while another machine is the origin; offloaded when the local file was removed because the server, or the bucket when the offload asked for it, holds its last version; stopped for a stopped replica; conflicted when this copy was refused and left as it is, because its file differs from the server head or its write lock was lost or broken; error, with error saying why
+    pending while a backup or failover origin holds no write lock, as after a start or a drain, until a sync takes it (a start takes back the lock of each backup a drain left pending while the head is still the version it last synced); syncing while changes stream; retrying while an origin's syncs fail, with error saying why and next_retry when the next attempt runs; synced when the server holds every change: a backup or failover origin whose last sync landed with no change seen after it, until its next change, or a released database whose last version is on the server; waiting while another machine is the origin; offloading while being removed locally after its last sync, or finishing a removal a stop interrupted; acquire brings it back; offloaded when the local file was removed because the server, or the bucket when the offload asked for it, holds its last version; stopped for a stopped replica; conflicted when this copy was refused and left as it is, because its file differs from the server head or its write lock was lost or broken; error, with error saying why
     """
     acquired: bool
     """
@@ -101,6 +105,10 @@ class DatabaseStatus:
     failover: bool
     """
     the database belongs to a failover and changes role when the origin does
+    """
+    backup_rule_id: str | None
+    """
+    the backup or failover rule that tracks the database on this machine; absent for an acquired database and a replica
     """
     local_changed: bool
     synced_server: SyncedState
@@ -112,59 +120,58 @@ class DatabaseStatus:
     page_count: int
     sync_count: int
     hint_misses: int
-    backup_rule_id: str | None = None
+    full_scan_reason: str | None
     """
-    the backup or failover rule that tracks the database on this machine; absent for an acquired database and a replica
+    why the newest sync read every page; null when it did not
     """
-    full_scan_reason: str | None = None
-    writer_machine_label: str | None = None
+    writer_machine_label: str | None
     """
-    the machine label of the last writer this machine saw; empty once this machine released the database, drained it, or offloaded a copy whose write lock it held, as no writer is known then
+    the machine label of the last writer this machine saw; null when that writer has none, and once this machine released the database, drained it, or offloaded a copy whose write lock it held, as no writer is known then
     """
-    error: str | None = None
-    failed: datetime | None = None
-    syncing: datetime | None = None
+    error: str | None
+    failed: datetime | None
+    syncing: datetime | None
     """
     when the first change the server lacks was seen; absent when the server has every change seen. It survives restarts and may be earlier than the real first change, never later.
     """
-    retrying: datetime | None = None
+    retrying: datetime | None
     """
     when the current run of failed syncs began, with the first failure after the last success; absent once a sync succeeds
     """
-    synced: datetime | None = None
+    synced: datetime | None
     """
     when the newest sync landed, the time synced_server holds
     """
-    pending: datetime | None = None
+    pending: datetime | None
     """
     when a backup or failover origin was left without its write lock, by a start, a drain, or a dropped lock; absent once a sync takes the lock
     """
-    released: datetime | None = None
+    released: datetime | None
     """
     when this machine last released the database
     """
-    offloaded: datetime | None = None
+    offloaded: datetime | None
     """
     when the local file was removed because the server or the bucket holds its version; absent once an acquire brings it back
     """
-    next_retry: datetime | None = None
+    next_retry: datetime | None
     """
     when the next attempt of a failed sync runs; absent when none is scheduled
     """
-    draining: bool | None = None
+    draining: bool | None
     """
     set on a failover origin while this machine drains, and on one a drain released, which holds no write lock until it takes one again; a failover then reports its role as unknown, as after a draining event
     """
-    machine_label: str | None = None
+    machine_label: str | None
     """
-    the name this machine shows on the server and as the writer of its databases
+    the name this machine shows on the server and as the writer of its databases; null when it has none
     """
-    maintenance: bool | None = None
-    offload_on_release: bool | None = None
+    maintenance: bool | None
+    offload_on_release: bool | None
     """
     the client deletes the released copy once offload_durability holds it
     """
-    offload_durability: Durability | None = None
+    offload_durability: Durability | None
     """
     what an offload of this acquired copy waits for: server removes the released copy once the server holds its last version, cloud once the bucket holds it too. An acquire, a release with offload, and an explicit offload each save the durability they asked for. Absent when the database is not acquired
     """
@@ -172,25 +179,25 @@ class DatabaseStatus:
 
 @dataclass(frozen=True, kw_only=True, slots=True)
 class Status:
+    next: str | None
+    """
+    Pass this name as after to read the next page. Omitted on the last page.
+    """
     session: str
     server: str
     client_version: str
     session_id: str
+    lease_expires: datetime | None
     watch: str
-    databases: list[DatabaseStatus]
-    next: str | None = None
-    """
-    Pass this name as after to read the next page. Omitted on the last page.
-    """
-    lease_expires: datetime | None = None
-    open_file_limit: int | None = None
+    open_file_limit: int | None
     """
     The soft limit on open files the daemon runs with. Each active backup holds about four, and the daemon lowers its default number of active backups to fit.
     """
-    unreadable_paths: list[Event] | None = None
+    unreadable_paths: list[Event]
     """
     the paths a backup rule cannot read, most recent first; the events API has the history
     """
+    databases: list[DatabaseStatus]
 
 
 ErrorCode: TypeAlias = Literal[
@@ -226,7 +233,7 @@ ErrorCode: TypeAlias = Literal[
     "wrong_server",
 ]
 """
-What went wrong, in one word. The socket answers with file_exists (the file a restore or an acquire would write, or a -journal, -wal, or -shm beside it, already exists), rule_exists (a backup rule with other settings already covers the path, and the error carries that rule), lock_unavailable (another machine holds the write lock a command asks for, as an acquire, a revert, or a failover does), not_found, still_open, invalid_argument, timeout, cursor_expired (an events cursor older than the oldest event kept), changed (an offload or acquire refused because the local file changed under it: written after its last sync, never synced, or written while an acquire replaced it), rule_database (a release of a database a backup rule on this machine keeps, whose write lock the rule never gives up; stop its backup to hand it off), not_durable (an offload refused until the server, or the bucket when it waits for cloud, holds the synced version, or a cloud wait whose name now holds another server database), and the others by their names; busy (a foreground backup refused because another job, a continuous backup, or another machine writes the database), cancelled (a command interrupted before it finished), drain_required (a credential other than the one the client took its write locks with, refused until a drain released them), and launch_failed (the command could not start the client on this machine, or the client exited before it listened) come from the litebackup command alone, which also answers unauthenticated when this machine has not joined a server. A refusal from the server becomes client_unsupported (426: the server needs a newer litebackup on this machine) or, with 503, not_configured (the server waits for setup), wrong_server (the server this machine reached is not the one its session joined, or does not own the database), unauthenticated (the server no longer accepts this machine's key), forbidden (the key may not do this), plan_limit (the server's plan has no room for another database), rate_limited (the server sheds load and asks to be tried later: a restore retries it for about 30 seconds, as its Retry-After says, before it answers so), or integrity (the version's bucket objects failed an integrity check). A restore answers integrity too when every page of the version arrived intact but SQLite's quick_check finds the database damaged: the version itself is corrupt, so a retry gives the same file, and an earlier version is the way back. A transfer cut short stays unavailable. lock_unavailable, lock_lost, not_found, invalid_argument, and timeout keep their meaning, and any other refusal (a busy server, one short of disk, one unreachable) is unavailable. A client treats a code it does not know as a failure.
+What went wrong, in one word. The socket answers with file_exists (the file a restore or an acquire would write, or a -journal, -wal, or -shm beside it, already exists), rule_exists (a backup rule with other settings already covers the path, and the error carries that rule), lock_unavailable (another machine holds the write lock a command asks for, as an acquire, a revert, or a failover does), not_found, still_open, invalid_argument, timeout, cursor_expired (an events cursor older than the oldest event kept), changed (an offload or acquire refused because the local file changed under it: written after its last sync, never synced, or written while an acquire replaced it), rule_database (a release of a database a backup rule on this machine keeps, whose write lock the rule never gives up; stop its backup to hand it off), not_durable (an offload refused until the server, or the bucket when it waits for cloud, holds the synced version, or a cloud wait whose name now holds another server database), and the others by their names; busy (a foreground backup refused because another job, a continuous backup, or another machine writes the database), cancelled (a command interrupted before it finished), drain_required (a credential other than the one the client took its write locks with, refused until a drain released them), and launch_failed (the command could not start the client on this machine, or the client exited before it listened) come from the litebackup command alone, which also answers unauthenticated when this machine has not joined a server. A refusal from the server becomes client_unsupported (426: the server needs a newer litebackup on this machine) or, with 503, not_configured (the server waits for setup), wrong_server (the server this machine reached is not the one its session joined, or does not own the database), unauthenticated (the server no longer accepts this machine's key), forbidden (the key may not do this), plan_limit (the server's plan has no room for another database), rate_limited (the server limits requests and asks to be tried later: a restore retries it for about 30 seconds, as its Retry-After says, before it answers so), or integrity (the version's bucket objects failed an integrity check). A restore answers integrity too when every page of the version arrived intact but SQLite's quick_check finds the database damaged: the version itself is corrupt, so a retry gives the same file, and an earlier version is the way back. A transfer cut short stays unavailable. lock_unavailable, lock_lost, not_found, invalid_argument, and timeout keep their meaning, and any other refusal (a busy server, one short of disk, one unreachable) is unavailable. A client treats a code it does not know as a failure.
 """
 
 
@@ -256,7 +263,15 @@ class BackupRule:
 class Error:
     code: ErrorCode
     message: str
-    rule: BackupRule | None = None
+    request_id: str
+    """
+    the ID of the request that failed, also in the Litebackup-Request-ID response header: the server's, when the server refused or failed the call, or else the client's own; quote it when reporting a problem
+    """
+    field: str | None
+    """
+    on 400 invalid_argument, the request field at fault, when one is
+    """
+    rule: BackupRule | None
     """
     for rule_exists from backup-rules/start, the rule already saved for the path; stop it by its ID before saving different settings
     """
@@ -264,11 +279,11 @@ class Error:
 
 @dataclass(frozen=True, kw_only=True, slots=True)
 class DatabaseStatusList:
+    next_cursor: str | None
+    """
+    pass as cursor to read the next page; null on the last page
+    """
     databases: list[DatabaseStatus]
-    next: str | None = None
-    """
-    Pass this name as after to read the next page. Omitted on the last page.
-    """
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
@@ -279,7 +294,7 @@ class RestorableVersion:
     """
     when the version was synced
     """
-    archived: datetime | None = None
+    archived: datetime | None
     """
     when the server recorded the primary bucket's object of this version as archived; absent when the primary bucket does not hold the version, as for one synced between archive passes, which restores only until history pruning removes its segment
     """
@@ -288,7 +303,7 @@ class RestorableVersion:
 @dataclass(frozen=True, kw_only=True, slots=True)
 class VersionList:
     versions: list[RestorableVersion]
-    next: int | None = None
+    next: int | None
     """
     pass as after to read the next page
     """
@@ -434,7 +449,7 @@ class ReleaseResult:
     database: DatabaseStatus
     checkpointed: bool
     vacuumed: bool
-    offloaded: datetime | None = None
+    offloaded: datetime | None
     """
     when the release removed the local file; absent when it kept the file
     """
@@ -464,21 +479,21 @@ class Writer:
     """
     the machine label of the writer, or empty when nobody holds the lock
     """
-    lapsed: bool
-    """
-    the writer's lease ran out, so another machine may take over
-    """
-    lock_acquired: datetime | None = None
+    lock_acquired: datetime | None
     """
     when the writer took the lock
     """
-    lease_expires: datetime | None = None
+    lease_expires: datetime | None
     """
     on the server's clock
     """
-    lease_remaining_millis: int | None = None
+    lease_remaining_millis: int | None
     """
     how long the lease still runs, negative once it ran out
+    """
+    lapsed: bool
+    """
+    the writer's lease ran out, so another machine may take over
     """
 
 
@@ -514,6 +529,10 @@ class BackupRequest:
 @dataclass(frozen=True, kw_only=True, slots=True)
 class BackupList:
     rules: list[BackupRule]
+    next_cursor: str | None
+    """
+    pass as cursor to read the next page; null on the last page
+    """
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
@@ -604,14 +623,18 @@ class PrefixReplica:
 
 @dataclass(frozen=True, kw_only=True, slots=True)
 class ReplicaResult:
-    database: DatabaseStatus | None = None
-    prefix_replica: PrefixReplica | None = None
+    database: DatabaseStatus | None
+    prefix_replica: PrefixReplica | None
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
 class ReplicaList:
     prefixes: list[PrefixReplica]
     replicas: list[DatabaseStatus]
+    next_cursor: str | None
+    """
+    pass as cursor to read the next page; null on the last page
+    """
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
@@ -634,7 +657,11 @@ class EventList:
     events: list[Event]
     next: int
     """
-    pass as after to continue
+    pass as after to continue a watch
+    """
+    next_cursor: str | None
+    """
+    pass as cursor to read the next page; null once the page holds the newest event
     """
 
 

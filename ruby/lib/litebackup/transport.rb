@@ -19,7 +19,7 @@ module Litebackup
     HEADER_LIMIT = 64 << 10
 
     # A whole answer read from the socket.
-    Answer = Data.define(:status, :client_version, :body)
+    Answer = Data.define(:status, :client_version, :request_id, :body)
 
     # The call's deadline passed before the daemon answered.
     class DeadlinePassed < StandardError; end
@@ -276,7 +276,7 @@ module Litebackup
         reusable = framed && version == "HTTP/1.1" && headers["connection"].to_s.downcase != "close"
         return [
           Answer.new(status: status, client_version: headers[Wire::CLIENT_VERSION_HEADER].to_s,
-                     body: answer_body), reusable
+                     request_id: headers[Wire::REQUEST_ID_HEADER].to_s, body: answer_body), reusable
         ]
       end
     end

@@ -1,5 +1,6 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server } from "node:http";
+import type { Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { TestContext } from "node:test";
@@ -11,10 +12,15 @@ export interface FakeRequest {
   query: URLSearchParams;
   body: Record<string, unknown> | undefined;
   headers: IncomingMessage["headers"];
+  /** The connection it came on, numbered from 0 in the order the daemon accepted them. */
+  connection: number;
 }
 
-/** An answer: status and JSON body. */
-export type Answer = [number, unknown] | Promise<[number, unknown]>;
+/** An answer that closes the connection without answering, as a daemon does with an idle connection it drops. */
+export const hangUp = Symbol("hang up");
+
+/** An answer: status and JSON body, or hangUp. */
+export type Answer = [number, unknown] | typeof hangUp | Promise<[number, unknown] | typeof hangUp>;
 
 /** A unix-socket HTTP server that answers like the litebackup daemon. */
 export class FakeDaemon {
@@ -33,15 +39,17 @@ export class FakeDaemon {
     await mkdir(join(directory, "litebackup", session), { recursive: true });
     const socketPath = join(directory, "litebackup", session, "client.sock");
     let daemon: FakeDaemon | undefined;
+    const connections = new WeakMap<Socket, number>();
+    let accepted = 0;
     const server = createServer((req, res) => {
       const chunks: Buffer[] = [];
       req.on("data", (chunk: Buffer) => chunks.push(chunk));
       req.on("end", async () => {
         const url = new URL(req.url ?? "/", "http://litebackup");
         const text = Buffer.concat(chunks).toString("utf8");
-        const request: FakeRequest = { method: req.method ?? "", path: url.pathname, query: url.searchParams, body: text ? JSON.parse(text) : undefined, headers: req.headers };
+        const request: FakeRequest = { method: req.method ?? "", path: url.pathname, query: url.searchParams, body: text ? JSON.parse(text) : undefined, headers: req.headers, connection: connections.get(req.socket) ?? -1 };
         daemon!.requests.push(request);
-        res.setHeader("litebackup-client-version", "1.6.0");
+        res.setHeader("litebackup-client-version", "1.9.0");
         res.setHeader("content-type", "application/json");
         const route = daemon!.routes.get(`${request.method} ${request.path}`);
         if (!route) {
@@ -49,13 +57,19 @@ export class FakeDaemon {
           res.end(JSON.stringify({ code: "not_found", message: `no route ${request.path}` }));
           return;
         }
-        const [status, body] = await route(request);
+        const answer = await route(request);
+        if (answer === hangUp) {
+          req.socket.destroy();
+          return;
+        }
+        const [status, body] = answer;
         res.statusCode = status;
         res.end(JSON.stringify(body));
       });
     });
+    server.on("connection", (socket: Socket) => connections.set(socket, accepted++));
     daemon = new FakeDaemon(directory, socketPath, server);
-    daemon.route("GET /v1/status/show", () => [200, { session, server: "http://example", client_version: "1.6.0", session_id: "s", watch: "inotify", databases: [] }]);
+    daemon.route("GET /v1/status/show", () => [200, { session, server: "http://example", client_version: "1.9.0", session_id: "s", watch: "inotify", databases: [] }]);
     await daemon.serve();
     t.after(async () => {
       await daemon!.stop();

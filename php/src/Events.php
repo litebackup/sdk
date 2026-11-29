@@ -13,15 +13,17 @@ use Litebackup\Generated\EventList;
 final class Events extends Group
 {
     /**
-     * One page after an event ID; -1 returns none and, as next, where the log ends.
+     * One page after an event ID, or after a page's nextCursor; after -1
+     * returns none and, as next, where the log ends.
      *
      * @param int $after
      * @param int|float|null $wait seconds the daemon waits for an event
      * @param int|null $limit
+     * @param string|null $cursor
      */
-    public function page(mixed $after = 0, mixed $wait = null, mixed $limit = null): EventList
+    public function page(mixed $after = 0, mixed $wait = null, mixed $limit = null, mixed $cursor = null): EventList
     {
-        return $this->client->call(Wire::eventsPage($after, $wait, $limit));
+        return $this->client->call(Wire::eventsPage($after, $wait, $limit, $cursor));
     }
 
     /**

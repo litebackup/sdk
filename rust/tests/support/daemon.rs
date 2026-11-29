@@ -32,6 +32,8 @@ pub struct Answer {
     pub delay: Duration,
     /// Closes the connection without answering.
     pub hang_up: bool,
+    /// Extra response headers.
+    pub headers: Vec<(String, String)>,
 }
 
 impl Answer {
@@ -51,6 +53,7 @@ impl Answer {
             uses: 0,
             delay: Duration::ZERO,
             hang_up: false,
+            headers: Vec::new(),
         }
     }
 
@@ -75,6 +78,11 @@ impl Answer {
 
     pub fn delay(mut self, delay: Duration) -> Self {
         self.delay = delay;
+        self
+    }
+
+    pub fn header(mut self, name: &str, value: &str) -> Self {
+        self.headers.push((name.to_owned(), value.to_owned()));
         self
     }
 
@@ -266,6 +274,9 @@ async fn answer(state: Arc<Mutex<DaemonState>>, connection: usize, request: Requ
         return Err(std::io::Error::other("the fake daemon hangs up"));
     }
     let mut response = Response::builder().status(scripted.status).header("content-type", scripted.content_type);
+    for (name, value) in &scripted.headers {
+        response = response.header(name, value);
+    }
     if let Some(version) = client_version {
         response = response.header("litebackup-client-version", version);
     }

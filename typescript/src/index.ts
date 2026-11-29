@@ -1,6 +1,7 @@
 export { Litebackup } from "./client.js";
 export type {
   AcquireOptions,
+  DatabasePageOptions,
   EventPageOptions,
   EventsOptions,
   LitebackupOptions,

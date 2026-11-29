@@ -25,6 +25,7 @@ Result = TypeVar("Result")
 
 SDK_VERSION_HEADER = "Litebackup-SDK-Version"
 CLIENT_VERSION_HEADER = "litebackup-client-version"
+REQUEST_ID_HEADER = "litebackup-request-id"
 SDK_VERSION_VALUE = f"python/{SDK_VERSION}"
 DEADLINE_GRACE_SECONDS = 30.0
 """Added to a call's server-side timeout for its client-side deadline, so the daemon's own timeout answer arrives first."""
@@ -42,11 +43,12 @@ Durability = Literal["server", "cloud"]
 WriteProtection = Literal["lock", "detect", "none"]
 
 DatabaseRole = Literal["origin", "replica"]
-DatabaseState = Literal["pending", "syncing", "retrying", "synced", "waiting", "offloaded", "stopped", "conflicted", "error"]
+DatabaseState = Literal["pending", "syncing", "retrying", "synced", "waiting", "offloading", "offloaded", "stopped", "conflicted", "error"]
 DURABILITY_SERVER: Final[Durability] = "server"
 DURABILITY_CLOUD: Final[Durability] = "cloud"
 ROLE_ORIGIN: Final[DatabaseRole] = "origin"
 STATE_OFFLOADED: Final[DatabaseState] = "offloaded"
+STATE_OFFLOADING: Final[DatabaseState] = "offloading"
 STATE_CONFLICTED: Final[DatabaseState] = "conflicted"
 JOURNAL_MODE_ROLLBACK: Final = "rollback"
 """Wire values the SDK compares; tests check each against the generated models' literals."""
@@ -89,31 +91,41 @@ def nothing(_value: Any) -> None:
     return None
 
 
-def decode_answer(call: Call[Result], status: int, body: bytes) -> Result:
+def decode_answer(call: Call[Result], status: int, body: bytes, request_id: str = "") -> Result:
     """Decodes an answer, raising LitebackupError for anything but 200."""
     if status != 200:
-        raise response_error(status, body)
+        raise response_error(status, body, request_id)
     try:
         return call.decode(json.loads(body))
     except (ValueError, TypeError, KeyError) as error:
         raise LitebackupError(ErrorCode.INVALID_RESPONSE, f"decoding {call.path}: {error}", status) from error
 
 
-def response_error(status: int, body: bytes) -> LitebackupError:
-    """A non-200 answer: a JSON object's code, message, and other fields, or http_<status> with the text."""
+def response_error(status: int, body: bytes, header_request_id: str = "") -> LitebackupError:
+    """A non-200 answer: a JSON object's code, message, request_id, field, and other fields, or http_<status> with the text.
+
+    For any JSON object, the request ID is the object's, or else the Litebackup-Request-ID header's, and the
+    field is the object's; an empty one is none. Fields whose value is null stay out of details.
+    """
     text = body.decode("utf-8", "replace")
-    fallback = LitebackupError(f"http_{status}", text.strip(), status)
     try:
         decoded = json.loads(text)
     except ValueError:
-        return fallback
+        decoded = None
     if not isinstance(decoded, dict):
-        return fallback
+        return LitebackupError(f"http_{status}", text.strip(), status, request_id=header_request_id or None)
     code = decoded.pop("code", None)
     message = decoded.pop("message", None)
+    body_request_id = decoded.pop("request_id", None)
+    request_id = (body_request_id if isinstance(body_request_id, str) and body_request_id else header_request_id) or None
+    field = decoded.pop("field", None)
+    field = field if isinstance(field, str) and field else None
     if not isinstance(code, str) or not code:
-        return LitebackupError(f"http_{status}", message, status) if isinstance(message, str) else fallback
-    return LitebackupError(code, message if isinstance(message, str) else "", status, decoded)
+        return LitebackupError(
+            f"http_{status}", message if isinstance(message, str) else text.strip(), status, request_id=request_id, field=field
+        )
+    details = {name: value for name, value in decoded.items() if value is not None}
+    return LitebackupError(code, message if isinstance(message, str) else "", status, details, request_id, field)
 
 
 def compare_versions(left: str, right: str) -> int:
@@ -144,8 +156,11 @@ def check_daemon_version(client_version: str, session: str | None) -> None:
     raise LitebackupError(
         ErrorCode.DAEMON_UNSUPPORTED,
         f"the litebackup daemon {reported}, and this SDK needs {MINIMUM_DAEMON_VERSION} or later. "
-        f"Stop it with `{drain}` so the next call starts the new binary, "
-        "or restart the service if `litebackup install service` runs it",
+        f"A release before 1.9.0 is not upgraded in place: stop the daemon with `{drain}`, "
+        "or stop the service if `litebackup install service` runs it; "
+        "set up a 1.9.0 server with a new data directory and a new, empty bucket; "
+        "then install litebackup 1.9.0 here, delete the session's state directory, "
+        "and join the new server with `litebackup up`",
     )
 
 
@@ -214,8 +229,16 @@ def status(*, after: str = "", limit: int = 100) -> Call[models.Status]:
     return Call("GET", "/v1/status/show", {"after": after, "limit": _page_limit(limit)}, decode=model(models.Status))
 
 
-def databases_page(*, after: str = "", limit: int = 100) -> Call[models.DatabaseStatusList]:
-    return Call("GET", "/v1/databases/list", {"after": after, "limit": _page_limit(limit)}, decode=model(models.DatabaseStatusList))
+def _page_query(cursor: str | None, limit: int) -> dict[str, str]:
+    """A list page's query: its cursor, when there is one, and its limit."""
+    query = {"limit": _page_limit(limit)}
+    if cursor:
+        query["cursor"] = cursor
+    return query
+
+
+def databases_page(*, cursor: str | None = None, limit: int = 100) -> Call[models.DatabaseStatusList]:
+    return Call("GET", "/v1/databases/list", _page_query(cursor, limit), decode=model(models.DatabaseStatusList))
 
 
 def database(name: str) -> Call[models.DatabaseStatus]:
@@ -363,8 +386,12 @@ def stop_rule(rule_id: str) -> Call[models.StopBackupResult]:
     return Call("POST", "/v1/backup-rules/stop", body={"rule_id": rule_id}, decode=model(models.StopBackupResult))
 
 
-def list_rules() -> Call[list[models.BackupRule]]:
-    return Call("GET", "/v1/backup-rules/list", decode=lambda value: _decode.decode(models.BackupList, value).rules)
+LIST_PAGE_LIMIT = 1000
+"""The page size of the list calls that read every page: the most a page holds."""
+
+
+def rules_page(*, cursor: str | None = None) -> Call[models.BackupList]:
+    return Call("GET", "/v1/backup-rules/list", _page_query(cursor, LIST_PAGE_LIMIT), decode=model(models.BackupList))
 
 
 def start_replica(
@@ -401,8 +428,17 @@ def start_prefix_replica(
     return Call("POST", "/v1/replicas/start", body=body, decode=prefix_replica)
 
 
-def list_replicas() -> Call[models.ReplicaList]:
-    return Call("GET", "/v1/replicas/list", decode=model(models.ReplicaList))
+def replicas_page(*, cursor: str | None = None) -> Call[models.ReplicaList]:
+    return Call("GET", "/v1/replicas/list", _page_query(cursor, LIST_PAGE_LIMIT), decode=model(models.ReplicaList))
+
+
+def joined_replicas(pages: list[models.ReplicaList]) -> models.ReplicaList:
+    """Every page of a replica list as one list."""
+    return models.ReplicaList(
+        prefixes=[prefix for page in pages for prefix in page.prefixes],
+        replicas=[replica for page in pages for replica in page.replicas],
+        next_cursor=None,
+    )
 
 
 def stop_replica(name: str) -> Call[None]:
@@ -415,11 +451,15 @@ def stop_prefix_replica(prefix: str, *, directory: PathSource | None) -> Call[No
     return Call("POST", "/v1/replicas/stop", body={"prefix": prefix, "directory": absolute_path(directory)}, decode=nothing)
 
 
-def events_page(*, after: int = 0, wait: Duration | None = None, limit: int | None = None) -> Call[models.EventList]:
+def events_page(
+    *, after: int = 0, cursor: str | None = None, wait: Duration | None = None, limit: int | None = None
+) -> Call[models.EventList]:
     wait_seconds = seconds(wait, "the event wait")
     query: dict[str, str] = {}
     if after:
         query["after"] = str(after)
+    if cursor:
+        query["cursor"] = cursor
     if wait_seconds:
         query["wait_millis"] = str(millis(wait_seconds))
     if limit:

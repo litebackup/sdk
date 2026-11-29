@@ -73,7 +73,7 @@ class _FollowProgress:
 
 
 class _FailoverState:
-    """What a failover knows and calls back about, shared by the sync and async kinds."""
+    """What a failover knows and calls back about, shared by the sync and async clients."""
 
     def __init__(
         self,

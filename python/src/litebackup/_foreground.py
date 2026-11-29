@@ -187,7 +187,7 @@ async def await_job_async(process: asyncio.subprocess.Process, deadline_seconds:
     failure_messages: list[str] = []
     last_line: list[bytes] = []
 
-    def keep_failure_line(line: bytes) -> None:
+    def add_failure_line(line: bytes) -> None:
         failure = reported_failure(line)
         if failure is None:
             return
@@ -207,7 +207,7 @@ async def await_job_async(process: asyncio.subprocess.Process, deadline_seconds:
             pending.extend(chunk)
             *lines, rest = bytes(pending).split(b"\n")
             for line in lines:
-                keep_failure_line(line)
+                add_failure_line(line)
             # A line this long is log output; only its end is kept, and it does not parse.
             pending[:] = rest[-_STDERR_PART:]
 
@@ -233,7 +233,7 @@ async def await_job_async(process: asyncio.subprocess.Process, deadline_seconds:
         _release(process, drained=reader.done() and not reader.cancelled())
         # The last line may end without a line break, or the reading may have
         # stopped at the drain timeout; either way it is the job's last word.
-        keep_failure_line(bytes(pending))
+        add_failure_line(bytes(pending))
     if reader.done() and not reader.cancelled():
         # The output ended, so wait() returns at once and the transport closes.
         await process.wait()

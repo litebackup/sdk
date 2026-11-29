@@ -10,11 +10,11 @@ Install the Composer package `litebackup/sdk` from Packagist:
 
 ```sh
 composer require litebackup/sdk
-export LITEBACKUP_API_KEY='JOIN_TOKEN@your-instance.litebackup.cloud'
+export LITEBACKUP_API_KEY='litebackup_join_...@your-instance.litebackup.cloud'
 ```
 
 `LITEBACKUP_API_KEY` is the value from **Machines → Add machine**, or an API
-key followed by @ and your server address. The package carries no
+key (`litebackup_key_...`), then @ and your server address. The package carries no
 `litebackup` command: install it with
 `curl -fsSL https://litebackup.com/cli.sh | bash`, or set `LITEBACKUP_PATH`.
 The SDK uses `LITEBACKUP_PATH`, then `litebackup` on `PATH`, then
@@ -30,6 +30,9 @@ require __DIR__ . '/vendor/autoload.php';
 use Litebackup\Client;
 use Litebackup\Integrations\PdoSqlite;
 
+if (!is_dir('data')) {
+    mkdir('data');
+}
 $db = new PDO('sqlite:data/app.sqlite');
 $litebackup = new Client();
 try {
@@ -82,7 +85,7 @@ use Litebackup\Integrations\Sqlite3;
 $litebackup = new Client();
 $pool = $litebackup->databases->pool(Sqlite3::adapter());
 try {
-    $pool->lease('agents/42.sqlite', function (SQLite3 $db): void {
+    $pool->lease('agents/42.sqlite', function (\SQLite3 $db): void {
         $db->exec('CREATE TABLE IF NOT EXISTS steps (body TEXT)');
         $db->exec("INSERT INTO steps (body) VALUES ('tests passed')");
     }, path: 'data/agents/42.sqlite', durability: 'server');
@@ -101,7 +104,8 @@ is called again or closed; the guide covers PHP-FPM and workers.
 ## Errors
 
 Every failure is a `Litebackup\LitebackupError` with `errorCode`, the
-message, `status`, and `details`. `Litebackup\ErrorCode` names the codes
+message, `status`, `requestId` (quote it when reporting a problem), `field`
+(the request field at fault), and `details`. `Litebackup\ErrorCode` names the codes
 worth matching:
 
 ```php

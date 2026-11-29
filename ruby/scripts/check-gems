@@ -29,7 +29,7 @@ esac
 
 # The check inside each image, in POSIX sh because alpine has no bash, with
 # the short options busybox accepts.
-read -r -d '' INSTALL_CHECK <<'SCRIPT' || true
+read -r -d '' INSTALL_CHECK << 'SCRIPT' || true
 set -eu
 export GEM_HOME="${HOME}/gems" PATH="${HOME}/gems/bin:${PATH}"
 mkdir -p "${HOME}/local" "${HOME}/index/gems" "${HOME}/app" "${HOME}/plain"

@@ -10,6 +10,8 @@
     "code": "rule_exists",
     "message": "/var/lib/app/main.sqlite already has a backup rule with other settings",
     "status": 409,
+    "request_id": null,
+    "field": null,
     "details": {
       "rule": {
         "id": "01a1-rule",

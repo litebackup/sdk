@@ -67,6 +67,7 @@ final class IntegrationTest extends TestCase
             '--data-directory', $this->serverDirectory,
             '--listen-address', $this->address, '--archive-delay', '1s', '--minimum-sync-interval', '0s',
             '--session-lease', '3s', '--session-heartbeat', '1s',
+            '--health-address', '127.0.0.1:0',
         ], [0 => ['file', '/dev/null', 'r'], 1 => ['file', $log, 'a'], 2 => ['file', $log, 'a']], $pipes, null, $this->environment);
         self::assertNotFalse($server);
         $this->server = $server;
@@ -321,7 +322,7 @@ final class IntegrationTest extends TestCase
      * every connection is closed and release is called. Here a statement
      * the work kept holds the PDO connection.
      */
-    public function testCloseFailureKeepsTheDatabaseAcquired(): void
+    public function testCloseFailureLeavesTheDatabaseAcquired(): void
     {
         $worker = $this->connect('close');
         $path = $this->path('close', '9.sqlite');

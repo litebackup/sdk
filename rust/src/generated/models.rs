@@ -4,9 +4,9 @@
 //! their wire names. Unknown fields are ignored, and a required field the
 //! daemon leaves out or sends as null holds its type's default, so a newer
 //! daemon's answers keep decoding; a field of the wrong type is
-//! `invalid_response`. Optional fields are `Option`s, lists are empty when
-//! left out, and enums are string newtypes, so values a newer daemon sends
-//! survive.
+//! `invalid_response`. Optional and nullable fields are `Option`s, `None`
+//! when left out or null, lists are empty when left out, and enums are
+//! string newtypes, so values a newer daemon sends survive.
 #![allow(clippy::doc_markdown, reason = "the descriptions are the spec's prose")]
 
 use std::borrow::Cow;
@@ -47,6 +47,12 @@ impl EventType {
     pub const LOCK_LOST: Self = Self(Cow::Borrowed("lock_lost"));
     /// `offloaded`.
     pub const OFFLOADED: Self = Self(Cow::Borrowed("offloaded"));
+    /// `offloading`.
+    pub const OFFLOADING: Self = Self(Cow::Borrowed("offloading"));
+    /// `offload_undone`.
+    pub const OFFLOAD_UNDONE: Self = Self(Cow::Borrowed("offload_undone"));
+    /// `offload_failed`.
+    pub const OFFLOAD_FAILED: Self = Self(Cow::Borrowed("offload_failed"));
     /// `path_unreadable`.
     pub const PATH_UNREADABLE: Self = Self(Cow::Borrowed("path_unreadable"));
     /// `rebased`.
@@ -162,10 +168,12 @@ impl fmt::Display for Role {
 /// origin's syncs fail, with error saying why and next_retry when the next attempt runs; synced
 /// when the server holds every change: a backup or failover origin whose last sync landed with no
 /// change seen after it, until its next change, or a released database whose last version is on the
-/// server; waiting while another machine is the origin; offloaded when the local file was removed
-/// because the server, or the bucket when the offload asked for it, holds its last version; stopped
-/// for a stopped replica; conflicted when this copy was refused and left as it is, because its file
-/// differs from the server head or its write lock was lost or broken; error, with error saying why.
+/// server; waiting while another machine is the origin; offloading while being removed locally
+/// after its last sync, or finishing a removal a stop interrupted; acquire brings it back;
+/// offloaded when the local file was removed because the server, or the bucket when the offload
+/// asked for it, holds its last version; stopped for a stopped replica; conflicted when this copy
+/// was refused and left as it is, because its file differs from the server head or its write lock
+/// was lost or broken; error, with error saying why.
 ///
 /// Values this SDK does not know are kept as they are, so compare with `==`
 /// against the constants or read [`as_str`](Self::as_str).
@@ -184,6 +192,8 @@ impl DatabaseState {
     pub const SYNCED: Self = Self(Cow::Borrowed("synced"));
     /// `waiting`.
     pub const WAITING: Self = Self(Cow::Borrowed("waiting"));
+    /// `offloading`.
+    pub const OFFLOADING: Self = Self(Cow::Borrowed("offloading"));
     /// `offloaded`.
     pub const OFFLOADED: Self = Self(Cow::Borrowed("offloaded"));
     /// `stopped`.
@@ -368,11 +378,12 @@ pub struct DatabaseStatus {
     /// an origin's syncs fail, with error saying why and next_retry when the next attempt runs;
     /// synced when the server holds every change: a backup or failover origin whose last sync
     /// landed with no change seen after it, until its next change, or a released database whose
-    /// last version is on the server; waiting while another machine is the origin; offloaded when
-    /// the local file was removed because the server, or the bucket when the offload asked for it,
-    /// holds its last version; stopped for a stopped replica; conflicted when this copy was refused
-    /// and left as it is, because its file differs from the server head or its write lock was lost
-    /// or broken; error, with error saying why.
+    /// last version is on the server; waiting while another machine is the origin; offloading while
+    /// being removed locally after its last sync, or finishing a removal a stop interrupted;
+    /// acquire brings it back; offloaded when the local file was removed because the server, or the
+    /// bucket when the offload asked for it, holds its last version; stopped for a stopped replica;
+    /// conflicted when this copy was refused and left as it is, because its file differs from the
+    /// server head or its write lock was lost or broken; error, with error saying why.
     #[serde(deserialize_with = "null_as_default")]
     pub state: DatabaseState,
     /// The database is acquired and released by a worker rather than backed up continuously.
@@ -411,12 +422,12 @@ pub struct DatabaseStatus {
     /// The daemon's `hint_misses`.
     #[serde(deserialize_with = "null_as_default")]
     pub hint_misses: i64,
-    /// The daemon's `full_scan_reason`.
+    /// Why the newest sync read every page; null when it did not.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub full_scan_reason: Option<String>,
-    /// The machine label of the last writer this machine saw; empty once this machine released the
-    /// database, drained it, or offloaded a copy whose write lock it held, as no writer is known
-    /// then.
+    /// The machine label of the last writer this machine saw; null when that writer has none, and
+    /// once this machine released the database, drained it, or offloaded a copy whose write lock it
+    /// held, as no writer is known then.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub writer_machine_label: Option<String>,
     /// The daemon's `error`.
@@ -455,7 +466,8 @@ pub struct DatabaseStatus {
     /// after a draining event.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub draining: Option<bool>,
-    /// The name this machine shows on the server and as the writer of its databases.
+    /// The name this machine shows on the server and as the writer of its databases; null when it
+    /// has none.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub machine_label: Option<String>,
     /// The daemon's `maintenance`.
@@ -549,9 +561,9 @@ pub struct BackupRule {
 #[serde(default)]
 #[non_exhaustive]
 pub struct DatabaseStatusList {
-    /// Pass this name as after to read the next page. Omitted on the last page.
+    /// Pass as cursor to read the next page; null on the last page.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub next: Option<String>,
+    pub next_cursor: Option<String>,
     /// The daemon's `databases`.
     #[serde(deserialize_with = "null_as_default")]
     pub databases: Vec<DatabaseStatus>,
@@ -706,6 +718,9 @@ pub(crate) struct BackupList {
     /// The daemon's `rules`.
     #[serde(deserialize_with = "null_as_default")]
     pub(crate) rules: Vec<BackupRule>,
+    /// Pass as cursor to read the next page; null on the last page.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) next_cursor: Option<String>,
 }
 
 /// A `StopBackupResult` the daemon answers with.
@@ -786,6 +801,9 @@ pub struct ReplicaList {
     /// The daemon's `replicas`.
     #[serde(deserialize_with = "null_as_default")]
     pub replicas: Vec<DatabaseStatus>,
+    /// Pass as cursor to read the next page; null on the last page.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
 }
 
 /// A `EventList` the daemon answers with.
@@ -796,9 +814,12 @@ pub struct EventList {
     /// The daemon's `events`.
     #[serde(deserialize_with = "null_as_default")]
     pub events: Vec<Event>,
-    /// Pass as after to continue.
+    /// Pass as after to continue a watch.
     #[serde(deserialize_with = "null_as_default")]
     pub next: i64,
+    /// Pass as cursor to read the next page; null once the page holds the newest event.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
 }
 
 /// A `DrainFailure` the daemon answers with.
@@ -831,7 +852,7 @@ pub struct DrainFailure {
     /// server waits for setup), wrong_server (the server this machine reached is not the one its
     /// session joined, or does not own the database), unauthenticated (the server no longer accepts
     /// this machine's key), forbidden (the key may not do this), plan_limit (the server's plan has
-    /// no room for another database), rate_limited (the server sheds load and asks to be tried
+    /// no room for another database), rate_limited (the server limits requests and asks to be tried
     /// later: a restore retries it for about 30 seconds, as its Retry-After says, before it answers
     /// so), or integrity (the version's bucket objects failed an integrity check). A restore
     /// answers integrity too when every page of the version arrived intact but SQLite's quick_check

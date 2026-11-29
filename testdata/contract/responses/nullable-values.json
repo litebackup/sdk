@@ -1,0 +1,948 @@
+{
+  "null": {
+    "writer": {
+      "name": "main.sqlite",
+      "active": false,
+      "this_machine": false,
+      "writer_machine_label": "",
+      "lock_acquired": null,
+      "lease_expires": null,
+      "lease_remaining_millis": null,
+      "lapsed": false
+    },
+    "event": {
+      "id": 0,
+      "time": "2026-11-15T09:30:00Z",
+      "type": "role_changed",
+      "message": "",
+      "name": null,
+      "role": null,
+      "path": null
+    },
+    "synced_state": {
+      "version": 0,
+      "time": null
+    },
+    "archived_version": {
+      "version": 0,
+      "archived": null
+    },
+    "database_status": {
+      "name": "",
+      "path": "",
+      "role": "origin",
+      "state": "pending",
+      "acquired": false,
+      "failover": false,
+      "backup_rule_id": null,
+      "local_changed": false,
+      "synced_server": {
+        "version": 0,
+        "time": null
+      },
+      "synced_cloud": {
+        "version": 0,
+        "archived": null
+      },
+      "journal_mode": "",
+      "page_count": 0,
+      "sync_count": 0,
+      "hint_misses": 0,
+      "full_scan_reason": null,
+      "writer_machine_label": null,
+      "error": null,
+      "failed": null,
+      "syncing": null,
+      "retrying": null,
+      "synced": null,
+      "pending": null,
+      "released": null,
+      "offloaded": null,
+      "next_retry": null,
+      "draining": null,
+      "machine_label": null,
+      "maintenance": null,
+      "offload_on_release": null,
+      "offload_durability": null
+    },
+    "status": {
+      "next": null,
+      "session": "",
+      "server": "",
+      "client_version": "",
+      "session_id": "",
+      "lease_expires": null,
+      "watch": "",
+      "open_file_limit": null,
+      "unreadable_paths": [],
+      "databases": []
+    },
+    "database_status_list": {
+      "next_cursor": null,
+      "databases": []
+    },
+    "restorable_version": {
+      "version": 0,
+      "state_digest": "",
+      "time": "0001-01-01T00:00:00Z",
+      "archived": null
+    },
+    "version_list": {
+      "versions": [],
+      "next": null
+    },
+    "release_result": {
+      "database": {
+        "name": "",
+        "path": "",
+        "role": "origin",
+        "state": "pending",
+        "acquired": false,
+        "failover": false,
+        "backup_rule_id": null,
+        "local_changed": false,
+        "synced_server": {
+          "version": 0,
+          "time": null
+        },
+        "synced_cloud": {
+          "version": 0,
+          "archived": null
+        },
+        "journal_mode": "",
+        "page_count": 0,
+        "sync_count": 0,
+        "hint_misses": 0,
+        "full_scan_reason": null,
+        "writer_machine_label": null,
+        "error": null,
+        "failed": null,
+        "syncing": null,
+        "retrying": null,
+        "synced": null,
+        "pending": null,
+        "released": null,
+        "offloaded": null,
+        "next_retry": null,
+        "draining": null,
+        "machine_label": null,
+        "maintenance": null,
+        "offload_on_release": null,
+        "offload_durability": null
+      },
+      "checkpointed": false,
+      "vacuumed": false,
+      "offloaded": null
+    },
+    "backup_list": {
+      "rules": [],
+      "next_cursor": null
+    },
+    "replica_result": {
+      "database": null,
+      "prefix_replica": null
+    },
+    "replica_list": {
+      "prefixes": [],
+      "replicas": [],
+      "next_cursor": null
+    },
+    "event_list": {
+      "events": [],
+      "next": 0,
+      "next_cursor": null
+    },
+    "server_alert_destination": {
+      "id": "",
+      "name": "",
+      "provider": "webhook",
+      "enabled": false,
+      "request_status": null
+    },
+    "server_alert_destination_list": {
+      "destinations": [],
+      "firing": 0,
+      "next_cursor": null
+    },
+    "server_synced_state": {
+      "version": 0,
+      "state_digest": "",
+      "time": null
+    },
+    "server_settings": {
+      "server_id": "",
+      "protocol_version": 0,
+      "minimum_protocol_version": 0,
+      "fips": false,
+      "archive_delay_millis": 0,
+      "session_heartbeat_millis": 0,
+      "session_lease_millis": 0,
+      "maximum_upload_bytes": 0,
+      "server_now": "0001-01-01T00:00:00Z",
+      "server_version": "",
+      "configured": false,
+      "setup_url": null
+    },
+    "server_setup_steps": {
+      "bucket": null,
+      "key_backup": null,
+      "retention": null
+    },
+    "server_setup_state": {
+      "configured": false,
+      "steps": {
+        "bucket": null,
+        "key_backup": null,
+        "retention": null
+      },
+      "completed": null,
+      "setup_url": null
+    },
+    "server_user": {
+      "id": "",
+      "email": "",
+      "admin": false,
+      "namespace": "",
+      "owner": false,
+      "requests_per_second": 0,
+      "upload_bytes_per_second": 0,
+      "signed_in": null,
+      "created": "0001-01-01T00:00:00Z"
+    },
+    "server_user_list": {
+      "users": [],
+      "next_cursor": null
+    },
+    "server_invite": {
+      "id": "",
+      "email": "",
+      "admin": false,
+      "namespace": "",
+      "creator_user_id": null,
+      "creator_key_id": null,
+      "expires": "0001-01-01T00:00:00Z",
+      "accepted": null,
+      "accepted_user_id": null,
+      "revoked": null,
+      "created": "0001-01-01T00:00:00Z"
+    },
+    "server_invite_list": {
+      "invites": [],
+      "next_cursor": null
+    },
+    "server_key": {
+      "id": "",
+      "name": "",
+      "namespace": "",
+      "mode": "readwrite",
+      "read_prefixes": [],
+      "owner_user_id": null,
+      "parent_key_id": null,
+      "admin": false,
+      "ending": "",
+      "created": "0001-01-01T00:00:00Z",
+      "revoked": null
+    },
+    "server_machine": {
+      "id": "",
+      "machine_label": null,
+      "name": "",
+      "join_token_id": "",
+      "owner_user_id": null,
+      "namespace": "",
+      "mode": "readwrite",
+      "ending": "",
+      "used": null,
+      "created": "0001-01-01T00:00:00Z",
+      "removed": null
+    },
+    "server_machine_list": {
+      "machines": [],
+      "next_cursor": null
+    },
+    "server_archived_version": {
+      "version": 0,
+      "state_digest": "",
+      "archived": null
+    },
+    "server_database": {
+      "id": "",
+      "server_id": "",
+      "name": "",
+      "labels": {},
+      "page_size": 0,
+      "journal_mode": "",
+      "user_version": 0,
+      "application_id": 0,
+      "page_count": 0,
+      "freelist_count": 0,
+      "size_bytes": 0,
+      "synced_server": {
+        "version": 0,
+        "state_digest": "",
+        "time": null
+      },
+      "synced_cloud": {
+        "version": 0,
+        "state_digest": "",
+        "archived": null
+      },
+      "lock": null,
+      "next_archive": null,
+      "deleted": null,
+      "purge_after": null,
+      "policy": null,
+      "created": "0001-01-01T00:00:00Z",
+      "updated": "0001-01-01T00:00:00Z"
+    },
+    "server_database_list": {
+      "databases": [],
+      "next_cursor": null
+    },
+    "server_changed_database": {
+      "id": "",
+      "server_id": "",
+      "deleted": null,
+      "name": "",
+      "version": 0,
+      "state_digest": ""
+    },
+    "server_restorable_version": {
+      "version": 0,
+      "state_digest": "",
+      "time": "0001-01-01T00:00:00Z",
+      "archived": null
+    },
+    "server_version_list": {
+      "database_id": "",
+      "server_id": "",
+      "versions": [],
+      "next": null
+    },
+    "server_lock_status": {
+      "locked": false,
+      "lock": null,
+      "lock_id": null
+    },
+    "server_key_list": {
+      "keys": [],
+      "next_cursor": null
+    },
+    "server_join_token": {
+      "id": "",
+      "name": "",
+      "namespace": "",
+      "mode": "readwrite",
+      "owner_user_id": null,
+      "uses": 0,
+      "maximum_uses": 0,
+      "expires": null,
+      "revoked": null,
+      "created": "0001-01-01T00:00:00Z"
+    },
+    "server_join_token_list": {
+      "join_tokens": [],
+      "next_cursor": null
+    },
+    "server_bucket": {
+      "id": "",
+      "name": "",
+      "provider": "",
+      "endpoint": null,
+      "region": null,
+      "bucket": "",
+      "prefix": "",
+      "route_prefix": "",
+      "versioning": "enabled",
+      "created": "0001-01-01T00:00:00Z",
+      "warnings": []
+    },
+    "server_bucket_list": {
+      "buckets": [],
+      "next_cursor": null
+    },
+    "server_bucket_test": {
+      "name": "credentials",
+      "status": "passed",
+      "problem": null,
+      "detail": null
+    },
+    "server_retention_policy_list": {
+      "policies": [],
+      "next_cursor": null
+    },
+    "server_server_settings": {
+      "fields": [],
+      "restarting": null
+    },
+    "server_key_load": {
+      "key_id": null,
+      "user_id": null,
+      "name": "",
+      "slots_reserved": 0,
+      "slots_in_pool": {},
+      "open_copy_count": 0
+    },
+    "server_server_status": {
+      "server_version": "",
+      "open_file_limit": {
+        "soft": 0,
+        "hard": 0
+      },
+      "pools": [],
+      "disk": {
+        "level": "normal",
+        "total_bytes": 0,
+        "free_bytes": 0,
+        "reserve_bytes": 0,
+        "total_inodes": 0,
+        "free_inodes": 0,
+        "reserve_inodes": 0,
+        "database_count": 0,
+        "unarchived_database_count": 0,
+        "deleted_database_count": 0,
+        "deleted_database_bytes": 0
+      },
+      "reserved_bytes": 0,
+      "oldest_unarchived": null,
+      "overdue_archives": 0,
+      "open_copies": {
+        "open": 0,
+        "maximum": 0,
+        "per_key": 0,
+        "background": 0,
+        "background_allowance": 0,
+        "keys_with_open_copies": 0
+      },
+      "busiest_keys": []
+    },
+    "server_server_overview": {
+      "server_id": "",
+      "server_version": "",
+      "license_source": "apps",
+      "license": null,
+      "database_count": 0,
+      "database_limit": 0
+    }
+  },
+  "zero": {
+    "writer": {
+      "name": "main.sqlite",
+      "active": false,
+      "this_machine": false,
+      "writer_machine_label": "",
+      "lock_acquired": "0001-01-01T00:00:00Z",
+      "lease_expires": "0001-01-01T00:00:00Z",
+      "lease_remaining_millis": 0,
+      "lapsed": false
+    },
+    "event": {
+      "id": 0,
+      "time": "2026-11-15T09:30:00Z",
+      "type": "role_changed",
+      "message": "",
+      "name": "",
+      "role": "",
+      "path": ""
+    },
+    "synced_state": {
+      "version": 0,
+      "time": "0001-01-01T00:00:00Z"
+    },
+    "archived_version": {
+      "version": 0,
+      "archived": "0001-01-01T00:00:00Z"
+    },
+    "database_status": {
+      "name": "",
+      "path": "",
+      "role": "origin",
+      "state": "pending",
+      "acquired": false,
+      "failover": false,
+      "backup_rule_id": "",
+      "local_changed": false,
+      "synced_server": {
+        "version": 0,
+        "time": "0001-01-01T00:00:00Z"
+      },
+      "synced_cloud": {
+        "version": 0,
+        "archived": "0001-01-01T00:00:00Z"
+      },
+      "journal_mode": "",
+      "page_count": 0,
+      "sync_count": 0,
+      "hint_misses": 0,
+      "full_scan_reason": "",
+      "writer_machine_label": "",
+      "error": "",
+      "failed": "0001-01-01T00:00:00Z",
+      "syncing": "0001-01-01T00:00:00Z",
+      "retrying": "0001-01-01T00:00:00Z",
+      "synced": "0001-01-01T00:00:00Z",
+      "pending": "0001-01-01T00:00:00Z",
+      "released": "0001-01-01T00:00:00Z",
+      "offloaded": "0001-01-01T00:00:00Z",
+      "next_retry": "0001-01-01T00:00:00Z",
+      "draining": false,
+      "machine_label": "",
+      "maintenance": false,
+      "offload_on_release": false,
+      "offload_durability": "server"
+    },
+    "status": {
+      "next": "",
+      "session": "",
+      "server": "",
+      "client_version": "",
+      "session_id": "",
+      "lease_expires": "0001-01-01T00:00:00Z",
+      "watch": "",
+      "open_file_limit": 0,
+      "unreadable_paths": [],
+      "databases": []
+    },
+    "database_status_list": {
+      "next_cursor": "",
+      "databases": []
+    },
+    "restorable_version": {
+      "version": 0,
+      "state_digest": "",
+      "time": "0001-01-01T00:00:00Z",
+      "archived": "0001-01-01T00:00:00Z"
+    },
+    "version_list": {
+      "versions": [],
+      "next": 0
+    },
+    "release_result": {
+      "database": {
+        "name": "",
+        "path": "",
+        "role": "origin",
+        "state": "pending",
+        "acquired": false,
+        "failover": false,
+        "backup_rule_id": "",
+        "local_changed": false,
+        "synced_server": {
+          "version": 0,
+          "time": "0001-01-01T00:00:00Z"
+        },
+        "synced_cloud": {
+          "version": 0,
+          "archived": "0001-01-01T00:00:00Z"
+        },
+        "journal_mode": "",
+        "page_count": 0,
+        "sync_count": 0,
+        "hint_misses": 0,
+        "full_scan_reason": "",
+        "writer_machine_label": "",
+        "error": "",
+        "failed": "0001-01-01T00:00:00Z",
+        "syncing": "0001-01-01T00:00:00Z",
+        "retrying": "0001-01-01T00:00:00Z",
+        "synced": "0001-01-01T00:00:00Z",
+        "pending": "0001-01-01T00:00:00Z",
+        "released": "0001-01-01T00:00:00Z",
+        "offloaded": "0001-01-01T00:00:00Z",
+        "next_retry": "0001-01-01T00:00:00Z",
+        "draining": false,
+        "machine_label": "",
+        "maintenance": false,
+        "offload_on_release": false,
+        "offload_durability": "server"
+      },
+      "checkpointed": false,
+      "vacuumed": false,
+      "offloaded": "0001-01-01T00:00:00Z"
+    },
+    "backup_list": {
+      "rules": [],
+      "next_cursor": ""
+    },
+    "replica_result": {
+      "database": {
+        "name": "",
+        "path": "",
+        "role": "origin",
+        "state": "pending",
+        "acquired": false,
+        "failover": false,
+        "backup_rule_id": "",
+        "local_changed": false,
+        "synced_server": {
+          "version": 0,
+          "time": "0001-01-01T00:00:00Z"
+        },
+        "synced_cloud": {
+          "version": 0,
+          "archived": "0001-01-01T00:00:00Z"
+        },
+        "journal_mode": "",
+        "page_count": 0,
+        "sync_count": 0,
+        "hint_misses": 0,
+        "full_scan_reason": "",
+        "writer_machine_label": "",
+        "error": "",
+        "failed": "0001-01-01T00:00:00Z",
+        "syncing": "0001-01-01T00:00:00Z",
+        "retrying": "0001-01-01T00:00:00Z",
+        "synced": "0001-01-01T00:00:00Z",
+        "pending": "0001-01-01T00:00:00Z",
+        "released": "0001-01-01T00:00:00Z",
+        "offloaded": "0001-01-01T00:00:00Z",
+        "next_retry": "0001-01-01T00:00:00Z",
+        "draining": false,
+        "machine_label": "",
+        "maintenance": false,
+        "offload_on_release": false,
+        "offload_durability": "server"
+      },
+      "prefix_replica": {
+        "id": "",
+        "prefix": "",
+        "directory": "",
+        "write_protection": "",
+        "database_count": 0
+      }
+    },
+    "replica_list": {
+      "prefixes": [],
+      "replicas": [],
+      "next_cursor": ""
+    },
+    "event_list": {
+      "events": [],
+      "next": 0,
+      "next_cursor": ""
+    },
+    "server_alert_destination": {
+      "id": "",
+      "name": "",
+      "provider": "webhook",
+      "enabled": false,
+      "request_status": ""
+    },
+    "server_alert_destination_list": {
+      "destinations": [],
+      "firing": 0,
+      "next_cursor": ""
+    },
+    "server_synced_state": {
+      "version": 0,
+      "state_digest": "",
+      "time": "0001-01-01T00:00:00Z"
+    },
+    "server_settings": {
+      "server_id": "",
+      "protocol_version": 0,
+      "minimum_protocol_version": 0,
+      "fips": false,
+      "archive_delay_millis": 0,
+      "session_heartbeat_millis": 0,
+      "session_lease_millis": 0,
+      "maximum_upload_bytes": 0,
+      "server_now": "0001-01-01T00:00:00Z",
+      "server_version": "",
+      "configured": false,
+      "setup_url": ""
+    },
+    "server_setup_steps": {
+      "bucket": "0001-01-01T00:00:00Z",
+      "key_backup": "0001-01-01T00:00:00Z",
+      "retention": "0001-01-01T00:00:00Z"
+    },
+    "server_setup_state": {
+      "configured": false,
+      "steps": {
+        "bucket": "0001-01-01T00:00:00Z",
+        "key_backup": "0001-01-01T00:00:00Z",
+        "retention": "0001-01-01T00:00:00Z"
+      },
+      "completed": "0001-01-01T00:00:00Z",
+      "setup_url": ""
+    },
+    "server_user": {
+      "id": "",
+      "email": "",
+      "admin": false,
+      "namespace": "",
+      "owner": false,
+      "requests_per_second": 0,
+      "upload_bytes_per_second": 0,
+      "signed_in": "0001-01-01T00:00:00Z",
+      "created": "0001-01-01T00:00:00Z"
+    },
+    "server_user_list": {
+      "users": [],
+      "next_cursor": ""
+    },
+    "server_invite": {
+      "id": "",
+      "email": "",
+      "admin": false,
+      "namespace": "",
+      "creator_user_id": "",
+      "creator_key_id": "",
+      "expires": "0001-01-01T00:00:00Z",
+      "accepted": "0001-01-01T00:00:00Z",
+      "accepted_user_id": "",
+      "revoked": "0001-01-01T00:00:00Z",
+      "created": "0001-01-01T00:00:00Z"
+    },
+    "server_invite_list": {
+      "invites": [],
+      "next_cursor": ""
+    },
+    "server_key": {
+      "id": "",
+      "name": "",
+      "namespace": "",
+      "mode": "readwrite",
+      "read_prefixes": [],
+      "owner_user_id": "",
+      "parent_key_id": "",
+      "admin": false,
+      "ending": "",
+      "created": "0001-01-01T00:00:00Z",
+      "revoked": "0001-01-01T00:00:00Z"
+    },
+    "server_machine": {
+      "id": "",
+      "machine_label": "",
+      "name": "",
+      "join_token_id": "",
+      "owner_user_id": "",
+      "namespace": "",
+      "mode": "readwrite",
+      "ending": "",
+      "used": "0001-01-01T00:00:00Z",
+      "created": "0001-01-01T00:00:00Z",
+      "removed": "0001-01-01T00:00:00Z"
+    },
+    "server_machine_list": {
+      "machines": [],
+      "next_cursor": ""
+    },
+    "server_archived_version": {
+      "version": 0,
+      "state_digest": "",
+      "archived": "0001-01-01T00:00:00Z"
+    },
+    "server_database": {
+      "id": "",
+      "server_id": "",
+      "name": "",
+      "labels": {},
+      "page_size": 0,
+      "journal_mode": "",
+      "user_version": 0,
+      "application_id": 0,
+      "page_count": 0,
+      "freelist_count": 0,
+      "size_bytes": 0,
+      "synced_server": {
+        "version": 0,
+        "state_digest": "",
+        "time": "0001-01-01T00:00:00Z"
+      },
+      "synced_cloud": {
+        "version": 0,
+        "state_digest": "",
+        "archived": "0001-01-01T00:00:00Z"
+      },
+      "lock": {
+        "writer_machine_label": "",
+        "lock_acquired": "0001-01-01T00:00:00Z",
+        "lease_expires": "0001-01-01T00:00:00Z",
+        "lease_remaining_millis": 0,
+        "lapsed": false
+      },
+      "next_archive": "0001-01-01T00:00:00Z",
+      "deleted": "0001-01-01T00:00:00Z",
+      "purge_after": "0001-01-01T00:00:00Z",
+      "policy": {
+        "id": "",
+        "name": "",
+        "prefix": "",
+        "archive_delay_millis": 0,
+        "every_version_millis": 0,
+        "effective_every_version_millis": 0,
+        "hourly_versions_millis": 0,
+        "daily_versions_millis": 0,
+        "monthly_versions_millis": 0,
+        "created": "0001-01-01T00:00:00Z",
+        "updated": "0001-01-01T00:00:00Z"
+      },
+      "created": "0001-01-01T00:00:00Z",
+      "updated": "0001-01-01T00:00:00Z"
+    },
+    "server_database_list": {
+      "databases": [],
+      "next_cursor": ""
+    },
+    "server_changed_database": {
+      "id": "",
+      "server_id": "",
+      "deleted": "0001-01-01T00:00:00Z",
+      "name": "",
+      "version": 0,
+      "state_digest": ""
+    },
+    "server_restorable_version": {
+      "version": 0,
+      "state_digest": "",
+      "time": "0001-01-01T00:00:00Z",
+      "archived": "0001-01-01T00:00:00Z"
+    },
+    "server_version_list": {
+      "database_id": "",
+      "server_id": "",
+      "versions": [],
+      "next": 0
+    },
+    "server_lock_status": {
+      "locked": false,
+      "lock": {
+        "writer_machine_label": "",
+        "lock_acquired": "0001-01-01T00:00:00Z",
+        "lease_expires": "0001-01-01T00:00:00Z",
+        "lease_remaining_millis": 0,
+        "lapsed": false
+      },
+      "lock_id": ""
+    },
+    "server_key_list": {
+      "keys": [],
+      "next_cursor": ""
+    },
+    "server_join_token": {
+      "id": "",
+      "name": "",
+      "namespace": "",
+      "mode": "readwrite",
+      "owner_user_id": "",
+      "uses": 0,
+      "maximum_uses": 0,
+      "expires": "0001-01-01T00:00:00Z",
+      "revoked": "0001-01-01T00:00:00Z",
+      "created": "0001-01-01T00:00:00Z"
+    },
+    "server_join_token_list": {
+      "join_tokens": [],
+      "next_cursor": ""
+    },
+    "server_bucket": {
+      "id": "",
+      "name": "",
+      "provider": "",
+      "endpoint": "",
+      "region": "",
+      "bucket": "",
+      "prefix": "",
+      "route_prefix": "",
+      "versioning": "enabled",
+      "created": "0001-01-01T00:00:00Z",
+      "warnings": []
+    },
+    "server_bucket_list": {
+      "buckets": [],
+      "next_cursor": ""
+    },
+    "server_bucket_test": {
+      "name": "credentials",
+      "status": "passed",
+      "problem": "bad_credentials",
+      "detail": ""
+    },
+    "server_retention_policy_list": {
+      "policies": [],
+      "next_cursor": ""
+    },
+    "server_server_settings": {
+      "fields": [],
+      "restarting": false
+    },
+    "server_key_load": {
+      "key_id": "",
+      "user_id": "",
+      "name": "",
+      "slots_reserved": 0,
+      "slots_in_pool": {},
+      "open_copy_count": 0
+    },
+    "server_server_status": {
+      "server_version": "",
+      "open_file_limit": {
+        "soft": 0,
+        "hard": 0
+      },
+      "pools": [],
+      "disk": {
+        "level": "normal",
+        "total_bytes": 0,
+        "free_bytes": 0,
+        "reserve_bytes": 0,
+        "total_inodes": 0,
+        "free_inodes": 0,
+        "reserve_inodes": 0,
+        "database_count": 0,
+        "unarchived_database_count": 0,
+        "deleted_database_count": 0,
+        "deleted_database_bytes": 0
+      },
+      "reserved_bytes": 0,
+      "oldest_unarchived": "0001-01-01T00:00:00Z",
+      "overdue_archives": 0,
+      "open_copies": {
+        "open": 0,
+        "maximum": 0,
+        "per_key": 0,
+        "background": 0,
+        "background_allowance": 0,
+        "keys_with_open_copies": 0
+      },
+      "busiest_keys": []
+    },
+    "server_server_overview": {
+      "server_id": "",
+      "server_version": "",
+      "license_source": "apps",
+      "license": {
+        "instance_id": "",
+        "plan_id": "",
+        "revision": 0,
+        "starts": "0001-01-01T00:00:00Z",
+        "ends": "0001-01-01T00:00:00Z",
+        "grace_ends": "0001-01-01T00:00:00Z",
+        "renews": false,
+        "state": "active",
+        "stored_copy": false,
+        "limits": {}
+      },
+      "database_count": 0,
+      "database_limit": 0
+    }
+  },
+  "models": {
+    "event": "Event",
+    "synced_state": "SyncedState",
+    "archived_version": "ArchivedVersion",
+    "database_status": "DatabaseStatus",
+    "status": "Status",
+    "database_status_list": "DatabaseStatusList",
+    "restorable_version": "RestorableVersion",
+    "version_list": "VersionList",
+    "release_result": "ReleaseResult",
+    "writer": "Writer",
+    "backup_list": "BackupList",
+    "replica_result": "ReplicaResult",
+    "replica_list": "ReplicaList",
+    "event_list": "EventList"
+  }
+}

@@ -18,7 +18,8 @@ journalctl --user -u litebackup -f
 
 For a system service that root installed, use `sudo systemctl status litebackup`
 and `sudo journalctl -u litebackup -f`. On macOS, the service logs to
-`~/.local/state/litebackup/default/daemon.log` for the default session.
+`~/.local/state/litebackup/default/logs/`, one file a day, for the default
+session; a client the SDK started in the background logs there too.
 
 ## Common failures
 
@@ -40,7 +41,7 @@ and `sudo journalctl -u litebackup -f`. On macOS, the service logs to
 | `retrying` state | An origin's syncs fail and run again at `nextRetry`; `error` says why |
 | `conflicted` | The file was refused and left as it is: it differs from the server head, or its write lock was lost, taken by another machine or broken by an admin. Restore the head to another path to compare, then acquire with `discardLocal` to take the head, or back the file up under another name |
 | `SQLITE_BUSY` writing a replica | Use a readonly connection or route the write to the origin |
-| `sdk_unsupported` | Upgrade the SDK to match the client/server; update the server before installed clients |
+| `sdk_unsupported` | Use SDK and daemon 1.9.0 or later; pre-1.9.0 installations need a fresh server, new buckets, and a fresh client session |
 | Cloud wait times out | Check server archive delay, bucket health, network, disk space, and per-database `error` |
 
 Awaiting `backups.start` reports registration errors. It does not monitor

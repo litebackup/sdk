@@ -1,6 +1,6 @@
 // Package drivertest checks sqlitedsn and SQLAdapter against the real
-// modernc.org/sqlite and github.com/mattn/go-sqlite3 drivers. It is its own
-// module so the SDK module needs neither driver.
+// modernc.org/sqlite and github.com/mattn/go-sqlite3 drivers. It is in its own
+// module, sdk/tools, so the SDK module needs neither driver.
 package drivertest
 
 import (
@@ -79,7 +79,11 @@ func TestResolvedPathIsDriverFile(t *testing.T) {
 					t.Fatal(err)
 				}
 				var tables int
-				if err := check.QueryRow("SELECT count(*) FROM sqlite_schema WHERE name = 'written'").Scan(&tables); err != nil ||
+				if err := check.QueryRow(
+					"SELECT count(*) FROM sqlite_schema WHERE name = 'written'",
+				).Scan(
+					&tables,
+				); err != nil ||
 					tables != 1 {
 					t.Fatalf(
 						"%s: the driver did not write %s (%d tables, %v)",
@@ -100,7 +104,16 @@ func TestResolvedPathIsDriverFile(t *testing.T) {
 // TestInMemoryAndTemporaryDatabasesAreDenied refuses every DSN that opens no file.
 func TestInMemoryAndTemporaryDatabasesAreDenied(t *testing.T) {
 	for _, driver := range drivers {
-		for _, dsn := range []string{"", ":memory:", "file::memory:", "file::memory:?cache=shared", "file:named?mode=memory&cache=shared", "file:", "file:x.sqlite?vfs=memdb", "x.sqlite?vfs=memdb"} {
+		for _, dsn := range []string{
+			"",
+			":memory:",
+			"file::memory:",
+			"file::memory:?cache=shared",
+			"file:named?mode=memory&cache=shared",
+			"file:",
+			"file:x.sqlite?vfs=memdb",
+			"x.sqlite?vfs=memdb",
+		} {
 			if _, err := driver.resolve(dsn); !errors.Is(err, sqlitedsn.ErrNoFile) {
 				t.Fatalf("%s %q: %v, want ErrNoFile", driver.name, dsn, err)
 			}
@@ -175,7 +188,10 @@ func TestSQLAdapterNeverCreates(t *testing.T) {
 				{DSN: func(path string) string { return "file:" + path + "?mode=rwc" }},
 			} {
 				adapter := litebackup.SQLAdapter(driver.name, args)
-				if _, err := adapter.Open(ctx, missing); !litebackup.IsCode(err, litebackup.CodeNotFound) {
+				if _, err := adapter.Open(ctx, missing); !litebackup.IsCode(
+					err,
+					litebackup.CodeNotFound,
+				) {
 					t.Fatalf("opening a missing file: %v, want not_found", err)
 				}
 				if _, err := os.Stat(missing); !errors.Is(err, os.ErrNotExist) {

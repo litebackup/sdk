@@ -24,6 +24,9 @@ final class EventType
     public const LOCAL_WRITE = 'local_write';
     public const LOCK_LOST = 'lock_lost';
     public const OFFLOADED = 'offloaded';
+    public const OFFLOADING = 'offloading';
+    public const OFFLOAD_UNDONE = 'offload_undone';
+    public const OFFLOAD_FAILED = 'offload_failed';
     public const PATH_UNREADABLE = 'path_unreadable';
     public const REBASED = 'rebased';
     public const RELEASED = 'released';
@@ -47,6 +50,9 @@ final class EventType
         self::LOCAL_WRITE,
         self::LOCK_LOST,
         self::OFFLOADED,
+        self::OFFLOADING,
+        self::OFFLOAD_UNDONE,
+        self::OFFLOAD_FAILED,
         self::PATH_UNREADABLE,
         self::REBASED,
         self::RELEASED,

@@ -113,7 +113,7 @@ async fn lease_once(pool: &litebackup::Pool<CountingAdapter>, options: LeaseOpti
 }
 
 #[tokio::test]
-async fn a_lease_keeps_its_lock_and_connection_between_calls() {
+async fn a_lease_holds_its_lock_and_connection_between_calls() {
     let daemon = leasing_daemon();
     let client = client_to(&daemon).await;
     let adapter = CountingAdapter::new();
@@ -193,7 +193,7 @@ async fn an_idle_lease_is_released_with_its_offload() {
 }
 
 #[tokio::test]
-async fn a_panicking_call_keeps_the_lease_and_offloads_nothing() {
+async fn a_panicking_call_holds_the_lease_and_offloads_nothing() {
     let daemon = leasing_daemon();
     let client = client_to(&daemon).await;
     let pool = client.databases().pool(CountingAdapter::new(), PoolOptions::default()).unwrap();
@@ -268,7 +268,7 @@ async fn a_dropped_pool_whose_close_fails_releases_nothing() {
 }
 
 #[tokio::test]
-async fn a_close_that_keeps_the_connection_is_tried_again_by_release() {
+async fn a_close_that_holds_the_connection_is_tried_again_on_release() {
     let daemon = leasing_daemon();
     let client = client_to(&daemon).await;
     let adapter = CountingAdapter::new();
@@ -533,4 +533,26 @@ async fn a_rollback_journal_database_closes_after_a_call_that_was_dropped() {
     }
     assert_eq!(adapter.closed.load(Ordering::SeqCst), 2, "the dropped call left the database open");
     pool.close().await.unwrap();
+}
+
+/// A rule pool acquires both unfinished and completed offloads before opening.
+#[tokio::test]
+async fn rule_use_acquires_offloading_and_offloaded_copies() {
+    for database_state in ["offloading", "offloaded"] {
+        let status = json!({"name": NAME, "path": "/var/lib/app/agents/42.sqlite", "role": "origin",
+            "state": database_state, "acquired": false, "failover": false,
+            "backup_rule_id": "r1", "journal_mode": "wal"});
+        let daemon = FakeDaemon::start(vec![
+            Answer::json("/v1/databases/status", &status),
+            Answer::json("/v1/databases/acquire", &json!({"database": status, "decision": "downloaded"})),
+            Answer::json("/v1/backup-rules/list", &json!({"rules": [{"id": "r1"}]})),
+        ]);
+        let client = client_to(&daemon).await;
+        let adapter = CountingAdapter::new();
+        let pool = client.databases().pool(adapter.clone(), PoolOptions::default()).unwrap();
+        pool.use_database(NAME, async |_connection| -> Result<(), String> { Ok(()) }).await.unwrap();
+        pool.close().await.unwrap();
+        assert_eq!(paths(&daemon), ["status", "acquire", "/v1/backup-rules/list"]);
+        assert_eq!(adapter.opened.load(Ordering::SeqCst), 1);
+    }
 }

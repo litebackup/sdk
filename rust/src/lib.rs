@@ -76,13 +76,13 @@ pub use generated::models::{
     VersionList, WriteProtection, Writer,
 };
 pub use groups::{
-    AcquireOptions, BackupOptions, Backups, Databases, Events, EventsOptions, OffloadOptions, OnceOptions, PageOptions,
-    PrefixReplicaOptions, ReleaseOptions, ReplicaOptions, Replicas, RestoreOptions, RevertOptions, Rules, Session,
-    ShutdownOptions, VersionsOptions, WatchOptions,
+    AcquireOptions, BackupOptions, Backups, DatabasePageOptions, Databases, Events, EventsOptions, OffloadOptions,
+    OnceOptions, PageOptions, PrefixReplicaOptions, ReleaseOptions, ReplicaOptions, Replicas, RestoreOptions,
+    RevertOptions, Rules, Session, ShutdownOptions, VersionsOptions, WatchOptions,
 };
 pub use pool::{
     DEFAULT_CLEANUP_TIMEOUT, DEFAULT_IDLE_RELEASE, DEFAULT_OFFLOAD_IDLE_CLOSE, LeaseError, LeaseOptions, Pool,
-    PoolCloseError, PoolOptions, ReleaseErrorHandler,
+    PoolCloseError, PoolOptions, ReleaseErrorCallback,
 };
 /// Cancels a lease's waits; see [`LeaseOptions::cancellation`].
 pub use tokio_util::sync::CancellationToken;
@@ -93,10 +93,13 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// The oldest daemon this SDK talks to. Connecting to an older one fails with
 /// `daemon_unsupported`.
-pub const MINIMUM_DAEMON_VERSION: &str = "1.6.0";
+pub const MINIMUM_DAEMON_VERSION: &str = "1.9.0";
 
 impl Durability {
     /// `none`: a shutdown returns without waiting for any final sync to reach
     /// the server.
     pub const NONE: Self = Self(std::borrow::Cow::Borrowed("none"));
 }
+
+#[cfg(test)]
+mod nullable_test;

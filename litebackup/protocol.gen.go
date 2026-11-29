@@ -76,6 +76,7 @@ const (
 	DatabaseStatusStateConflicted DatabaseStatusState = "conflicted"
 	DatabaseStatusStateError      DatabaseStatusState = "error"
 	DatabaseStatusStateOffloaded  DatabaseStatusState = "offloaded"
+	DatabaseStatusStateOffloading DatabaseStatusState = "offloading"
 	DatabaseStatusStatePending    DatabaseStatusState = "pending"
 	DatabaseStatusStateRetrying   DatabaseStatusState = "retrying"
 	DatabaseStatusStateStopped    DatabaseStatusState = "stopped"
@@ -92,6 +93,8 @@ func (e DatabaseStatusState) Valid() bool {
 	case DatabaseStatusStateError:
 		return true
 	case DatabaseStatusStateOffloaded:
+		return true
+	case DatabaseStatusStateOffloading:
 		return true
 	case DatabaseStatusStatePending:
 		return true
@@ -240,7 +243,10 @@ const (
 	EventTypeImageWritten     EventType = "image_written"
 	EventTypeLocalWrite       EventType = "local_write"
 	EventTypeLockLost         EventType = "lock_lost"
+	EventTypeOffloadFailed    EventType = "offload_failed"
+	EventTypeOffloadUndone    EventType = "offload_undone"
 	EventTypeOffloaded        EventType = "offloaded"
+	EventTypeOffloading       EventType = "offloading"
 	EventTypePathUnreadable   EventType = "path_unreadable"
 	EventTypeRebased          EventType = "rebased"
 	EventTypeReleased         EventType = "released"
@@ -273,7 +279,13 @@ func (e EventType) Valid() bool {
 		return true
 	case EventTypeLockLost:
 		return true
+	case EventTypeOffloadFailed:
+		return true
+	case EventTypeOffloadUndone:
+		return true
 	case EventTypeOffloaded:
+		return true
+	case EventTypeOffloading:
 		return true
 	case EventTypePathUnreadable:
 		return true
@@ -347,29 +359,29 @@ func (e ShutdownRequestDurability) Valid() bool {
 // AcquireRequest defines model for AcquireRequest.
 type AcquireRequest struct {
 	// DiscardLocal replace a local file that diverged from the server head with the head, discarding its writes the head lacks; without it such a file is refused with 409 conflict and left untouched
-	DiscardLocal bool `json:"discard_local,omitempty"`
+	DiscardLocal bool `json:"discard_local,omitempty,omitzero"`
 
 	// LockTimeoutMillis how long to wait for the write lock while another machine holds it, trying again until it is released; 0 refuses at once with lock_unavailable. It adds to the timeout.
-	LockTimeoutMillis int64 `json:"lock_timeout_millis,omitempty"`
+	LockTimeoutMillis int64 `json:"lock_timeout_millis,omitempty,omitzero"`
 
 	// MachineLabel the name this machine shows on the server and as the writer of this database only
-	MachineLabel string `json:"machine_label,omitempty"`
+	MachineLabel string `json:"machine_label,omitempty,omitzero"`
 
 	// Maintenance checkpoint and, past the freelist threshold, VACUUM on release
-	Maintenance bool   `json:"maintenance,omitempty"`
+	Maintenance bool   `json:"maintenance,omitempty,omitzero"`
 	Name        string `json:"name"`
 
 	// OffloadDurability how far a version must reach: server once the server holds it, cloud once the bucket holds it too
-	OffloadDurability Durability `json:"offload_durability,omitempty"`
+	OffloadDurability Durability `json:"offload_durability,omitempty,omitzero"`
 
 	// OffloadOnRelease lets Litebackup delete the released copy once offload_durability holds it
-	OffloadOnRelease bool `json:"offload_on_release,omitempty"`
+	OffloadOnRelease bool `json:"offload_on_release,omitempty,omitzero"`
 
 	// Path absolute path of the local file; defaults to the path this machine uses
-	Path string `json:"path,omitempty"`
+	Path string `json:"path,omitempty,omitzero"`
 
 	// TimeoutMillis bound on downloading the head
-	TimeoutMillis int64 `json:"timeout_millis,omitempty"`
+	TimeoutMillis int64 `json:"timeout_millis,omitempty,omitzero"`
 
 	// Umask the caller's file mode creation mask, such as 18 for 022; a file the acquire creates, the head downloaded where none was or the empty file an offload removed, gets 0666 less it, as one the caller created would. A copy the head replaces keeps its bits. Absent uses the client's own umask. The litebackup command sends its own.
 	Umask *int32 `json:"umask,omitempty"`
@@ -389,35 +401,37 @@ type AcquireResultDecision string
 // ArchivedVersion The newest version the server reported the primary bucket holds.
 type ArchivedVersion struct {
 	// Archived when the server recorded the version as archived
-	Archived time.Time `json:"archived,omitempty"`
-	Version  int64     `json:"version"`
+	Archived *time.Time `json:"archived"`
+	Version  int64      `json:"version"`
 }
 
 // BackupList defines model for BackupList.
 type BackupList struct {
-	Rules []BackupRule `json:"rules"`
+	// NextCursor pass as cursor to read the next page; null on the last page
+	NextCursor *string      `json:"next_cursor"`
+	Rules      []BackupRule `json:"rules"`
 }
 
 // BackupRequest defines model for BackupRequest.
 type BackupRequest struct {
 	// MaximumLocalDatabases when positive, offload the least recently changed idle databases past this count once offload_durability holds them
-	MaximumLocalDatabases int64 `json:"maximum_local_databases,omitempty"`
+	MaximumLocalDatabases int64 `json:"maximum_local_databases,omitempty,omitzero"`
 
 	// Name the database name for a single path; must already be a valid name
-	Name string `json:"name,omitempty"`
+	Name string `json:"name,omitempty,omitzero"`
 
 	// OffloadDurability how far a version must reach: server once the server holds it, cloud once the bucket holds it too
-	OffloadDurability Durability `json:"offload_durability,omitempty"`
+	OffloadDurability Durability `json:"offload_durability,omitempty,omitzero"`
 
 	// OffloadRollbackJournal lets maximum_local_databases offload rollback-journal databases too, on the operator's word that nothing keeps them open while idle; WAL databases are offloaded either way
-	OffloadRollbackJournal bool `json:"offload_rollback_journal,omitempty"`
+	OffloadRollbackJournal bool `json:"offload_rollback_journal,omitempty,omitzero"`
 
 	// Path absolute file, directory, or glob with optional ** segments
 	Path string `json:"path"`
 
 	// Prefix name prefix such as app/ (a trailing / is added when missing); names are the prefix plus the relative file path
-	Prefix string             `json:"prefix,omitempty"`
-	Watch  BackupRequestWatch `json:"watch,omitempty"`
+	Prefix string             `json:"prefix,omitempty,omitzero"`
+	Watch  BackupRequestWatch `json:"watch,omitempty,omitzero"`
 }
 
 // BackupRequestWatch defines model for BackupRequest.Watch.
@@ -448,59 +462,61 @@ type DatabaseStatus struct {
 	Acquired bool `json:"acquired"`
 
 	// BackupRuleID the backup or failover rule that tracks the database on this machine; absent for an acquired database and a replica
-	BackupRuleID string `json:"backup_rule_id,omitempty"`
+	BackupRuleID *string `json:"backup_rule_id"`
 
 	// Draining set on a failover origin while this machine drains, and on one a drain released, which holds no write lock until it takes one again; a failover then reports its role as unknown, as after a draining event
-	Draining bool      `json:"draining,omitempty"`
-	Error    string    `json:"error,omitempty"`
-	Failed   time.Time `json:"failed,omitempty"`
+	Draining *bool      `json:"draining"`
+	Error    *string    `json:"error"`
+	Failed   *time.Time `json:"failed"`
 
 	// Failover the database belongs to a failover and changes role when the origin does
-	Failover       bool   `json:"failover"`
-	FullScanReason string `json:"full_scan_reason,omitempty"`
-	HintMisses     int64  `json:"hint_misses"`
+	Failover bool `json:"failover"`
+
+	// FullScanReason why the newest sync read every page; null when it did not
+	FullScanReason *string `json:"full_scan_reason"`
+	HintMisses     int64   `json:"hint_misses"`
 
 	// JournalMode wal, rollback, or unknown before the first scan. A full scan of a rollback-journal database holds a read lock that blocks the app's writers until it ends, so it runs at full speed rather than at --scan-bytes-per-second, and the first scan past 256 MB records a rollback_scan event with its duration. Switch such a database to WAL mode (PRAGMA journal_mode = WAL), where scans never block writers; Litebackup never changes the journal mode itself.
 	JournalMode  string `json:"journal_mode"`
 	LocalChanged bool   `json:"local_changed"`
 
-	// MachineLabel the name this machine shows on the server and as the writer of its databases
-	MachineLabel string `json:"machine_label,omitempty"`
-	Maintenance  bool   `json:"maintenance,omitempty"`
-	Name         string `json:"name"`
+	// MachineLabel the name this machine shows on the server and as the writer of its databases; null when it has none
+	MachineLabel *string `json:"machine_label"`
+	Maintenance  *bool   `json:"maintenance"`
+	Name         string  `json:"name"`
 
 	// NextRetry when the next attempt of a failed sync runs; absent when none is scheduled
-	NextRetry time.Time `json:"next_retry,omitempty"`
+	NextRetry *time.Time `json:"next_retry"`
 
-	// OffloadDurability how far a version must reach: server once the server holds it, cloud once the bucket holds it too
-	OffloadDurability Durability `json:"offload_durability,omitempty"`
+	// OffloadDurability what an offload of this acquired copy waits for: server removes the released copy once the server holds its last version, cloud once the bucket holds it too. An acquire, a release with offload, and an explicit offload each save the durability they asked for. Absent when the database is not acquired
+	OffloadDurability *Durability `json:"offload_durability"`
 
 	// OffloadOnRelease the client deletes the released copy once offload_durability holds it
-	OffloadOnRelease bool `json:"offload_on_release,omitempty"`
+	OffloadOnRelease *bool `json:"offload_on_release"`
 
 	// Offloaded when the local file was removed because the server or the bucket holds its version; absent once an acquire brings it back
-	Offloaded time.Time `json:"offloaded,omitempty"`
-	PageCount int64     `json:"page_count"`
-	Path      string    `json:"path"`
+	Offloaded *time.Time `json:"offloaded"`
+	PageCount int64      `json:"page_count"`
+	Path      string     `json:"path"`
 
 	// Pending when a backup or failover origin was left without its write lock, by a start, a drain, or a dropped lock; absent once a sync takes the lock
-	Pending time.Time `json:"pending,omitempty"`
+	Pending *time.Time `json:"pending"`
 
 	// Released when this machine last released the database
-	Released time.Time `json:"released,omitempty"`
+	Released *time.Time `json:"released"`
 
 	// Retrying when the current run of failed syncs began, with the first failure after the last success; absent once a sync succeeds
-	Retrying time.Time `json:"retrying,omitempty"`
+	Retrying *time.Time `json:"retrying"`
 
 	// Role origin when this machine writes the database and backs it up; replica for a live readonly copy
 	Role DatabaseStatusRole `json:"role"`
 
-	// State pending while a backup or failover origin holds no write lock, as after a start or a drain, until a sync takes it (a start takes back the lock of each backup a drain left pending while the head is still the version it last synced); syncing while changes stream; retrying while an origin's syncs fail, with error saying why and next_retry when the next attempt runs; synced when the server holds every change: a backup or failover origin whose last sync landed with no change seen after it, until its next change, or a released database whose last version is on the server; waiting while another machine is the origin; offloaded when the local file was removed because the server, or the bucket when the offload asked for it, holds its last version; stopped for a stopped replica; conflicted when this copy was refused and left as it is, because its file differs from the server head or its write lock was lost or broken; error, with error saying why
+	// State pending while a backup or failover origin holds no write lock, as after a start or a drain, until a sync takes it (a start takes back the lock of each backup a drain left pending while the head is still the version it last synced); syncing while changes stream; retrying while an origin's syncs fail, with error saying why and next_retry when the next attempt runs; synced when the server holds every change: a backup or failover origin whose last sync landed with no change seen after it, until its next change, or a released database whose last version is on the server; waiting while another machine is the origin; offloading while being removed locally after its last sync, or finishing a removal a stop interrupted; acquire brings it back; offloaded when the local file was removed because the server, or the bucket when the offload asked for it, holds its last version; stopped for a stopped replica; conflicted when this copy was refused and left as it is, because its file differs from the server head or its write lock was lost or broken; error, with error saying why
 	State     DatabaseStatusState `json:"state"`
 	SyncCount int64               `json:"sync_count"`
 
 	// Synced when the newest sync landed, the time synced_server holds
-	Synced time.Time `json:"synced,omitempty"`
+	Synced *time.Time `json:"synced"`
 
 	// SyncedCloud The newest version the server reported the primary bucket holds.
 	SyncedCloud ArchivedVersion `json:"synced_cloud"`
@@ -509,29 +525,29 @@ type DatabaseStatus struct {
 	SyncedServer SyncedState `json:"synced_server"`
 
 	// Syncing when the first change the server lacks was seen; absent when the server has every change seen. It survives restarts and may be earlier than the real first change, never later.
-	Syncing time.Time `json:"syncing,omitempty"`
+	Syncing *time.Time `json:"syncing"`
 
-	// WriterMachineLabel the machine label of the last writer this machine saw; empty once this machine released the database, drained it, or offloaded a copy whose write lock it held, as no writer is known then
-	WriterMachineLabel string `json:"writer_machine_label,omitempty"`
+	// WriterMachineLabel the machine label of the last writer this machine saw; null when that writer has none, and once this machine released the database, drained it, or offloaded a copy whose write lock it held, as no writer is known then
+	WriterMachineLabel *string `json:"writer_machine_label"`
 }
 
 // DatabaseStatusRole origin when this machine writes the database and backs it up; replica for a live readonly copy
 type DatabaseStatusRole string
 
-// DatabaseStatusState pending while a backup or failover origin holds no write lock, as after a start or a drain, until a sync takes it (a start takes back the lock of each backup a drain left pending while the head is still the version it last synced); syncing while changes stream; retrying while an origin's syncs fail, with error saying why and next_retry when the next attempt runs; synced when the server holds every change: a backup or failover origin whose last sync landed with no change seen after it, until its next change, or a released database whose last version is on the server; waiting while another machine is the origin; offloaded when the local file was removed because the server, or the bucket when the offload asked for it, holds its last version; stopped for a stopped replica; conflicted when this copy was refused and left as it is, because its file differs from the server head or its write lock was lost or broken; error, with error saying why
+// DatabaseStatusState pending while a backup or failover origin holds no write lock, as after a start or a drain, until a sync takes it (a start takes back the lock of each backup a drain left pending while the head is still the version it last synced); syncing while changes stream; retrying while an origin's syncs fail, with error saying why and next_retry when the next attempt runs; synced when the server holds every change: a backup or failover origin whose last sync landed with no change seen after it, until its next change, or a released database whose last version is on the server; waiting while another machine is the origin; offloading while being removed locally after its last sync, or finishing a removal a stop interrupted; acquire brings it back; offloaded when the local file was removed because the server, or the bucket when the offload asked for it, holds its last version; stopped for a stopped replica; conflicted when this copy was refused and left as it is, because its file differs from the server head or its write lock was lost or broken; error, with error saying why
 type DatabaseStatusState string
 
 // DatabaseStatusList defines model for DatabaseStatusList.
 type DatabaseStatusList struct {
 	Databases []DatabaseStatus `json:"databases"`
 
-	// Next Pass this name as after to read the next page. Omitted on the last page.
-	Next string `json:"next,omitempty"`
+	// NextCursor pass as cursor to read the next page; null on the last page
+	NextCursor *string `json:"next_cursor"`
 }
 
 // DrainFailure defines model for DrainFailure.
 type DrainFailure struct {
-	// Code What went wrong, in one word. The socket answers with file_exists (the file a restore or an acquire would write, or a -journal, -wal, or -shm beside it, already exists), rule_exists (a backup rule with other settings already covers the path, and the error carries that rule), lock_unavailable (another machine holds the write lock a command asks for, as an acquire, a revert, or a failover does), not_found, still_open, invalid_argument, timeout, cursor_expired (an events cursor older than the oldest event kept), changed (an offload or acquire refused because the local file changed under it: written after its last sync, never synced, or written while an acquire replaced it), rule_database (a release of a database a backup rule on this machine keeps, whose write lock the rule never gives up; stop its backup to hand it off), not_durable (an offload refused until the server, or the bucket when it waits for cloud, holds the synced version, or a cloud wait whose name now holds another server database), and the others by their names; busy (a foreground backup refused because another job, a continuous backup, or another machine writes the database), cancelled (a command interrupted before it finished), drain_required (a credential other than the one the client took its write locks with, refused until a drain released them), and launch_failed (the command could not start the client on this machine, or the client exited before it listened) come from the litebackup command alone, which also answers unauthenticated when this machine has not joined a server. A refusal from the server becomes client_unsupported (426: the server needs a newer litebackup on this machine) or, with 503, not_configured (the server waits for setup), wrong_server (the server this machine reached is not the one its session joined, or does not own the database), unauthenticated (the server no longer accepts this machine's key), forbidden (the key may not do this), plan_limit (the server's plan has no room for another database), rate_limited (the server sheds load and asks to be tried later: a restore retries it for about 30 seconds, as its Retry-After says, before it answers so), or integrity (the version's bucket objects failed an integrity check). A restore answers integrity too when every page of the version arrived intact but SQLite's quick_check finds the database damaged: the version itself is corrupt, so a retry gives the same file, and an earlier version is the way back. A transfer cut short stays unavailable. lock_unavailable, lock_lost, not_found, invalid_argument, and timeout keep their meaning, and any other refusal (a busy server, one short of disk, one unreachable) is unavailable. A client treats a code it does not know as a failure.
+	// Code What went wrong, in one word. The socket answers with file_exists (the file a restore or an acquire would write, or a -journal, -wal, or -shm beside it, already exists), rule_exists (a backup rule with other settings already covers the path, and the error carries that rule), lock_unavailable (another machine holds the write lock a command asks for, as an acquire, a revert, or a failover does), not_found, still_open, invalid_argument, timeout, cursor_expired (an events cursor older than the oldest event kept), changed (an offload or acquire refused because the local file changed under it: written after its last sync, never synced, or written while an acquire replaced it), rule_database (a release of a database a backup rule on this machine keeps, whose write lock the rule never gives up; stop its backup to hand it off), not_durable (an offload refused until the server, or the bucket when it waits for cloud, holds the synced version, or a cloud wait whose name now holds another server database), and the others by their names; busy (a foreground backup refused because another job, a continuous backup, or another machine writes the database), cancelled (a command interrupted before it finished), drain_required (a credential other than the one the client took its write locks with, refused until a drain released them), and launch_failed (the command could not start the client on this machine, or the client exited before it listened) come from the litebackup command alone, which also answers unauthenticated when this machine has not joined a server. A refusal from the server becomes client_unsupported (426: the server needs a newer litebackup on this machine) or, with 503, not_configured (the server waits for setup), wrong_server (the server this machine reached is not the one its session joined, or does not own the database), unauthenticated (the server no longer accepts this machine's key), forbidden (the key may not do this), plan_limit (the server's plan has no room for another database), rate_limited (the server limits requests and asks to be tried later: a restore retries it for about 30 seconds, as its Retry-After says, before it answers so), or integrity (the version's bucket objects failed an integrity check). A restore answers integrity too when every page of the version arrived intact but SQLite's quick_check finds the database damaged: the version itself is corrupt, so a retry gives the same file, and an earlier version is the way back. A transfer cut short stays unavailable. lock_unavailable, lock_lost, not_found, invalid_argument, and timeout keep their meaning, and any other refusal (a busy server, one short of disk, one unreachable) is unavailable. A client treats a code it does not know as a failure.
 	Code    ErrorCode `json:"code"`
 	Message string    `json:"message"`
 	Name    string    `json:"name"`
@@ -540,20 +556,20 @@ type DrainFailure struct {
 // Durability how far a version must reach: server once the server holds it, cloud once the bucket holds it too
 type Durability string
 
-// ErrorCode What went wrong, in one word. The socket answers with file_exists (the file a restore or an acquire would write, or a -journal, -wal, or -shm beside it, already exists), rule_exists (a backup rule with other settings already covers the path, and the error carries that rule), lock_unavailable (another machine holds the write lock a command asks for, as an acquire, a revert, or a failover does), not_found, still_open, invalid_argument, timeout, cursor_expired (an events cursor older than the oldest event kept), changed (an offload or acquire refused because the local file changed under it: written after its last sync, never synced, or written while an acquire replaced it), rule_database (a release of a database a backup rule on this machine keeps, whose write lock the rule never gives up; stop its backup to hand it off), not_durable (an offload refused until the server, or the bucket when it waits for cloud, holds the synced version, or a cloud wait whose name now holds another server database), and the others by their names; busy (a foreground backup refused because another job, a continuous backup, or another machine writes the database), cancelled (a command interrupted before it finished), drain_required (a credential other than the one the client took its write locks with, refused until a drain released them), and launch_failed (the command could not start the client on this machine, or the client exited before it listened) come from the litebackup command alone, which also answers unauthenticated when this machine has not joined a server. A refusal from the server becomes client_unsupported (426: the server needs a newer litebackup on this machine) or, with 503, not_configured (the server waits for setup), wrong_server (the server this machine reached is not the one its session joined, or does not own the database), unauthenticated (the server no longer accepts this machine's key), forbidden (the key may not do this), plan_limit (the server's plan has no room for another database), rate_limited (the server sheds load and asks to be tried later: a restore retries it for about 30 seconds, as its Retry-After says, before it answers so), or integrity (the version's bucket objects failed an integrity check). A restore answers integrity too when every page of the version arrived intact but SQLite's quick_check finds the database damaged: the version itself is corrupt, so a retry gives the same file, and an earlier version is the way back. A transfer cut short stays unavailable. lock_unavailable, lock_lost, not_found, invalid_argument, and timeout keep their meaning, and any other refusal (a busy server, one short of disk, one unreachable) is unavailable. A client treats a code it does not know as a failure.
+// ErrorCode What went wrong, in one word. The socket answers with file_exists (the file a restore or an acquire would write, or a -journal, -wal, or -shm beside it, already exists), rule_exists (a backup rule with other settings already covers the path, and the error carries that rule), lock_unavailable (another machine holds the write lock a command asks for, as an acquire, a revert, or a failover does), not_found, still_open, invalid_argument, timeout, cursor_expired (an events cursor older than the oldest event kept), changed (an offload or acquire refused because the local file changed under it: written after its last sync, never synced, or written while an acquire replaced it), rule_database (a release of a database a backup rule on this machine keeps, whose write lock the rule never gives up; stop its backup to hand it off), not_durable (an offload refused until the server, or the bucket when it waits for cloud, holds the synced version, or a cloud wait whose name now holds another server database), and the others by their names; busy (a foreground backup refused because another job, a continuous backup, or another machine writes the database), cancelled (a command interrupted before it finished), drain_required (a credential other than the one the client took its write locks with, refused until a drain released them), and launch_failed (the command could not start the client on this machine, or the client exited before it listened) come from the litebackup command alone, which also answers unauthenticated when this machine has not joined a server. A refusal from the server becomes client_unsupported (426: the server needs a newer litebackup on this machine) or, with 503, not_configured (the server waits for setup), wrong_server (the server this machine reached is not the one its session joined, or does not own the database), unauthenticated (the server no longer accepts this machine's key), forbidden (the key may not do this), plan_limit (the server's plan has no room for another database), rate_limited (the server limits requests and asks to be tried later: a restore retries it for about 30 seconds, as its Retry-After says, before it answers so), or integrity (the version's bucket objects failed an integrity check). A restore answers integrity too when every page of the version arrived intact but SQLite's quick_check finds the database damaged: the version itself is corrupt, so a retry gives the same file, and an earlier version is the way back. A transfer cut short stays unavailable. lock_unavailable, lock_lost, not_found, invalid_argument, and timeout keep their meaning, and any other refusal (a busy server, one short of disk, one unreachable) is unavailable. A client treats a code it does not know as a failure.
 type ErrorCode string
 
 // Event defines model for Event.
 type Event struct {
-	ID      int64  `json:"id"`
-	Message string `json:"message"`
-	Name    string `json:"name,omitempty"`
+	ID      int64   `json:"id"`
+	Message string  `json:"message"`
+	Name    *string `json:"name"`
 
 	// Path for refused, the refused file; for path_unreadable, the path the rule could not read
-	Path string `json:"path,omitempty"`
+	Path *string `json:"path"`
 
 	// Role for role_changed, the new role
-	Role string    `json:"role,omitempty"`
+	Role *string   `json:"role"`
 	Time time.Time `json:"time"`
 
 	// Type What happened to a database: role_changed (role is origin or replica, and message is text), draining (a failover origin stops being the origin before a drain releases its lock: its role is unknown until the next role_changed), denied (path names the refused file, such as a failover's file that holds writes the server lacks), path_unreadable (path names the path a backup rule could not read), and the others by their names.
@@ -564,8 +580,11 @@ type Event struct {
 type EventList struct {
 	Events []Event `json:"events"`
 
-	// Next pass as after to continue
+	// Next pass as after to continue a watch
 	Next int64 `json:"next"`
+
+	// NextCursor pass as cursor to read the next page; null once the page holds the newest event
+	NextCursor *string `json:"next_cursor"`
 }
 
 // EventType What happened to a database: role_changed (role is origin or replica, and message is text), draining (a failover origin stops being the origin before a drain releases its lock: its role is unknown until the next role_changed), denied (path names the refused file, such as a failover's file that holds writes the server lacks), path_unreadable (path names the path a backup rule could not read), and the others by their names.
@@ -574,16 +593,16 @@ type EventType string
 // FailoverRequest defines model for FailoverRequest.
 type FailoverRequest struct {
 	// DiscardLocal replace a file at the path that differs from the server head with the head, discarding its writes the head lacks; without it such a file is refused with 409 conflict and left untouched
-	DiscardLocal bool `json:"discard_local,omitempty"`
+	DiscardLocal bool `json:"discard_local,omitempty,omitzero"`
 
 	// Name the database name; defaults to the relative file path
-	Name string `json:"name,omitempty"`
+	Name string `json:"name,omitempty,omitzero"`
 
 	// Path absolute path of the database, the same on every machine
 	Path string `json:"path"`
 
 	// TimeoutMillis bound on the first download of a replica
-	TimeoutMillis int64 `json:"timeout_millis,omitempty"`
+	TimeoutMillis int64 `json:"timeout_millis,omitempty,omitzero"`
 }
 
 // NameRequest defines model for NameRequest.
@@ -594,7 +613,7 @@ type NameRequest struct {
 // OffloadRequest defines model for OffloadRequest.
 type OffloadRequest struct {
 	// Durability how far a version must reach: server once the server holds it, cloud once the bucket holds it too
-	Durability Durability `json:"durability,omitempty"`
+	Durability Durability `json:"durability,omitempty,omitzero"`
 	Name       string     `json:"name"`
 }
 
@@ -613,14 +632,14 @@ type PrefixReplica struct {
 // ReleaseRequest defines model for ReleaseRequest.
 type ReleaseRequest struct {
 	// Durability how far a version must reach: server once the server holds it, cloud once the bucket holds it too
-	Durability Durability `json:"durability,omitempty"`
+	Durability Durability `json:"durability,omitempty,omitzero"`
 	Name       string     `json:"name"`
 
 	// Offload remove the local file once durability holds the released version, the server with server and the bucket with cloud; an offload refused as not_durable is left to a later offload pass
-	Offload bool `json:"offload,omitempty"`
+	Offload bool `json:"offload,omitempty,omitzero"`
 
 	// TimeoutMillis how long to wait for the database to close and for the chosen durability
-	TimeoutMillis int64 `json:"timeout_millis,omitempty"`
+	TimeoutMillis int64 `json:"timeout_millis,omitempty,omitzero"`
 }
 
 // ReleaseResult defines model for ReleaseResult.
@@ -629,33 +648,35 @@ type ReleaseResult struct {
 	Database     DatabaseStatus `json:"database"`
 
 	// Offloaded when the release removed the local file; absent when it kept the file
-	Offloaded time.Time `json:"offloaded,omitempty"`
-	Vacuumed  bool      `json:"vacuumed"`
+	Offloaded *time.Time `json:"offloaded"`
+	Vacuumed  bool       `json:"vacuumed"`
 }
 
 // ReplicaList defines model for ReplicaList.
 type ReplicaList struct {
-	Prefixes []PrefixReplica  `json:"prefixes"`
-	Replicas []DatabaseStatus `json:"replicas"`
+	// NextCursor pass as cursor to read the next page; null on the last page
+	NextCursor *string          `json:"next_cursor"`
+	Prefixes   []PrefixReplica  `json:"prefixes"`
+	Replicas   []DatabaseStatus `json:"replicas"`
 }
 
 // ReplicaRequest Either name and path, for one database, or prefix and directory, for every database under it.
 type ReplicaRequest struct {
 	// Directory with prefix, the directory that receives <directory>/<name relative to the prefix>
-	Directory string `json:"directory,omitempty"`
-	Name      string `json:"name,omitempty"`
+	Directory string `json:"directory,omitempty,omitzero"`
+	Name      string `json:"name,omitempty,omitzero"`
 
 	// Path with name, the replica file, defaulting to the path this machine uses
-	Path string `json:"path,omitempty"`
+	Path string `json:"path,omitempty,omitzero"`
 
 	// Prefix name prefix such as app; replicates every database under it
-	Prefix string `json:"prefix,omitempty"`
+	Prefix string `json:"prefix,omitempty,omitzero"`
 
 	// TimeoutMillis bound on downloading the first version of a single replica
-	TimeoutMillis int64 `json:"timeout_millis,omitempty"`
+	TimeoutMillis int64 `json:"timeout_millis,omitempty,omitzero"`
 
 	// WriteProtection lock (default) holds the SQLite write lock so app writes get SQLITE_BUSY while readers carry on; detect rebases after a local write; none trusts apps to open with mode=ro
-	WriteProtection ReplicaRequestWriteProtection `json:"write_protection,omitempty"`
+	WriteProtection ReplicaRequestWriteProtection `json:"write_protection,omitempty,omitzero"`
 }
 
 // ReplicaRequestWriteProtection lock (default) holds the SQLite write lock so app writes get SQLITE_BUSY while readers carry on; detect rebases after a local write; none trusts apps to open with mode=ro
@@ -663,15 +684,15 @@ type ReplicaRequestWriteProtection string
 
 // ReplicaResult The replica for a name, or the prefix replica for a prefix.
 type ReplicaResult struct {
-	Database      DatabaseStatus `json:"database,omitempty"`
-	PrefixReplica PrefixReplica  `json:"prefix_replica,omitempty"`
+	Database      *DatabaseStatus `json:"database"`
+	PrefixReplica *PrefixReplica  `json:"prefix_replica"`
 }
 
 // RestorableVersion defines model for RestorableVersion.
 type RestorableVersion struct {
 	// Archived when the server recorded the primary bucket's object of this version as archived; absent when the primary bucket does not hold the version, as for one synced between archive passes, which restores only until history pruning removes its segment
-	Archived    time.Time `json:"archived,omitempty"`
-	StateDigest string    `json:"state_digest"`
+	Archived    *time.Time `json:"archived"`
+	StateDigest string     `json:"state_digest"`
 
 	// Time when the version was synced
 	Time    time.Time `json:"time"`
@@ -686,13 +707,13 @@ type RestoreRequest struct {
 	Path string `json:"path"`
 
 	// Time restore the newest version at or before this time
-	Time time.Time `json:"time,omitempty"`
+	Time time.Time `json:"time,omitempty,omitzero"`
 
 	// Umask the caller's file mode creation mask, such as 18 for 022; the file gets 0666 less it, as one the caller created would. Absent uses the client's own umask. The litebackup command sends its own.
 	Umask *int32 `json:"umask,omitempty"`
 
 	// Version the version to restore; the head when neither version nor time is set
-	Version int64 `json:"version,omitempty"`
+	Version int64 `json:"version,omitempty,omitzero"`
 }
 
 // RestoreResult defines model for RestoreResult.
@@ -710,10 +731,10 @@ type RevertRequest struct {
 	Name string `json:"name"`
 
 	// Time revert to the newest version at or before this time; set version or time
-	Time time.Time `json:"time,omitempty"`
+	Time time.Time `json:"time,omitempty,omitzero"`
 
 	// Version the version whose content the new head holds; set version or time
-	Version int64 `json:"version,omitempty"`
+	Version int64 `json:"version,omitempty,omitzero"`
 }
 
 // RevertResult defines model for RevertResult.
@@ -732,8 +753,8 @@ type RevertResult struct {
 
 // ShutdownRequest defines model for ShutdownRequest.
 type ShutdownRequest struct {
-	Durability    ShutdownRequestDurability `json:"durability,omitempty"`
-	TimeoutMillis int64                     `json:"timeout_millis,omitempty"`
+	Durability    ShutdownRequestDurability `json:"durability,omitempty,omitzero"`
+	TimeoutMillis int64                     `json:"timeout_millis,omitempty,omitzero"`
 }
 
 // ShutdownRequestDurability defines model for ShutdownRequest.Durability.
@@ -752,29 +773,29 @@ type ShutdownResult struct {
 type Status struct {
 	ClientVersion string           `json:"client_version"`
 	Databases     []DatabaseStatus `json:"databases"`
-	LeaseExpires  time.Time        `json:"lease_expires,omitempty"`
+	LeaseExpires  *time.Time       `json:"lease_expires"`
 
 	// Next Pass this name as after to read the next page. Omitted on the last page.
-	Next string `json:"next,omitempty"`
+	Next *string `json:"next"`
 
 	// OpenFileLimit The soft limit on open files the daemon runs with. Each active backup holds about four, and the daemon lowers its default number of active backups to fit.
-	OpenFileLimit int64  `json:"open_file_limit,omitempty"`
+	OpenFileLimit *int64 `json:"open_file_limit"`
 	Server        string `json:"server"`
 	Session       string `json:"session"`
 	SessionID     string `json:"session_id"`
 
 	// UnreadablePaths the paths a backup rule cannot read, most recent first; the events API has the history
-	UnreadablePaths []Event `json:"unreadable_paths,omitempty"`
+	UnreadablePaths []Event `json:"unreadable_paths"`
 	Watch           string  `json:"watch"`
 }
 
 // StopBackupRequest defines model for StopBackupRequest.
 type StopBackupRequest struct {
 	// Name Exact remote name of a database with its own backup rule on this machine.
-	Name string `json:"name,omitempty"`
+	Name string `json:"name,omitempty,omitzero"`
 
 	// RuleID ID returned by start or listed by rules. Stops the whole rule, including future matches.
-	RuleID string `json:"rule_id,omitempty"`
+	RuleID string `json:"rule_id,omitempty,omitzero"`
 }
 
 // StopBackupResult defines model for StopBackupResult.
@@ -785,21 +806,21 @@ type StopBackupResult struct {
 // StopReplicaRequest Either name for one replica, or prefix and directory for a prefix.
 type StopReplicaRequest struct {
 	// Directory with prefix, the directory the prefix replica was started with
-	Directory string `json:"directory,omitempty"`
-	Name      string `json:"name,omitempty"`
-	Prefix    string `json:"prefix,omitempty"`
+	Directory string `json:"directory,omitempty,omitzero"`
+	Name      string `json:"name,omitempty,omitzero"`
+	Prefix    string `json:"prefix,omitempty,omitzero"`
 }
 
 // SyncedState A version the server acknowledged. Clients decide what durability is enough.
 type SyncedState struct {
-	Time    time.Time `json:"time,omitempty"`
-	Version int64     `json:"version"`
+	Time    *time.Time `json:"time"`
+	Version int64      `json:"version"`
 }
 
 // VersionList defines model for VersionList.
 type VersionList struct {
 	// Next pass as after to read the next page
-	Next     int64               `json:"next,omitempty"`
+	Next     *int64              `json:"next"`
 	Versions []RestorableVersion `json:"versions"`
 }
 
@@ -812,14 +833,14 @@ type Writer struct {
 	Lapsed bool `json:"lapsed"`
 
 	// LeaseExpires on the server's clock
-	LeaseExpires time.Time `json:"lease_expires,omitempty"`
+	LeaseExpires *time.Time `json:"lease_expires"`
 
 	// LeaseRemainingMillis how long the lease still runs, negative once it ran out
-	LeaseRemainingMillis int64 `json:"lease_remaining_millis,omitempty"`
+	LeaseRemainingMillis *int64 `json:"lease_remaining_millis"`
 
 	// LockAcquired when the writer took the lock
-	LockAcquired time.Time `json:"lock_acquired,omitempty"`
-	Name         string    `json:"name"`
+	LockAcquired *time.Time `json:"lock_acquired"`
+	Name         string     `json:"name"`
 
 	// ThisMachine whether this machine's session holds the write lock
 	ThisMachine bool `json:"this_machine"`

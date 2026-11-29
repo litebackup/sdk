@@ -8,7 +8,7 @@ import (
 )
 
 // The fixtures are shared with the TypeScript tests: the website's package
-// metadata as Litebackup's release key signed it, and a copy whose 0.3.30
+// metadata as Litebackup's release key signed it, and a copy whose 1.8.0
 // document has one SHA-256 changed under the original signature.
 func readFixture(t *testing.T, name string) []byte {
 	t.Helper()
@@ -25,7 +25,7 @@ func TestFindReleaseSigned(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if release.Version != "0.3.30" || len(release.Channels) != 1 ||
+	if release.Version != "1.8.0" || len(release.Channels) != 1 ||
 		release.Channels[0] != StableChannel {
 		t.Fatalf("release %s on %v", release.Version, release.Channels)
 	}
@@ -33,14 +33,22 @@ func TestFindReleaseSigned(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if file.SHA256 != "3338a925ace256760fe48c1fb660c6ffdcc9be570fef5af7f40f8d34ae9391d7" ||
-		file.Size != 47322128 {
+	if file.SHA256 != "67191ad43a02b3bc4637506825f6c76d749abdc05a65d201a63fd09cbbbcbe60" ||
+		file.Size != 57493968 {
 		t.Fatalf("file %+v", file)
 	}
 	if _, err := FindRelease(metadata, &FindReleaseArgs{Version: "0.3.1"}); err == nil {
 		t.Fatal("found a version the metadata does not list")
 	}
-	if _, err := FindRelease(metadata, &FindReleaseArgs{Keys: map[string]string{"01a1ead6-4b94-79ca-81f4-3a67c112bc0b": "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo"}}); !errors.Is(
+	if _, err := FindRelease(
+		metadata,
+		&FindReleaseArgs{
+			Keys: map[string]string{
+				"01a21b80-c106-7d2a-ab03-c305fbb7d46f": "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlr" +
+					"wIaaPcHURo",
+			},
+		},
+	); !errors.Is(
 		err,
 		ErrSignature,
 	) {

@@ -33,9 +33,9 @@ fn credential_fixtures_tell_api_keys_from_join_tokens() {
         if let Some(expected) = fixture.get("expect") {
             let error = checked.expect_err(&format!("{} should be refused", path.display()));
             assert_eq!(error.code(), expected["code"].as_str().expect("a code"), "{}", path.display());
-            let secret = api_key.trim().split('@').next().unwrap_or_default();
-            if !secret.is_empty() {
-                assert!(!error.message().contains(secret), "{} repeats the credential", path.display());
+            assert_eq!(error.message(), expected["message"].as_str().expect("a message"), "{}", path.display());
+            for part in credential_parts(api_key) {
+                assert!(!error.message().contains(part), "{} repeats {part:?} of the credential", path.display());
             }
             continue;
         }
@@ -47,6 +47,15 @@ fn credential_fixtures_tell_api_keys_from_join_tokens() {
             path.display()
         );
     }
+}
+
+/// The parts of a credential a refusal must not repeat: the whole credential
+/// before `@`, its ID, and its secret, each when it is not empty.
+fn credential_parts(api_key: &str) -> Vec<&str> {
+    let credential = api_key.trim().rsplit_once('@').map_or(api_key.trim(), |(credential, _)| credential);
+    let mut parts = credential.split('_');
+    let (id, secret) = (parts.nth(2), parts.next());
+    [Some(credential), id, secret].into_iter().flatten().filter(|part| !part.is_empty()).collect()
 }
 
 /// A file with the content, made executable.
@@ -72,7 +81,7 @@ fn a_missing_override_is_binary_not_found_without_falling_back() {
                 environment.set_variable(PATH_ENVIRONMENT, &missing);
                 None
             }
-            unknown => panic!("an override kind: {unknown:?}"),
+            unknown => panic!("an override type: {unknown:?}"),
         };
         let error = litebackup_binary(&environment, option).expect_err("a missing override");
         assert_eq!(error.code(), fixture["code"].as_str().expect("code"));

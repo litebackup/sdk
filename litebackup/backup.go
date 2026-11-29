@@ -3,7 +3,7 @@ package litebackup
 import (
 	"bytes"
 	"context"
-	"encoding/json"
+	json "encoding/json/v2"
 	"errors"
 	"io"
 	"net/http"
@@ -78,7 +78,13 @@ func (c *Client) StartBackup(
 		body.OffloadDurability = DurabilityCloud
 	}
 	var rule BackupRule
-	if err := c.call(ctx, http.MethodPost, "/v1/backup-rules/start", body, &rule, 0); err != nil {
+	if err := c.call(ctx, &callArgs{
+		method:        http.MethodPost,
+		path:          "/v1/backup-rules/start",
+		body:          body,
+		answer:        &rule,
+		serverTimeout: 0,
+	}); err != nil {
 		return nil, err
 	}
 	return &rule, nil
@@ -183,10 +189,16 @@ const stderrPart = 32 << 10
 
 // parse keeps line when it is a structured error.
 func (f *failureLines) parse(line []byte) {
-	var failure Error
-	if json.Unmarshal(line, &failure) != nil || failure.Code == "" || failure.Message == "" {
+	var diagnostic struct {
+		Code    string `json:"code"`
+		Message string `json:"message"`
+		Field   string `json:"field"`
+	}
+	if json.Unmarshal(line, &diagnostic) != nil ||
+		diagnostic.Code == "" || diagnostic.Message == "" {
 		return
 	}
+	failure := Error{Code: diagnostic.Code, Message: diagnostic.Message, Field: diagnostic.Field}
 	f.last = &failure
 	// A file reported twice is listed once, so the limit counts distinct files.
 	if len(f.diagnostics) < maximumFileDiagnostics &&

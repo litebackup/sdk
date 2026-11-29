@@ -13,6 +13,8 @@ module Integration
   # A litebackup server run --development with a local bucket, as the
   # Python, Go, and TypeScript suites use.
   class DevelopmentServer
+    CLEANUP_SCRIPT = File.expand_path("../../testdata/stop_sessions.py", __dir__)
+
     attr_reader :binary, :directory, :tag, :environment, :address
 
     def initialize
@@ -27,18 +29,25 @@ module Integration
         "XDG_RUNTIME_DIR" => File.join(@directory, "run"), "XDG_STATE_HOME" => File.join(@directory, "state"),
         "LITEBACKUP_API_KEY" => "", "LITEBACKUP_SESSION" => ""
       )
-      @sessions = []
       @clients = []
       log = File.join(@directory, "server.log")
+      cleanup_reader, @cleanup_input = IO.pipe
+      @cleanup_pid = Process.spawn("setsid", "python3", CLEANUP_SCRIPT, in: cleanup_reader)
+      cleanup_reader.close
+      register_cleanup([@binary, "server", "run", "--development", "--data-directory", @server_directory])
       @pid = Process.spawn(@environment, @binary, "server", "run", "--development",
                            "--data-directory", @server_directory,
                            "--listen-address", @address, "--archive-delay", "1s", "--minimum-sync-interval", "0s",
-                           "--session-lease", "3s", "--session-heartbeat", "1s", out: log, err: log)
+                           "--session-lease", "3s", "--session-heartbeat", "1s", "--health-address", "127.0.0.1:0",
+                           out: log, err: log)
       Integration.eventually(30) { join_token("probe") }
       admin("bucket", "create", "--provider", "s3", "--endpoint", "file://#{File.join(@directory, "bucket")}",
             "--bucket", "bucket", "--name", "local")
       admin("setup", "complete", "key_backup")
       admin("setup", "complete", "retention")
+    rescue StandardError
+      close
+      raise
     end
 
     def admin(*arguments)
@@ -56,13 +65,14 @@ module Integration
 
     # A session of this run; its name carries the tag, so stray daemons are found.
     def session(name)
-      "#{name}-#{@tag}"
+      session_name = "#{name}-#{@tag}"
+      register_cleanup([@binary, "daemon", "--session", session_name])
+      session_name
     end
 
     # A client of a new session that joins with its own join token, as an app on another machine would.
     def connect(name)
       session_name = session(name)
-      @sessions << session_name
       client = Litebackup::Client.new(session: session_name, api_key: join_token(session_name),
                                       environment: @environment)
       client.connect
@@ -78,19 +88,16 @@ module Integration
       client
     end
 
-    # The PIDs whose command line matches pattern, read from /proc.
-    def pids(pattern)
-      Dir["/proc/[0-9]*/cmdline"].filter_map do |cmdline|
-        command = File.read(cmdline).tr("\0", " ").strip
-        File.basename(File.dirname(cmdline)).to_i if pattern.match?(command)
-      rescue SystemCallError
-        nil
-      end
+    def register_cleanup(arguments)
+      @cleanup_input.puts(JSON.generate(arguments: arguments))
+      @cleanup_input.flush # vocabulary:allow flush empties the pipe buffer
     end
 
-    # Stops a session's daemon with SIGKILL, so its lease runs out on the server.
+    # Pins and validates the exact daemon before signalling, allowing trailing flags.
     def kill(name)
-      pids(/daemon --session #{Regexp.escape(session(name))}\z/).each { |pid| Process.kill(:KILL, pid) }
+      registration = JSON.generate(arguments: [@binary, "daemon", "--session", session(name)])
+      output, status = Open3.capture2e("python3", CLEANUP_SCRIPT, "--kill", stdin_data: registration)
+      raise "kill daemon failed: #{output}" unless status.success?
     end
 
     def path(*elements)
@@ -108,13 +115,21 @@ module Integration
       ensure
         client.close
       end
-      pids(/#{Regexp.escape(@tag)}/).each do |pid|
-        Process.kill(:KILL, pid)
-      rescue Errno::ESRCH
-        nil
+    ensure
+      @cleanup_input&.close
+      if @cleanup_pid
+        _, cleanup_status = Process.wait2(@cleanup_pid)
+        warn "session cleanup failed: #{cleanup_status}" unless cleanup_status.success?
       end
-      Process.kill(:KILL, @pid)
-      Process.wait(@pid)
+      if @pid
+        # This child has not been reaped, so its PID cannot be reused.
+        begin
+          Process.kill(:KILL, @pid)
+        rescue Errno::ESRCH
+          nil
+        end
+        Process.wait(@pid)
+      end
       FileUtils.rm_rf(@directory)
     end
   end
@@ -248,7 +263,7 @@ class IntegrationTest < Minitest::Test
 
   # A close that fails never releases: the database stays acquired until
   # every connection is closed and release is called.
-  def test_a_close_failure_keeps_the_database_acquired
+  def test_a_close_failure_leaves_the_database_acquired
     worker = @server.connect("close")
     path = @server.path("close", "9.sqlite")
     leaky = Class.new do
@@ -311,8 +326,15 @@ class IntegrationTest < Minitest::Test
       raise unless e.code == "conflict"
     end
     eventually(60) do
-      denied = restarted.events.page(limit: 10_000).events.find do |event|
-        event.type == "denied" && event.name == "shared.db" && event.path == first_path
+      cursor = nil
+      denied = nil
+      loop do
+        page = restarted.events.page(limit: 1000, cursor: cursor)
+        denied = page.events.find do |event|
+          event.type == "denied" && event.name == "shared.db" && event.path == first_path
+        end
+        cursor = page.next_cursor
+        break if denied || cursor.nil?
       end
       refute_nil(denied, "no denied event naming the file yet")
     end

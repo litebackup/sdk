@@ -14,6 +14,7 @@ wire names (Rust writes `type` as `r#type`).
 | Directory | Each file holds | Checked by |
 | --- | --- | --- |
 | `requests/` | an operation, its arguments, and the one request it sends, or the SDK error it raises without sending | every SDK |
+| `responses/` | nullable response values, including null versus zero and empty values | every SDK |
 | `errors/` | a daemon answer and the error the SDK raises from it | every SDK |
 | `version/` | the daemon version a connect sees and whether the SDK accepts it | every SDK |
 | `pagination/`, `events/` | request and answer exchanges, and the items an iterator yields | every SDK |
@@ -52,6 +53,19 @@ the request.
 Each runner answers the connect probe itself, so fixtures list only the
 operation's own requests.
 
+## Database states
+
+A database with an unfinished offload reports `offloading`, without claiming
+that its local file is present. Status never waits on an offload or fails
+because one database awaits recovery. The other rows and continuation cursor
+remain available, including to connection probes. Once removal is saved as
+complete it reports `offloaded`. Every status-returning operation uses this
+same state derivation. A rule pool acquires an `offloading` or `offloaded`
+copy before opening it; acquire finishes or undoes any interrupted removal first.
+If recovery fails, status keeps the error and the daemon retries with bounded
+delays. Correct the reported filesystem or state storage error, then retry
+acquire; an explicit acquire retries immediately.
+
 ## Requests
 
 - **Paths.** Every local path is sent absolute and cleaned: a relative path
@@ -87,24 +101,45 @@ operation's own requests.
   1, a name and a prefix together, a prefix replica
   without a directory, an empty backup source.
 
+## Nullable responses
+
+Generated response models preserve null separately from zero, false, an empty
+string, or a zero timestamp. Go represents their nullable fields as pointers (`nil` for null),
+including `NextCursor`, which is nil on the last page. Optional request defaults
+remain values so unset defaults are omitted. The internal server and socket Go
+APIs use the same pointer representation. The `responses/nullable-values.json`
+fixture checks null and zero through every SDK's response decoder for each
+nullable socket response family, including page cursors, database state,
+replication, release, and timestamps. Its server response cases cover settings,
+invites, credentials, users, buckets, and the other nullable server families
+through the internal Go API models; the public SDKs speak only to the socket.
+
 ## Errors
 
-Every failure is one error type with four fields: `code`, `message`,
-`status`, and `details`. Go has `*litebackup.Error`, TypeScript has
+Every failure is one error type with six fields: `code`, `message`,
+`status`, `request_id`, `field`, and `details`, and it keeps the cause of a
+failure the SDK raised itself (a connection error, a failed launch) in
+that language's way of chaining errors. Go has `*litebackup.Error`, TypeScript has
 `LitebackupError`, Python has `litebackup.LitebackupError`, Ruby has
 `Litebackup::Error`, PHP has `Litebackup\LitebackupError`, whose code is
 `$error->errorCode` because PHP's `Exception::getCode()` is final and an
 integer, and Rust has `litebackup::Error`, whose fields are the methods
-`error.code()`, `message()`, `status()`, and `details()`.
+`error.code()`, `message()`, `status()`, `request_id()`, `field()`, and `details()`.
 
 Decoding a non-200 answer:
 
 1. A JSON object with a string `code` keeps that code verbatim, including codes
    this SDK has never heard of. `message` is its `message`.
-2. Every other field of that object goes into `details` under its wire name,
-   unchanged. `backup-rules/start` answers `rule_exists` with the saved rule in
+2. For any JSON object, with a `code` or without one, `request_id` is the
+   object's `request_id`, or else the
+   `Litebackup-Request-ID` response header, or else none: the ID to quote
+   when reporting a problem, which is the server's when the server refused
+   or failed the call. `field` is the object's `field`, the request field at
+   fault, or none when it is absent or null.
+3. Every other field of that object whose value is not null goes into
+   `details` under its wire name, unchanged. `backup-rules/start` answers `rule_exists` with the saved rule in
    `details.rule`.
-3. Anything else, such as a proxy's HTML or an empty body, becomes
+4. Anything else, such as a proxy's HTML or an empty body, becomes
    `http_<status>` with the trimmed body text as the message. A JSON object
    without `code` keeps its `message`, if any.
 
@@ -139,12 +174,15 @@ Every call sends `Litebackup-SDK-Version: <language>/<version>`, such as
 
 Connecting sends `GET /v1/status/show?limit=1`. When the answer's
 `Litebackup-Client-Version` is missing or older than the SDK's minimum
-daemon version (1.6.0), the connect fails with `daemon_unsupported`. The
-message names both versions and how to replace the daemon: `litebackup drain
---session <session>` stops it after a final sync, and the next call starts the
-new binary. A service that `litebackup install service` set up is restarted
-through systemd or launchd instead. Version comparison is numeric per dotted
-part and ignores any `-suffix`.
+daemon version (1.9.0), the connect fails with `daemon_unsupported`. The
+message names both versions and, in the same words in every SDK
+(`version/older.json`), the fresh install a daemon from before 1.9.0 needs,
+because 1.9.0 does not upgrade an earlier release in place: stop the daemon
+with `litebackup drain --session <session>` (or stop the service `litebackup
+install service` set up), set up a 1.9.0 server with a new data directory and
+a new, empty bucket, then install litebackup 1.9.0, delete the session's
+state directory, and join the new server with `litebackup up`. Version
+comparison is numeric per dotted part and ignores any `-suffix`.
 
 ## Timeouts and cancellation
 
@@ -184,7 +222,9 @@ role and reports a role change it missed, and follows from the fresh cursor.
 The cursor is read before the role and kept while a failed role read is
 retried with the same backoff, so no event after it is lost. Acquire,
 release, start, stop, restore, revert, shutdown, sync, offload, and launch are
-never retried. Concurrent launches need no retry: `litebackup launch` takes the
+never retried. A GET whose reused pooled connection turns out to be closed
+before any answer arrives is sent once more on a new connection, and only
+once, in every SDK: the request never reached the daemon. Concurrent launches need no retry: `litebackup launch` takes the
 session's launch lock, so one daemon starts.
 
 ## Failover roles
@@ -253,6 +293,41 @@ failover followers. It never shuts the daemon down, never stops a failover on
 the daemon, and never releases an acquired database. Calls after close fail
 with `closed`.
 
+In Go, `Client.Close` waits for every failover follower to exit, including
+callbacks in progress. From a failover callback it cancels all followers
+without waiting for any of them, so callbacks can close their own client
+without waiting on themselves or on another callback closing the client.
+A later or concurrent close outside a callback still waits for the followers.
+
+Go's `Pool.Close` refuses new calls, waits for active calls and idle cleanup,
+then releases leased databases and closes open handles. Outside an
+`OnReleaseError` callback it also waits for all release-error callbacks.
+A callback may close its own pool; that close skips waiting for callbacks.
+Never close a pool from inside a `Use` or `Lease` call, which it would wait for.
+There is one shutdown attempt: whichever close reaches cleanup first supplies
+its context, and every close returns the same joined shutdown error (or nil),
+including concurrent and later callers. A `LeaseCleanupError` therefore
+remains observable even when a callback performed shutdown. A later close
+does not retry cleanup; use `Release` to retry a failed lease release.
+
+The implementations currently differ in these lifecycle details:
+
+| SDK | Client close | Pool close |
+| --- | --- | --- |
+| Go | Joins followers except from a follower callback | Joins release-error callbacks except from a callback; all closers share the shutdown result |
+| TypeScript | Signals followers to stop without joining their tasks | A second close returns immediately; it does not share cleanup failures |
+| Python sync | Joins captured followers, skipping the current follower thread | A second close returns immediately; release-error callback threads are not joined |
+| Python async | Stops and awaits followers, skipping the current task | Closes through one shielded task; concurrent callers and retries after failure observe its result; release-error callbacks are scheduled separately |
+| Ruby | Joins captured followers, skipping the current follower thread | A second close returns immediately; release-error callback threads are not joined |
+| PHP | Following is cooperative; there is no background follower to join | A second close returns immediately; an active use or lease prevents close |
+| Rust | Cancels the shared client lifetime without joining follower tasks | A second close returns immediately; the first cleanup continues if its waiting future is dropped |
+
+Python sync and Ruby remove stopped followers from their client registry
+before the follower thread exits. A later or concurrent close therefore does
+not have Go's guarantee of joining every still-exiting follower. Their
+callback close skips only its own thread, whereas Go skips joining all
+followers when called from any follower callback.
+
 ## Binary resolution
 
 When nothing listens on the session socket, the SDK starts the daemon with
@@ -284,13 +359,19 @@ A machine has one credential: `LITEBACKUP_API_KEY`, or the client option
 credential in TypeScript, Python, Ruby, PHP, and Rust, whatever the variable holds; Go reads the
 variable when `APIKey` is empty. Its value is an API key
 or a join token, then `@` and the server's address
-(`litebackup_join_...@your-instance.litebackup.cloud`). The SDK tells the two
-apart by prefix, as the daemon does: a join token starts with
-`litebackup_join_`, an API key with `litebackup_`. An invite token
-(`litebackup_invite_`), a value with neither prefix, or one without the
-address (a host, or an `http://` or `https://` URL of one) is
-`invalid_argument` before anything runs, and the message never
-repeats the value. Spaces around it are ignored, and an empty value is none.
+(`litebackup_join_...@your-instance.litebackup.cloud`). Every credential is
+`litebackup_<type>_<id>_<secret>`: exactly four parts separated by `_`, the
+type a lowercase word, the ID a canonical lowercase UUIDv7, and the secret
+64 lowercase hexadecimal digits. The SDK parses it strictly, as the daemon
+does, and tells the two apart by type: `join` is a join token, `key` an API
+key. An invite token (`invite`), any other type, a value that is not in that
+form, or one without the address (a host, or an `http://` or `https://` URL
+of one) is `invalid_argument` before anything runs, and the message never
+repeats the value. The fixtures in `testdata/contract/credentials/` are the
+cases every SDK runs, and each refused case gives the exact message, which
+every SDK and the daemon say in the same words. White space around the
+value, as Unicode defines white space, is ignored, and an empty value is
+none.
 
 The SDK passes the credential to `litebackup launch` and to foreground
 backups as `LITEBACKUP_API_KEY`. The daemon decides when it starts:
@@ -315,8 +396,15 @@ nothing.
 
 ## Pagination and events
 
-- Database pages pass the previous page's `next` as `after` and end when
-  `next` is absent or empty.
+- Every socket list pages with an opaque cursor: a page takes `cursor` and
+  `limit` and returns `next_cursor`, null on the last page. Database pages
+  (`databases.page`) send `limit` (100 unless set) and `cursor` once one is
+  given; `databases.all` and `databases.list` pass each page's `next_cursor`
+  as the next `cursor` and end when it is null. `rules.list` and
+  `replicas.list` read every page the same way with `limit` 1000 and return
+  everything together: every rule, or every prefix replica and every
+  replica, in the daemon's order. `events.page` takes `cursor` as well as
+  `after`, never both; the watchers follow `after` as below.
 - Version pages pass `next` as `after` and end when `next` is absent or 0,
   when it does not move past `after`, when a page is empty, or when the
   requested limit is reached. A limit of 0 yields nothing and sends nothing.

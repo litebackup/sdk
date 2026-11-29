@@ -133,7 +133,9 @@ offloaded tenant back on its next `use`. Under a rule with
 each `use`, so it is never open while the client counts it idle; WAL tenants
 stay open. An app that opens tenant files itself
 must close them when idle, open them without creating a missing file, and call
-`databases.acquire(name)` for one that was offloaded.
+`databases.acquire(name)` before opening one whose state is `offloaded` or
+`offloading`. Acquire finishes or undoes an interrupted removal before opening
+the tenant.
 
 ## Place tenants on multiple app machines
 

@@ -63,6 +63,7 @@ type FailoverArgs struct {
 // Each replica asks for the write lock about once a second, so one of them
 // takes over once the origin's lease runs out.
 type Failover struct {
+	now    func() time.Time
 	client *Client
 	args   FailoverArgs
 	name   string
@@ -77,9 +78,9 @@ type Failover struct {
 	role    Role
 	stopped bool
 
-	// callbackMutex is held while a callback runs, so stopFollowing can wait
-	// for it.
-	callbackMutex sync.Mutex
+	// callbacks lets stopFollowing wait for the follower's current callback.
+	// Add is guarded by mutex and stops once stopped is set.
+	callbacks sync.WaitGroup
 	// follower is the ID of the goroutine that runs the callbacks.
 	follower atomic.Uint64
 }
@@ -128,11 +129,18 @@ func (c *Client) StartFailover(
 		DiscardLocal:  args.DiscardLocal,
 	}
 	var failoverStatus FailoverStatus
-	if err := c.call(ctx, http.MethodPost, "/v1/failovers/start", body, &failoverStatus, args.Timeout); err != nil {
+	if err := c.call(ctx, &callArgs{
+		method:        http.MethodPost,
+		path:          "/v1/failovers/start",
+		body:          body,
+		answer:        &failoverStatus,
+		serverTimeout: args.Timeout,
+	}); err != nil {
 		return nil, err
 	}
 	watchContext, cancel := context.WithCancel(context.Background())
 	failover := &Failover{
+		now:               time.Now,
 		client:            c,
 		args:              *args,
 		name:              failoverStatus.Name,
@@ -142,11 +150,10 @@ func (c *Client) StartFailover(
 		eventWait:         failoverEventWait,
 		confirmationLimit: roleConfirmationLimit,
 	}
-	if !c.addFailover(failover) {
+	if !c.startFollowing(watchContext, failover, end.Next) {
 		cancel()
 		return nil, closedError()
 	}
-	go failover.follow(watchContext, end.Next)
 	return failover, nil
 }
 
@@ -179,7 +186,6 @@ func (f *Failover) Writer(ctx context.Context) (*Writer, error) {
 func (f *Failover) Stop(ctx context.Context) error {
 	f.stopFollowing()
 	_, err := f.client.StopBackup(ctx, f.name)
-	f.client.removeFailover(f)
 	return err
 }
 
@@ -187,27 +193,32 @@ func (f *Failover) Stop(ctx context.Context) error {
 // unless it runs inside that callback; callbacks are not called afterwards.
 // Nothing follows the role any more, so it is RoleUnknown.
 func (f *Failover) stopFollowing() {
+	f.cancelFollowing()
+	if goroutineID() != f.follower.Load() {
+		f.callbacks.Wait()
+	}
+}
+
+// cancelFollowing stops event reads and callback admission without joining callbacks.
+func (f *Failover) cancelFollowing() {
 	f.mutex.Lock()
 	f.stopped = true
 	f.role = RoleUnknown
 	f.mutex.Unlock()
 	f.cancel()
-	if goroutineID() != f.follower.Load() {
-		f.callbackMutex.Lock()
-		f.callbackMutex.Unlock()
-	}
 }
 
 // notify runs a callback unless the failover stopped.
 func (f *Failover) notify(callback func()) {
-	f.callbackMutex.Lock()
-	defer f.callbackMutex.Unlock()
 	f.mutex.Lock()
-	stopped := f.stopped
-	f.mutex.Unlock()
-	if !stopped {
-		callback()
+	if f.stopped {
+		f.mutex.Unlock()
+		return
 	}
+	f.callbacks.Add(1)
+	f.mutex.Unlock()
+	defer f.callbacks.Done()
+	callback()
 }
 
 // goroutineID returns the running goroutine's ID from its stack header,
@@ -259,10 +270,10 @@ func (f *Failover) applyEvent(event *Event, olderThanRoleRead bool) {
 	}
 	switch event.Type {
 	case EventTypeRoleChanged:
-		role := Role(event.Role)
-		if role == "" {
-			role = Role(event.Message)
+		if event.Role == nil {
+			return
 		}
+		role := Role(*event.Role)
 		f.changeRole(role)
 	case EventTypeDraining:
 		// The daemon drains: it stops being the origin before it releases the
@@ -285,7 +296,8 @@ func (f *Failover) applyEvent(event *Event, olderThanRoleRead bool) {
 // drains the origin, as after a draining event, and while the failover's file
 // is refused (conflicted), as after a denied event.
 func statusRole(status *DatabaseStatus) Role {
-	if status.Draining || status.State == DatabaseStatusStateConflicted {
+	if (status.Draining != nil && *status.Draining) ||
+		status.State == DatabaseStatusStateConflicted {
 		return RoleUnknown
 	}
 	return status.Role
@@ -338,7 +350,7 @@ type followProgress struct {
 func (f *Failover) follow(ctx context.Context, cursor int64) {
 	f.follower.Store(goroutineID())
 	f.reportStartRole()
-	progress := &followProgress{cursor: cursor, delay: firstRetryDelay, confirmed: time.Now()}
+	progress := &followProgress{cursor: cursor, delay: firstRetryDelay, confirmed: f.now()}
 	for ctx.Err() == nil {
 		if err := f.readDaemon(ctx, progress); err != nil {
 			if !f.retryAfterError(ctx, err, progress) {
@@ -386,7 +398,7 @@ func (f *Failover) readDaemon(ctx context.Context, progress *followProgress) err
 			// read the role again, then look past the new log end.
 			return nil
 		}
-		progress.confirmed = time.Now()
+		progress.confirmed = f.now()
 		progress.roleReadPending = false
 		if ctx.Err() == nil {
 			f.changeRole(statusRole(status))
@@ -422,13 +434,13 @@ func (f *Failover) readDaemon(ctx context.Context, progress *followProgress) err
 	if err != nil {
 		return err
 	}
-	progress.confirmed = time.Now()
+	progress.confirmed = f.now()
 	roleEvents := 0
 	for index := range page.Events {
 		event := &page.Events[index]
 		progress.cursor = max(progress.cursor, event.ID)
 		olderThanRoleRead := changesRole(event.Type) && event.ID <= progress.roleReadLogEnd
-		if event.Name == f.name && ctx.Err() == nil {
+		if event.Name != nil && *event.Name == f.name && ctx.Err() == nil {
 			f.applyEvent(event, olderThanRoleRead)
 			if changesRole(event.Type) && !olderThanRoleRead {
 				roleEvents++
@@ -488,7 +500,7 @@ func (f *Failover) roleSuperseded(
 			if event.ID > end.Next {
 				break
 			}
-			if event.Name == f.name && changesRole(event.Type) {
+			if event.Name != nil && *event.Name == f.name && changesRole(event.Type) {
 				superseded = true
 			}
 		}
@@ -516,7 +528,7 @@ func (f *Failover) deadlineRead(
 ) error {
 	start := progress.confirmed
 	if f.Role() == RoleUnknown {
-		start = time.Now()
+		start = f.now()
 	}
 	readContext, cancel := context.WithDeadline(ctx, start.Add(f.confirmationLimit))
 	defer cancel()
@@ -535,7 +547,7 @@ func (f *Failover) deadlineRead(
 // loseUnconfirmedRole makes the role RoleUnknown once the daemon has not
 // confirmed it for confirmationLimit.
 func (f *Failover) loseUnconfirmedRole(progress *followProgress) {
-	if f.Role() != RoleUnknown && time.Since(progress.confirmed) >= f.confirmationLimit {
+	if f.Role() != RoleUnknown && f.now().Sub(progress.confirmed) >= f.confirmationLimit {
 		f.loseRole(progress)
 	}
 }
@@ -587,7 +599,7 @@ func (f *Failover) retryAfterError(ctx context.Context, err error, progress *fol
 	}
 	delay := progress.delay
 	if f.Role() != RoleUnknown {
-		delay = max(0, min(delay, time.Until(progress.confirmed.Add(f.confirmationLimit))))
+		delay = max(0, min(delay, progress.confirmed.Add(f.confirmationLimit).Sub(f.now())))
 	}
 	select {
 	case <-ctx.Done():

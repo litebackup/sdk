@@ -8,7 +8,8 @@ require "json"
 # A fake litebackup daemon on a unix socket, for the contract fixtures and
 # unit tests: HTTP/1.1 with keep-alive and Content-Length bodies, enough for
 # the SDK. It answers the connect probe itself and passes every other
-# request to the reply callable, which returns [status, content type, body].
+# request to the reply callable, which returns [status, content type, body], or
+# [status, content type, body, headers] with more response headers.
 class ContractDaemon
   # One request the daemon received.
   Received = Data.define(:http_method, :path, :query, :body, :headers) do
@@ -17,12 +18,12 @@ class ContractDaemon
     end
   end
 
-  STATUS_BODY = '{"session":"contract","server":"http://example","client_version":"1.6.0",' \
+  STATUS_BODY = '{"session":"contract","server":"http://example","client_version":"1.9.0",' \
                 '"session_id":"s","watch":"inotify","databases":[]}'
 
   attr_reader :socket_path, :received, :sdk_versions, :directory
 
-  def initialize(client_version: "1.6.0", &reply)
+  def initialize(client_version: "1.9.0", &reply)
     @reply = reply
     @client_version = client_version
     @directory = Dir.mktmpdir("lbr-")
@@ -89,12 +90,13 @@ class ContractDaemon
       request = read_request(connection)
       break if request.nil? || @stopped
 
-      status, content_type, body = answer(request)
+      status, content_type, body, extra_headers = answer(request)
       # The daemon stopped while this request waited: it gets no answer.
       break if @stopped
 
       head = ["HTTP/1.1 #{status} Answer"]
       head << "Litebackup-Client-Version: #{@client_version}" unless @client_version.nil?
+      (extra_headers || {}).each { |name, value| head << "#{name}: #{value}" }
       head << "Content-Type: #{content_type}" << "Content-Length: #{body.bytesize}"
       connection.write("#{head.join("\r\n")}\r\n\r\n", body)
     end

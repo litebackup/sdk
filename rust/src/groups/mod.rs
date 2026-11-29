@@ -8,8 +8,8 @@ mod replicas;
 
 pub use backups::{BackupOptions, Backups, OnceOptions, Rules};
 pub use databases::{
-    AcquireOptions, Databases, OffloadOptions, PageOptions, ReleaseOptions, RestoreOptions, RevertOptions,
-    VersionsOptions,
+    AcquireOptions, DatabasePageOptions, Databases, OffloadOptions, PageOptions, ReleaseOptions, RestoreOptions,
+    RevertOptions, VersionsOptions,
 };
 pub use events::{Events, EventsOptions, Session, ShutdownOptions, WatchOptions};
 pub use replicas::{PrefixReplicaOptions, ReplicaOptions, Replicas};

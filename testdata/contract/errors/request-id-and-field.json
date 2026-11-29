@@ -1,0 +1,17 @@
+{
+  "description": "request_id and field are the error's own fields, not details. A null field, such as the rule a rule_exists answer carries, stays out of details.",
+  "operation": "rules.list",
+  "response": {
+    "status": 400,
+    "content_type": "application/json",
+    "body": "{\"code\":\"invalid_argument\",\"message\":\"colour is not a field of this request\",\"request_id\":\"019f6391-ab47-7a60-980f-7027b891bdc7\",\"field\":\"colour\",\"rule\":null}"
+  },
+  "expect": {
+    "code": "invalid_argument",
+    "message": "colour is not a field of this request",
+    "status": 400,
+    "request_id": "019f6391-ab47-7a60-980f-7027b891bdc7",
+    "field": "colour",
+    "details": {}
+  }
+}

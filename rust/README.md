@@ -9,12 +9,12 @@ Add the crate `litebackup` from crates.io, at the version of the
 
 ```toml
 [dependencies]
-litebackup = "1.6.0"
+litebackup = "1.9.0"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ```
 
 ```sh
-export LITEBACKUP_API_KEY='JOIN_TOKEN@your-instance.litebackup.cloud'
+export LITEBACKUP_API_KEY='litebackup_join_...@your-instance.litebackup.cloud'
 ```
 
 `LITEBACKUP_API_KEY` is the value from **Machines → Add machine**, or an API
@@ -60,7 +60,7 @@ this machine, so no other machine writes it, and keeps the lock until the
 pool releases it. With the `rusqlite` feature:
 
 ```toml
-litebackup = { version = "1.6.0", features = ["rusqlite"] }
+litebackup = { version = "1.9.0", features = ["rusqlite"] }
 ```
 
 ```rust
@@ -137,8 +137,8 @@ links one bundled SQLite.
 ## Errors
 
 Every failure is a `litebackup::Error` with `code()`, `message()`,
-`status()`, and `details()`. `litebackup::ErrorCode` names the codes worth
-matching:
+`status()`, `request_id()`, `field()`, and `details()`; quote `request_id()` when
+reporting a problem. `litebackup::ErrorCode` names the codes worth matching:
 
 ```rust
 use litebackup::{AcquireOptions, ErrorCode};

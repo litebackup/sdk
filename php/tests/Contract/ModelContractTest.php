@@ -8,8 +8,10 @@ use DateTimeImmutable;
 use Litebackup\ErrorCode;
 use Litebackup\Generated\AcquireResult;
 use Litebackup\Generated\DatabaseStatus;
+use Litebackup\Generated\Event;
 use Litebackup\Generated\ReleaseResult;
 use Litebackup\Generated\ShutdownResult;
+use Litebackup\Generated\Writer;
 use Litebackup\Tests\Support\ContractFixtures;
 use PHPUnit\Framework\TestCase;
 
@@ -68,5 +70,60 @@ final class ModelContractTest extends TestCase
         $failed = array_map(static fn($failure): array => [$failure->name, $failure->code, $failure->message], $shutdown->failures);
         self::assertSame([['orders.sqlite', ErrorCode::LOCK_UNAVAILABLE, 'another machine writes the database (worker-3)']], $failed);
         self::assertSame([], ShutdownResult::fromWire(ContractFixtures::read('requests', 'shutdown-default')['response'])->failures);
+    }
+
+    /** Null remains distinct from zero and empty values in shared responses. */
+    public function testNullableValues(): void
+    {
+        /** @var array<string, array<string, mixed>> $fixture */
+        $fixture = ContractFixtures::read('responses', 'nullable-values');
+        $absent = Writer::fromWire($fixture['null']['writer']);
+        $zero = Writer::fromWire($fixture['zero']['writer']);
+        self::assertNull($absent->leaseRemainingMillis);
+        self::assertNull($absent->lockAcquired);
+        self::assertSame(0, $zero->leaseRemainingMillis);
+        self::assertEquals(new DateTimeImmutable('0001-01-01T00:00:00Z'), $zero->lockAcquired);
+        $absentEvent = Event::fromWire($fixture['null']['event']);
+        $zeroEvent = Event::fromWire($fixture['zero']['event']);
+        self::assertSame([null, null, null], [$absentEvent->name, $absentEvent->role, $absentEvent->path]);
+        self::assertSame(['', '', ''], [$zeroEvent->name, $zeroEvent->role, $zeroEvent->path]);
+    }
+
+    /** Every generated nullable response family preserves null and present values. */
+    public function testNullableResponseFamilies(): void
+    {
+        /**
+         * @var array{
+         *     models: array<string, string>,
+         *     null: array<string, array<string, mixed>>,
+         *     zero: array<string, array<string, mixed>>
+         * } $fixture
+         */
+        $fixture = ContractFixtures::read('responses', 'nullable-values');
+        foreach ($fixture['models'] as $name => $modelName) {
+            $model = 'Litebackup\\Generated\\' . $modelName;
+            $absent = $model::fromWire($fixture['null'][$name]);
+            $zero = $model::fromWire($fixture['zero'][$name]);
+            foreach ($fixture['null'][$name] as $field => $absentValue) {
+                if ($absentValue !== null) {
+                    continue;
+                }
+                $property = lcfirst(str_replace(' ', '', ucwords(str_replace('_', ' ', $field))));
+                self::assertNull($absent->$property, "$name.$field");
+                $actual = $zero->$property;
+                $expected = $fixture['zero'][$name][$field];
+                self::assertNotNull($actual, "$name.$field");
+                if ($actual instanceof DateTimeImmutable) {
+                    self::assertIsString($expected);
+                    self::assertEquals(
+                        new DateTimeImmutable($expected),
+                        $actual,
+                        "$name.$field",
+                    );
+                } elseif (!is_array($expected)) {
+                    self::assertSame($expected, $actual, "$name.$field");
+                }
+            }
+        }
     }
 }

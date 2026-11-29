@@ -137,7 +137,7 @@ class Litebackup:
             raise _closed_error()
 
     def connect(self) -> None:
-        """Connects, starting the daemon when needed; fails with daemon_unsupported for a daemon older than 1.6.0."""
+        """Connects, starting the daemon when needed; fails with daemon_unsupported for a daemon older than 1.9.0."""
         self._ensure_open()
         with self._connect_lock:
             if self._connected:
@@ -152,7 +152,7 @@ class Litebackup:
     def _send(self, call: Call[Result]) -> Result:
         answer: Answer = self._transport.request(call.method, call.target, call.encoded_body(), call.deadline_seconds)
         self.client_version = answer.client_version
-        return _wire.decode_answer(call, answer.status, answer.body)
+        return _wire.decode_answer(call, answer.status, answer.body, answer.request_id)
 
     def _call(self, call: Call[Result]) -> Result:
         self.connect()
@@ -278,7 +278,15 @@ class Rules(_Group):
     """Saved backup and failover rules."""
 
     def list(self) -> builtins.list[models.BackupRule]:
-        return self._client._call(_wire.list_rules())
+        """Every rule on this machine, reading every page."""
+        rules: builtins.list[models.BackupRule] = []
+        cursor: str | None = None
+        while True:
+            page = self._client._call(_wire.rules_page(cursor=cursor))
+            rules.extend(page.rules)
+            if not page.next_cursor:
+                return rules
+            cursor = page.next_cursor
 
     def stop(self, rule_id: str) -> models.StopBackupResult:
         """Stops a whole rule, including future matches."""
@@ -291,19 +299,19 @@ class Databases(_Group):
     def get(self, name: str) -> models.DatabaseStatus:
         return self._client._call(_wire.database(name))
 
-    def page(self, *, after: str = "", limit: int = 100) -> models.DatabaseStatusList:
-        """One page; pass its ``next`` as ``after`` to continue."""
-        return self._client._call(_wire.databases_page(after=after, limit=limit))
+    def page(self, *, cursor: str | None = None, limit: int = 100) -> models.DatabaseStatusList:
+        """One page in name order; pass its ``next_cursor`` as ``cursor`` to continue."""
+        return self._client._call(_wire.databases_page(cursor=cursor, limit=limit))
 
     def all(self, *, limit: int = 100) -> Iterator[models.DatabaseStatus]:
         """Every database on this machine, a page at a time."""
-        after = ""
+        cursor: str | None = None
         while True:
-            page = self.page(after=after, limit=limit)
+            page = self.page(cursor=cursor, limit=limit)
             yield from page.databases
-            if not page.next:
+            if not page.next_cursor:
                 return
-            after = page.next
+            cursor = page.next_cursor
 
     def list(self) -> builtins.list[models.DatabaseStatus]:
         return list(self.all())
@@ -458,7 +466,11 @@ class Replicas(_Group):
         return self._client._call(_wire.start_prefix_replica(prefix, directory=directory, write_protection=write_protection))
 
     def list(self) -> models.ReplicaList:
-        return self._client._call(_wire.list_replicas())
+        """The prefix replicas and every replica on this machine, reading every page."""
+        pages = [self._client._call(_wire.replicas_page())]
+        while pages[-1].next_cursor:
+            pages.append(self._client._call(_wire.replicas_page(cursor=pages[-1].next_cursor)))
+        return _wire.joined_replicas(pages)
 
     def stop(self, name: str) -> None:
         self._client._call(_wire.stop_replica(name))
@@ -470,9 +482,11 @@ class Replicas(_Group):
 class Events(_Group):
     """The daemon's event log."""
 
-    def page(self, *, after: int = 0, wait: Duration | None = None, limit: int | None = None) -> models.EventList:
-        """One page after an event ID; -1 returns none and, as next, where the log ends."""
-        return self._client._call(_wire.events_page(after=after, wait=wait, limit=limit))
+    def page(
+        self, *, after: int = 0, cursor: str | None = None, wait: Duration | None = None, limit: int | None = None
+    ) -> models.EventList:
+        """One page after an event ID, or after a page's ``next_cursor``; after -1 returns none and, as next, where the log ends."""
+        return self._client._call(_wire.events_page(after=after, cursor=cursor, wait=wait, limit=limit))
 
     def watch(
         self, *, after: int = 0, wait: Duration | None = None, on_error: Callable[[LitebackupError], None] | None = None
@@ -611,7 +625,7 @@ class AsyncLitebackup:
             raise _closed_error()
 
     async def connect(self) -> None:
-        """Connects, starting the daemon when needed; fails with daemon_unsupported for a daemon older than 1.6.0."""
+        """Connects, starting the daemon when needed; fails with daemon_unsupported for a daemon older than 1.9.0."""
         self._ensure_open()
         if self._connect_lock is None:
             self._connect_lock = asyncio.Lock()
@@ -630,7 +644,7 @@ class AsyncLitebackup:
     async def _send(self, call: Call[Result]) -> Result:
         answer = await self._transport.request(call.method, call.target, call.encoded_body(), call.deadline_seconds)
         self.client_version = answer.client_version
-        return _wire.decode_answer(call, answer.status, answer.body)
+        return _wire.decode_answer(call, answer.status, answer.body, answer.request_id)
 
     async def _call(self, call: Call[Result]) -> Result:
         await self.connect()
@@ -746,7 +760,15 @@ class AsyncRules(_AsyncGroup):
     """Saved backup and failover rules."""
 
     async def list(self) -> builtins.list[models.BackupRule]:
-        return await self._client._call(_wire.list_rules())
+        """Every rule on this machine, reading every page."""
+        rules: builtins.list[models.BackupRule] = []
+        cursor: str | None = None
+        while True:
+            page = await self._client._call(_wire.rules_page(cursor=cursor))
+            rules.extend(page.rules)
+            if not page.next_cursor:
+                return rules
+            cursor = page.next_cursor
 
     async def stop(self, rule_id: str) -> models.StopBackupResult:
         return await self._client._call(_wire.stop_rule(rule_id))
@@ -758,19 +780,19 @@ class AsyncDatabases(_AsyncGroup):
     async def get(self, name: str) -> models.DatabaseStatus:
         return await self._client._call(_wire.database(name))
 
-    async def page(self, *, after: str = "", limit: int = 100) -> models.DatabaseStatusList:
-        return await self._client._call(_wire.databases_page(after=after, limit=limit))
+    async def page(self, *, cursor: str | None = None, limit: int = 100) -> models.DatabaseStatusList:
+        return await self._client._call(_wire.databases_page(cursor=cursor, limit=limit))
 
     async def all(self, *, limit: int = 100) -> AsyncIterator[models.DatabaseStatus]:
         """Every database on this machine, a page at a time: ``async for database in litebackup.databases.all()``."""
-        after = ""
+        cursor: str | None = None
         while True:
-            page = await self.page(after=after, limit=limit)
+            page = await self.page(cursor=cursor, limit=limit)
             for database in page.databases:
                 yield database
-            if not page.next:
+            if not page.next_cursor:
                 return
-            after = page.next
+            cursor = page.next_cursor
 
     async def list(self) -> builtins.list[models.DatabaseStatus]:
         return [database async for database in self.all()]
@@ -883,7 +905,11 @@ class AsyncReplicas(_AsyncGroup):
         return await self._client._call(_wire.start_prefix_replica(prefix, directory=directory, write_protection=write_protection))
 
     async def list(self) -> models.ReplicaList:
-        return await self._client._call(_wire.list_replicas())
+        """The prefix replicas and every replica on this machine, reading every page."""
+        pages = [await self._client._call(_wire.replicas_page())]
+        while pages[-1].next_cursor:
+            pages.append(await self._client._call(_wire.replicas_page(cursor=pages[-1].next_cursor)))
+        return _wire.joined_replicas(pages)
 
     async def stop(self, name: str) -> None:
         await self._client._call(_wire.stop_replica(name))
@@ -895,8 +921,10 @@ class AsyncReplicas(_AsyncGroup):
 class AsyncEvents(_AsyncGroup):
     """The daemon's event log."""
 
-    async def page(self, *, after: int = 0, wait: Duration | None = None, limit: int | None = None) -> models.EventList:
-        return await self._client._call(_wire.events_page(after=after, wait=wait, limit=limit))
+    async def page(
+        self, *, after: int = 0, cursor: str | None = None, wait: Duration | None = None, limit: int | None = None
+    ) -> models.EventList:
+        return await self._client._call(_wire.events_page(after=after, cursor=cursor, wait=wait, limit=limit))
 
     async def watch(
         self, *, after: int = 0, wait: Duration | None = None, on_error: Callable[[LitebackupError], None] | None = None

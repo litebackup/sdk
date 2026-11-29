@@ -12,7 +12,7 @@ use Litebackup\WireModel;
 final readonly class Status
 {
     /**
-     * @param ?list<Event> $unreadablePaths
+     * @param list<Event> $unreadablePaths
      * @param list<DatabaseStatus> $databases
      */
     public function __construct(
@@ -32,7 +32,7 @@ final readonly class Status
         /**
          * the paths a backup rule cannot read, most recent first; the events API has the history
          */
-        public ?array $unreadablePaths,
+        public array $unreadablePaths,
         public array $databases,
     ) {}
 
@@ -49,7 +49,7 @@ final readonly class Status
             leaseExpires: WireModel::time($fields, 'lease_expires'),
             watch: WireModel::string($fields, 'watch', true),
             openFileLimit: WireModel::integer($fields, 'open_file_limit', false),
-            unreadablePaths: WireModel::models($fields, 'unreadable_paths', Event::fromWire(...), false),
+            unreadablePaths: WireModel::models($fields, 'unreadable_paths', Event::fromWire(...), true),
             databases: WireModel::models($fields, 'databases', DatabaseStatus::fromWire(...), true),
         );
     }

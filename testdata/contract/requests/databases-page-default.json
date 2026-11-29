@@ -6,11 +6,11 @@
     "method": "GET",
     "path": "/v1/databases/list",
     "query": {
-      "after": "",
       "limit": "100"
     }
   },
   "response": {
-    "databases": []
+    "databases": [],
+    "next_cursor": null
   }
 }

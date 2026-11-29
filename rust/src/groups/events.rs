@@ -19,6 +19,9 @@ pub struct EventsOptions {
     /// Returns events with IDs greater than this one; -1 returns none and,
     /// as `next`, where the log ends, to follow events from now on.
     pub after: i64,
+    /// Reads the page after the one that returned this as `next_cursor`,
+    /// instead of `after`.
+    pub cursor: Option<String>,
     /// Waits up to this long for the first new event.
     pub wait: Option<Duration>,
     /// Returns at most this many events.
@@ -27,6 +30,7 @@ pub struct EventsOptions {
 
 option_setters!(EventsOptions {
     after: i64 => after,
+    cursor: impl Into<String> => Some(cursor.into()),
     wait: Duration => Some(wait),
     limit: u32 => Some(limit),
 });
@@ -84,6 +88,9 @@ impl<'c> Events<'c> {
         let mut query = Vec::new();
         if options.after != 0 {
             query.push(("after", options.after.to_string()));
+        }
+        if let Some(cursor) = options.cursor.filter(|cursor| !cursor.is_empty()) {
+            query.push(("cursor", cursor));
         }
         let wait = options.wait.filter(|wait| !wait.is_zero());
         if let Some(wait) = wait {

@@ -30,6 +30,9 @@ declare(strict_types=1);
  *     delay_seconds   how long to wait before answering
  *     close           close the connection instead of answering, or after raw
  *     uses            how many requests it answers; 1 by default, 0 for any number
+ *     create_file     an absolute path created empty, with its directories,
+ *                     before answering, as the daemon's acquire of a new
+ *                     database does
  *     after_requests  answers only once this many requests arrived
  *     after_seconds   answers only once this many seconds passed after the start
  *     stop            stop serving once this answer is sent: the socket and
@@ -46,7 +49,7 @@ declare(strict_types=1);
  *   {"command": "exit"}                      stop and exit
  */
 
-const STATUS_BODY = '{"session":"contract","server":"http://example","client_version":"1.6.0",'
+const STATUS_BODY = '{"session":"contract","server":"http://example","client_version":"1.9.0",'
     . '"session_id":"s","watch":"inotify","databases":[]}';
 const READ_SIZE = 65536;
 
@@ -350,6 +353,13 @@ final class Daemon
     /** @param array<string, mixed> $answer */
     private function queueAnswer(DaemonConnection $connection, array $answer): void
     {
+        if (isset($answer['create_file'])) {
+            $path = (string) $answer['create_file'];
+            if (!is_dir(dirname($path))) {
+                mkdir(dirname($path), 0o755, true);
+            }
+            touch($path);
+        }
         $when = $this->now() + (float) ($answer['delay_seconds'] ?? 0);
         if (($answer['close'] ?? false) && !isset($answer['raw'])) {
             $connection->writes[] = [$when, '', true];
@@ -362,7 +372,7 @@ final class Daemon
         } else {
             $body = array_key_exists('json', $answer) ? json_encode($answer['json']) : (string) ($answer['body'] ?? '');
             $head = ['HTTP/1.1 ' . (int) ($answer['status'] ?? 200) . ' Answer'];
-            $clientVersion = array_key_exists('client_version', $this->plan) ? $this->plan['client_version'] : '1.6.0';
+            $clientVersion = array_key_exists('client_version', $this->plan) ? $this->plan['client_version'] : '1.9.0';
             if ($clientVersion !== null) {
                 $head[] = 'Litebackup-Client-Version: ' . $clientVersion;
             }

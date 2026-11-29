@@ -58,7 +58,7 @@ final class PoolTest extends DaemonTestCase
         return array_map(static fn(array $request): string => substr($request['path'], strlen('/v1/databases/')), $daemon->requests());
     }
 
-    public function testLeaseKeepsItsLockBetweenCalls(): void
+    public function testLeaseHoldsItsLockBetweenCalls(): void
     {
         $daemon = $this->startDaemon($this->leaseAnswers());
         $adapter = new StepAdapter([]);
@@ -163,7 +163,7 @@ final class PoolTest extends DaemonTestCase
         }
     }
 
-    public function testFailedWorkKeepsTheLeaseAndNeverOffloads(): void
+    public function testFailedWorkHoldsTheLeaseAndNeverOffloads(): void
     {
         $daemon = $this->startDaemon($this->leaseAnswers());
         $pool = $this->clientTo($daemon)->databases->pool(new StepAdapter([]));
@@ -203,13 +203,15 @@ final class PoolTest extends DaemonTestCase
         self::assertSame(['acquire', 'sync', 'status', 'status', 'release'], self::paths($daemon));
     }
 
-    public function testRuleDatabaseIsOpenedOnceAndBroughtBackWhenOffloaded(): void
+    #[\PHPUnit\Framework\Attributes\TestWith(['offloaded'])]
+    #[\PHPUnit\Framework\Attributes\TestWith(['offloading'])]
+    public function testRuleDatabaseIsAcquiredBeforeOpening(string $databaseState): void
     {
         $path = $this->workingDirectory . '/main.sqlite';
         touch($path);
         $status = ['name' => 'main.sqlite', 'path' => $path, 'role' => 'origin', 'backup_rule_id' => 'rule-1', 'journal_mode' => 'wal'];
         $daemon = $this->startDaemon([
-            FakeDaemon::json(['path' => '/v1/databases/status'], $status + ['state' => 'offloaded']),
+            FakeDaemon::json(['path' => '/v1/databases/status'], $status + ['state' => $databaseState]),
             FakeDaemon::json(['path' => '/v1/databases/acquire'], ['database' => $status]),
             FakeDaemon::json(['path' => '/v1/backup-rules/list'], ['rules' => [['id' => 'rule-1', 'path' => $path, 'maximum_local_databases' => 5]]]),
             FakeDaemon::json(['path' => '/v1/databases/status'], ['name' => 'x.sqlite', 'path' => '/x', 'role' => 'origin', 'acquired' => true]),

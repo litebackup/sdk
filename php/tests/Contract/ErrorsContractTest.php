@@ -22,23 +22,42 @@ final class ErrorsContractTest extends DaemonTestCase
     public function testError(string $name): void
     {
         $fixture = ContractFixtures::read('errors', $name);
-        /** @var array{status: int, content_type: string, body: string} $response */
+        /** @var array{status: int, content_type: string, body: string, headers?: array<string, string>} $response */
         $response = $fixture['response'];
+        $headerLines = [];
+        foreach ($response['headers'] ?? [] as $headerName => $headerValue) {
+            $headerLines[] = $headerName . ': ' . $headerValue;
+        }
         $daemon = $this->startDaemon([[
             'status' => $response['status'],
             'content_type' => $response['content_type'],
             'body' => $response['body'],
+            'headers' => $headerLines,
         ]]);
         $client = $this->clientTo($daemon);
         try {
             $client->rules->list();
             self::fail('the call did not fail');
         } catch (LitebackupError $error) {
-            /** @var array{code: string, message: string, status: int, details: array<string, mixed>} $expected */
+            /** @var array{code: string, message: string, status: int, request_id: ?string, field: ?string, details: array<string, mixed>} $expected */
             $expected = $fixture['expect'];
             self::assertSame(
-                [$expected['code'], $expected['message'], $expected['status'], $expected['details']],
-                [$error->errorCode, $error->getMessage(), $error->status, $error->details],
+                [
+                    $expected['code'],
+                    $expected['message'],
+                    $expected['status'],
+                    $expected['request_id'],
+                    $expected['field'],
+                    $expected['details'],
+                ],
+                [
+                    $error->errorCode,
+                    $error->getMessage(),
+                    $error->status,
+                    $error->requestId,
+                    $error->field,
+                    $error->details,
+                ],
             );
             self::assertSame($expected['code'] . ': ' . $expected['message'], $error->describe());
         }

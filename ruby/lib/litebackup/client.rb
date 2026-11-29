@@ -117,7 +117,7 @@ module Litebackup
     end
 
     # Connects, starting the daemon when needed; fails with daemon_unsupported
-    # for a daemon older than 1.6.0.
+    # for a daemon older than 1.9.0.
     def connect
       ensure_open
       @connect_lock.synchronize do
@@ -171,7 +171,7 @@ module Litebackup
     def send_call(call)
       answer = @transport.request(call.http_method, call.target, call.encoded_body, call.deadline_seconds)
       @client_version = answer.client_version
-      Wire.decode_answer(call, answer.status, answer.body)
+      Wire.decode_answer(call, answer.status, answer.body, answer.request_id)
     end
 
     # Connects, then sends a call.
@@ -267,8 +267,17 @@ module Litebackup
 
   # Saved backup and failover rules.
   class Rules < Group
+    # Every rule on this machine, reading every page.
     def list
-      @client.call(Wire.list_rules)
+      rules = []
+      cursor = nil
+      loop do
+        listing = @client.call(Wire.rules_page(cursor: cursor))
+        rules.concat(listing.rules)
+        return rules unless Wire.supplied?(listing.next_cursor)
+
+        cursor = listing.next_cursor
+      end
     end
 
     # Stops a whole rule, including future matches.
@@ -283,9 +292,9 @@ module Litebackup
       @client.call(Wire.database(name))
     end
 
-    # One page; pass its next as after to continue.
-    def page(after: "", limit: 100)
-      @client.call(Wire.databases_page(after: after, limit: limit))
+    # One page in name order; pass its next_cursor as cursor to continue.
+    def page(cursor: nil, limit: 100)
+      @client.call(Wire.databases_page(cursor: cursor, limit: limit))
     end
 
     # Every database on this machine, a page at a time: an Enumerator
@@ -293,13 +302,13 @@ module Litebackup
     def all(limit: 100, &block)
       return to_enum(:all, limit: limit) if block.nil?
 
-      after = ""
+      cursor = nil
       loop do
-        listing = page(after: after, limit: limit)
+        listing = page(cursor: cursor, limit: limit)
         listing.databases.each(&block)
-        return nil if listing.next.nil? || listing.next.empty?
+        return nil unless Wire.supplied?(listing.next_cursor)
 
-        after = listing.next
+        cursor = listing.next_cursor
       end
     end
 
@@ -427,8 +436,20 @@ module Litebackup
       @client.call(Wire.start_prefix_replica(prefix, directory: directory, write_protection: write_protection))
     end
 
+    # The prefix replicas and every replica on this machine, reading every page.
     def list
-      @client.call(Wire.list_replicas)
+      prefixes = []
+      replicas = []
+      cursor = nil
+      loop do
+        listing = @client.call(Wire.replicas_page(cursor: cursor))
+        prefixes.concat(listing.prefixes)
+        replicas.concat(listing.replicas)
+        return Models::ReplicaList.new(prefixes: prefixes, replicas: replicas, next_cursor: nil) unless
+          Wire.supplied?(listing.next_cursor)
+
+        cursor = listing.next_cursor
+      end
     end
 
     def stop(name)
@@ -442,9 +463,10 @@ module Litebackup
 
   # The daemon's event log.
   class Events < Group
-    # One page after an event ID; -1 returns none and, as next, where the log ends.
-    def page(after: 0, wait: nil, limit: nil)
-      @client.call(Wire.events_page(after: after, wait: wait, limit: limit))
+    # One page after an event ID, or after a page's next_cursor; after -1
+    # returns none and, as next, where the log ends.
+    def page(after: 0, cursor: nil, wait: nil, limit: nil)
+      @client.call(Wire.events_page(after: after, cursor: cursor, wait: wait, limit: limit))
     end
 
     # Yields events, oldest first, by long-polling until the caller stops:

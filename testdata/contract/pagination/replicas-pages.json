@@ -1,0 +1,98 @@
+{
+  "description": "Listing replicas reads every page, prefix replicas and then replicas, passing next_cursor as cursor until it is null.",
+  "operation": "replicas.list",
+  "args": {},
+  "item_key": "name",
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "path": "/v1/replicas/list",
+        "query": {
+          "limit": "1000"
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "prefixes": [
+            {
+              "id": "01a1-prefix",
+              "prefix": "tenants",
+              "directory": "/var/lib/app/replicas",
+              "write_protection": "lock",
+              "database_count": 1
+            }
+          ],
+          "replicas": [
+            {
+              "name": "tenants/a.sqlite",
+              "path": "/var/lib/app/main.sqlite",
+              "role": "replica",
+              "state": "syncing",
+              "acquired": false,
+              "failover": false,
+              "local_changed": false,
+              "synced_server": {
+                "version": 3
+              },
+              "synced_cloud": {
+                "version": 2
+              },
+              "journal_mode": "wal",
+              "page_count": 2,
+              "sync_count": 3,
+              "hint_misses": 0
+            }
+          ],
+          "next_cursor": "WyJyZXBsaWNhIiwidGVuYW50cy9hLnNxbGl0ZSIsIiJd"
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/v1/replicas/list",
+        "query": {
+          "cursor": "WyJyZXBsaWNhIiwidGVuYW50cy9hLnNxbGl0ZSIsIiJd",
+          "limit": "1000"
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "prefixes": [],
+          "replicas": [
+            {
+              "name": "tenants/b.sqlite",
+              "path": "/var/lib/app/main.sqlite",
+              "role": "replica",
+              "state": "syncing",
+              "acquired": false,
+              "failover": false,
+              "local_changed": false,
+              "synced_server": {
+                "version": 3
+              },
+              "synced_cloud": {
+                "version": 2
+              },
+              "journal_mode": "wal",
+              "page_count": 2,
+              "sync_count": 3,
+              "hint_misses": 0
+            }
+          ],
+          "next_cursor": null
+        }
+      }
+    }
+  ],
+  "expect": {
+    "items": [
+      "tenants",
+      "tenants/a.sqlite",
+      "tenants/b.sqlite"
+    ]
+  }
+}

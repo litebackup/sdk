@@ -18,6 +18,7 @@ final readonly class DatabaseStatus
     public const STATE_RETRYING = 'retrying';
     public const STATE_SYNCED = 'synced';
     public const STATE_WAITING = 'waiting';
+    public const STATE_OFFLOADING = 'offloading';
     public const STATE_OFFLOADED = 'offloaded';
     public const STATE_STOPPED = 'stopped';
     public const STATE_CONFLICTED = 'conflicted';
@@ -39,10 +40,12 @@ final readonly class DatabaseStatus
          * the next attempt runs; synced when the server holds every change: a backup or failover
          * origin whose last sync landed with no change seen after it, until its next change, or a
          * released database whose last version is on the server; waiting while another machine is
-         * the origin; offloaded when the local file was removed because the server, or the bucket
-         * when the offload asked for it, holds its last version; stopped for a stopped replica;
-         * conflicted when this copy was refused and left as it is, because its file differs from
-         * the server head or its write lock was lost or broken; error, with error saying why
+         * the origin; offloading while being removed locally after its last sync, or finishing a
+         * removal a stop interrupted; acquire brings it back; offloaded when the local file was
+         * removed because the server, or the bucket when the offload asked for it, holds its last
+         * version; stopped for a stopped replica; conflicted when this copy was refused and left as
+         * it is, because its file differs from the server head or its write lock was lost or
+         * broken; error, with error saying why
          */
         public string $state,
         /** the database is acquired and released by a worker rather than backed up continuously */
@@ -69,11 +72,12 @@ final readonly class DatabaseStatus
         public int $pageCount,
         public int $syncCount,
         public int $hintMisses,
+        /** why the newest sync read every page; null when it did not */
         public ?string $fullScanReason,
         /**
-         * the machine label of the last writer this machine saw; empty once this machine released
-         * the database, drained it, or offloaded a copy whose write lock it held, as no writer is
-         * known then
+         * the machine label of the last writer this machine saw; null when that writer has none,
+         * and once this machine released the database, drained it, or offloaded a copy whose write
+         * lock it held, as no writer is known then
          */
         public ?string $writerMachineLabel,
         public ?string $error,
@@ -110,7 +114,10 @@ final readonly class DatabaseStatus
          * unknown, as after a draining event
          */
         public ?bool $draining,
-        /** the name this machine shows on the server and as the writer of its databases */
+        /**
+         * the name this machine shows on the server and as the writer of its databases; null when
+         * it has none
+         */
         public ?string $machineLabel,
         public ?bool $maintenance,
         /** the client deletes the released copy once offload_durability holds it */

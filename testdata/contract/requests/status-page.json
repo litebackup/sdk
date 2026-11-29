@@ -1,5 +1,5 @@
 {
-  "description": "Status takes a cursor and a limit.",
+  "description": "Status includes an unfinished offload without failing the page.",
   "operation": "session.status",
   "args": {
     "after": "m.sqlite",
@@ -16,10 +16,30 @@
   "response": {
     "session": "default",
     "server": "https://example.litebackup.cloud",
-    "client_version": "1.6.0",
+    "client_version": "1.9.0",
     "session_id": "s1",
     "watch": "inotify",
-    "databases": [],
+    "databases": [
+      {
+        "name": "n.sqlite",
+        "path": "/var/lib/app/main.sqlite",
+        "role": "origin",
+        "state": "offloading",
+        "acquired": true,
+        "failover": false,
+        "local_changed": false,
+        "synced_server": {
+          "version": 3
+        },
+        "synced_cloud": {
+          "version": 2
+        },
+        "journal_mode": "wal",
+        "page_count": 2,
+        "sync_count": 3,
+        "hint_misses": 0
+      }
+    ],
     "open_file_limit": 1024
   }
 }

@@ -14,7 +14,7 @@ package litebackup
 import (
 	"bytes"
 	"context"
-	"encoding/json"
+	json "encoding/json/v2"
 	"fmt"
 	"io"
 	"io/fs"
@@ -31,15 +31,16 @@ import (
 
 // SDKVersion is the version sent with every call. Daemons refuse SDKs older
 // than their minimum with sdk_unsupported.
-const SDKVersion = "1.6.0"
+const SDKVersion = "1.9.0"
 
 // MinimumDaemonVersion is the oldest daemon this SDK talks to. Connect
 // refuses an older one with daemon_unsupported.
-const MinimumDaemonVersion = "1.6.0"
+const MinimumDaemonVersion = "1.9.0"
 
 const (
 	sdkVersionHeader    = "Litebackup-SDK-Version"
 	clientVersionHeader = "Litebackup-Client-Version"
+	requestIDHeader     = "Litebackup-Request-ID"
 	// responseLimit bounds one decoded response.
 	responseLimit = 64 << 20
 	// deadlineGrace is added to a call's server-side timeout for its
@@ -80,6 +81,7 @@ type Client struct {
 	clientVersion string
 	failovers     map[*Failover]struct{}
 	closed        bool
+	followers     sync.WaitGroup
 	// lifetime ends with Close, which aborts calls in flight.
 	lifetime context.Context
 	end      context.CancelFunc
@@ -116,13 +118,24 @@ func Connect(ctx context.Context, args *ConnectArgs) (*Client, error) {
 		apiKey:       args.APIKey,
 		lifetime:     lifetime,
 		end:          end,
-		http: &http.Client{Transport: &http.Transport{
-			DialContext: func(ctx context.Context, _ string, _ string) (net.Conn, error) {
-				var dialer net.Dialer
-				return dialer.DialContext(ctx, "unix", socket)
-			},
-			MaxIdleConns: 4,
-		}},
+		// The contract's one resend is net/http's own: when the reused pooled
+		// connection a GET went out on is found closed before any answer
+		// arrives, the Transport sends the GET once more on another connection
+		// (Transport.roundTrip and persistConn.shouldRetryRequest). A failure on
+		// a newly dialled connection is never resent, and call clears GetBody
+		// so a POST is never resent, even one whose bytes were never written.
+		// One idle connection at most keeps it to once: the second attempt
+		// always dials a new connection, which is never resent. No loop in
+		// this SDK retries a call.
+		http: &http.Client{
+			Transport: &http.Transport{
+				DialContext: func(ctx context.Context, _ string, _ string) (net.Conn, error) {
+					var dialer net.Dialer
+					return dialer.DialContext(ctx, "unix", socket)
+				},
+				MaxIdleConns:        1,
+				MaxIdleConnsPerHost: 1,
+			}},
 	}
 	if err := client.checkDaemon(ctx); err != nil {
 		client.http.CloseIdleConnections()
@@ -136,7 +149,13 @@ func Connect(ctx context.Context, args *ConnectArgs) (*Client, error) {
 // MinimumDaemonVersion.
 func (c *Client) checkDaemon(ctx context.Context) error {
 	var status Status
-	if err := c.call(ctx, http.MethodGet, "/v1/status/show?limit=1", nil, &status, 0); err != nil {
+	if err := c.call(ctx, &callArgs{
+		method:        http.MethodGet,
+		path:          "/v1/status/show?limit=1",
+		body:          nil,
+		answer:        &status,
+		serverTimeout: 0,
+	}); err != nil {
 		return err
 	}
 	if c.session == "" {
@@ -150,17 +169,22 @@ func (c *Client) checkDaemon(ctx context.Context) error {
 	if version != "" {
 		reported = "is version " + version
 	}
-	restart := "Stop it with `litebackup drain` so the next call starts the new binary"
+	drain := "litebackup drain"
 	if c.session != "" {
-		restart = "Stop it with `litebackup drain --session " + c.session + "` so the next call starts the new binary"
+		drain = "litebackup drain --session " + c.session
 	}
 	return &Error{
 		Code: CodeDaemonUnsupported,
 		Message: fmt.Sprintf(
-			"the litebackup daemon %s, and this SDK needs %s or later. %s, or restart the service if `litebackup install service` runs it",
+			"the litebackup daemon %s, and this SDK needs %s or later. "+
+				"A release before 1.9.0 is not upgraded in place: stop the daemon with `%s`, "+
+				"or stop the service if `litebackup install service` runs it; "+
+				"set up a 1.9.0 server with a new data directory and a new, empty bucket; "+
+				"then install litebackup 1.9.0 here, delete the session's state directory, "+
+				"and join the new server with `litebackup up`",
 			reported,
 			MinimumDaemonVersion,
-			restart,
+			drain,
 		),
 	}
 }
@@ -200,18 +224,29 @@ func (c *Client) ClientVersion() string {
 
 // Close stops following the client's failovers, ends its calls in flight, and
 // closes its connections. The daemon keeps running, and so do the failovers
-// and any acquired databases. Calls after Close fail with closed.
+// and any acquired databases. Calls after Close fail with closed. Close waits
+// for followers to exit. From a failover callback it requests their stop
+// without waiting, so callbacks can close their own client.
 func (c *Client) Close() error {
+	id := goroutineID()
 	c.mutex.Lock()
-	failovers := c.failovers
-	c.failovers = nil
+	failovers := make([]*Failover, 0, len(c.failovers))
+	insideFollower := false
+	for failover := range c.failovers {
+		failovers = append(failovers, failover)
+		insideFollower = insideFollower || failover.follower.Load() == id
+	}
 	c.closed = true
 	c.mutex.Unlock()
-	// Calls in flight end first, so a failover callback waiting on one
-	// returns and stopFollowing does not wait on it forever.
 	c.end()
-	for failover := range failovers {
-		failover.stopFollowing()
+	for _, failover := range failovers {
+		failover.cancelFollowing()
+	}
+	// A callback cannot join itself, or another callback also closing us.
+	// All followers remain registered until they exit, so an outside Close
+	// still joins them even after a callback called Stop or Close.
+	if !insideFollower {
+		c.followers.Wait()
 	}
 	c.http.CloseIdleConnections()
 	return nil
@@ -229,9 +264,9 @@ func closedError() *Error {
 	return &Error{Code: CodeClosed, Message: "the client is closed"}
 }
 
-// addFailover records a failover so Close stops following it; it reports
-// false once the client is closed.
-func (c *Client) addFailover(failover *Failover) bool {
+// startFollowing records and starts a follower under the same lock that
+// closes admission. A stopped failover remains registered until its follower exits.
+func (c *Client) startFollowing(ctx context.Context, failover *Failover, cursor int64) bool {
 	c.mutex.Lock()
 	defer c.mutex.Unlock()
 	if c.closed {
@@ -241,6 +276,10 @@ func (c *Client) addFailover(failover *Failover) bool {
 		c.failovers = map[*Failover]struct{}{}
 	}
 	c.failovers[failover] = struct{}{}
+	c.followers.Go(func() {
+		defer c.removeFailover(failover)
+		failover.follow(ctx, cursor)
+	})
 	return true
 }
 
@@ -251,17 +290,25 @@ func (c *Client) removeFailover(failover *Failover) {
 	delete(c.failovers, failover)
 }
 
+// callArgs describes one daemon request and its response destination.
+type callArgs struct {
+	method        string
+	path          string
+	body          any
+	answer        any
+	serverTimeout time.Duration
+}
+
 // call sends one request and decodes its JSON answer into result. A positive
 // serverTimeout gives the call a client-side deadline of that plus
 // deadlineGrace; otherwise only ctx and Close end the wait.
-func (c *Client) call(
-	ctx context.Context,
-	method string,
-	path string,
-	body any,
-	answer any,
-	serverTimeout time.Duration,
-) error {
+func (c *Client) call(ctx context.Context, args *callArgs) error {
+	method := args.method
+	path := args.path
+	body := args.body
+	answer := args.answer
+	serverTimeout := args.serverTimeout
+
 	if c.isClosed() {
 		return closedError()
 	}
@@ -291,6 +338,11 @@ func (c *Client) call(
 	if err != nil {
 		return invalidArgument(err.Error())
 	}
+	if method != http.MethodGet {
+		// Without GetBody the Transport cannot rewind the body, so it never
+		// resends this request; only a GET is sent once more.
+		request.GetBody = nil
+	}
 	request.Header.Set(sdkVersionHeader, "go/"+SDKVersion)
 	if body != nil {
 		request.Header.Set("Content-Type", "application/json")
@@ -309,7 +361,7 @@ func (c *Client) call(
 		return c.transportError(ctx, callContext, err)
 	}
 	if response.StatusCode != http.StatusOK {
-		return responseError(response.StatusCode, content)
+		return responseError(response.StatusCode, response.Header.Get(requestIDHeader), content)
 	}
 	if answer == nil {
 		return nil
@@ -339,9 +391,10 @@ func (c *Client) transportError(ctx context.Context, callContext context.Context
 		return closedError()
 	case callContext.Err() != nil:
 		return &Error{
-			Code:    CodeTimeout,
-			Message: "the daemon did not answer within the call's timeout; it may still finish the operation",
-			Err:     context.DeadlineExceeded,
+			Code: CodeTimeout,
+			Message: "the daemon did not answer within the call's timeout; it " +
+				"may still finish the operation",
+			Err: context.DeadlineExceeded,
 		}
 	default:
 		return &Error{Code: CodeConnectionFailed, Message: err.Error(), Err: err}
@@ -395,7 +448,13 @@ func (c *Client) StatusPage(ctx context.Context, args *StatusPageArgs) (*Status,
 		return nil, err
 	}
 	var status Status
-	if err := c.call(ctx, http.MethodGet, "/v1/status/show?"+query, nil, &status, 0); err != nil {
+	if err := c.call(ctx, &callArgs{
+		method:        http.MethodGet,
+		path:          "/v1/status/show?" + query,
+		body:          nil,
+		answer:        &status,
+		serverTimeout: 0,
+	}); err != nil {
 		return nil, err
 	}
 	return &status, nil
@@ -407,15 +466,38 @@ const defaultPageLimit = 100
 // maximumPageLimit is the largest page of databases the daemon returns.
 const maximumPageLimit = 1000
 
-// pageQuery encodes a name cursor and a limit, defaulting the limit to 100.
-func pageQuery(after string, limit int) (string, error) {
+// pageLimit checks a page's limit and returns it, 100 for 0.
+func pageLimit(limit int) (string, error) {
 	if limit < 0 || limit > maximumPageLimit {
 		return "", invalidArgument("the limit must be from 1 to 1000, or 0 for 100")
 	}
 	if limit == 0 {
 		limit = defaultPageLimit
 	}
-	return url.Values{"after": {after}, "limit": {strconv.Itoa(limit)}}.Encode(), nil
+	return strconv.Itoa(limit), nil
+}
+
+// pageQuery encodes a name cursor and a limit, defaulting the limit to 100.
+func pageQuery(after string, limit int) (string, error) {
+	size, err := pageLimit(limit)
+	if err != nil {
+		return "", err
+	}
+	return url.Values{"after": {after}, "limit": {size}}.Encode(), nil
+}
+
+// cursorQuery encodes a list's cursor, when there is one, and a limit,
+// defaulting the limit to 100.
+func cursorQuery(cursor string, limit int) (string, error) {
+	size, err := pageLimit(limit)
+	if err != nil {
+		return "", err
+	}
+	query := url.Values{"limit": {size}}
+	if cursor != "" {
+		query.Set("cursor", cursor)
+	}
+	return query.Encode(), nil
 }
 
 // Databases returns every database. AllDatabases iterates with bounded memory.
@@ -432,13 +514,15 @@ func (c *Client) Databases(ctx context.Context) ([]DatabaseStatus, error) {
 
 // DatabasesPageArgs selects a page of databases. Nil reads the first page of 100.
 type DatabasesPageArgs struct {
-	// After returns databases whose names sort after this one; pass Next to continue.
-	After string
+	// Cursor reads the page after the one that returned it as NextCursor;
+	// "" reads the first page.
+	Cursor string
 	// Limit returns at most this many databases, up to 1000; 100 when 0.
 	Limit int
 }
 
-// DatabasesPage returns one page of databases. Pass Next as After to continue.
+// DatabasesPage returns one page of databases in name order. Pass
+// NextCursor as Cursor to continue; it is nil on the last page.
 func (c *Client) DatabasesPage(
 	ctx context.Context,
 	args *DatabasesPageArgs,
@@ -446,12 +530,18 @@ func (c *Client) DatabasesPage(
 	if args == nil {
 		args = &DatabasesPageArgs{}
 	}
-	query, err := pageQuery(args.After, args.Limit)
+	query, err := cursorQuery(args.Cursor, args.Limit)
 	if err != nil {
 		return nil, err
 	}
 	var page DatabaseStatusList
-	if err := c.call(ctx, http.MethodGet, "/v1/databases/list?"+query, nil, &page, 0); err != nil {
+	if err := c.call(ctx, &callArgs{
+		method:        http.MethodGet,
+		path:          "/v1/databases/list?" + query,
+		body:          nil,
+		answer:        &page,
+		serverTimeout: 0,
+	}); err != nil {
 		return nil, err
 	}
 	return &page, nil
@@ -460,7 +550,13 @@ func (c *Client) DatabasesPage(
 // Database returns one database's role, state, and synced versions.
 func (c *Client) Database(ctx context.Context, name string) (*DatabaseStatus, error) {
 	var status DatabaseStatus
-	if err := c.call(ctx, http.MethodGet, "/v1/databases/status?"+url.Values{"name": {name}}.Encode(), nil, &status, 0); err != nil {
+	if err := c.call(ctx, &callArgs{
+		method:        http.MethodGet,
+		path:          "/v1/databases/status?" + url.Values{"name": {name}}.Encode(),
+		body:          nil,
+		answer:        &status,
+		serverTimeout: 0,
+	}); err != nil {
 		return nil, err
 	}
 	return &status, nil
@@ -469,7 +565,13 @@ func (c *Client) Database(ctx context.Context, name string) (*DatabaseStatus, er
 // Sync syncs a database now and returns once the server acknowledged it.
 func (c *Client) Sync(ctx context.Context, name string) (*DatabaseStatus, error) {
 	var status DatabaseStatus
-	if err := c.call(ctx, http.MethodPost, "/v1/databases/sync", NameRequest{Name: name}, &status, 0); err != nil {
+	if err := c.call(ctx, &callArgs{
+		method:        http.MethodPost,
+		path:          "/v1/databases/sync",
+		body:          NameRequest{Name: name},
+		answer:        &status,
+		serverTimeout: 0,
+	}); err != nil {
 		return nil, err
 	}
 	return &status, nil
@@ -518,7 +620,13 @@ func (c *Client) VersionsPage(
 		query.Set("limit", strconv.Itoa(args.Limit))
 	}
 	var page VersionList
-	if err := c.call(ctx, http.MethodGet, "/v1/databases/versions?"+query.Encode(), nil, &page, 0); err != nil {
+	if err := c.call(ctx, &callArgs{
+		method:        http.MethodGet,
+		path:          "/v1/databases/versions?" + query.Encode(),
+		body:          nil,
+		answer:        &page,
+		serverTimeout: 0,
+	}); err != nil {
 		return nil, err
 	}
 	return &page, nil
@@ -566,7 +674,13 @@ func (c *Client) Restore(
 	}
 	body["umask"] = *umask
 	var restored RestoreResult
-	if err := c.call(ctx, http.MethodPost, "/v1/databases/restore", body, &restored, 0); err != nil {
+	if err := c.call(ctx, &callArgs{
+		method:        http.MethodPost,
+		path:          "/v1/databases/restore",
+		body:          body,
+		answer:        &restored,
+		serverTimeout: 0,
+	}); err != nil {
 		return nil, err
 	}
 	return &restored, nil
@@ -607,7 +721,13 @@ func (c *Client) Revert(
 		body["time"] = args.Time.UTC().Format(time.RFC3339Nano)
 	}
 	var reverted RevertResult
-	if err := c.call(ctx, http.MethodPost, "/v1/databases/revert", body, &reverted, 0); err != nil {
+	if err := c.call(ctx, &callArgs{
+		method:        http.MethodPost,
+		path:          "/v1/databases/revert",
+		body:          body,
+		answer:        &reverted,
+		serverTimeout: 0,
+	}); err != nil {
 		return nil, err
 	}
 	return &reverted, nil
@@ -700,7 +820,13 @@ func (c *Client) Acquire(
 		return nil, err
 	}
 	var acquired AcquireResult
-	if err := c.call(ctx, http.MethodPost, "/v1/databases/acquire", body, &acquired, acquireCallTimeout(args)); err != nil {
+	if err := c.call(ctx, &callArgs{
+		method:        http.MethodPost,
+		path:          "/v1/databases/acquire",
+		body:          body,
+		answer:        &acquired,
+		serverTimeout: acquireCallTimeout(args),
+	}); err != nil {
 		return nil, err
 	}
 	return &acquired, nil
@@ -747,7 +873,13 @@ func (c *Client) Release(
 		body.Durability = args.Durability
 	}
 	var released ReleaseResult
-	if err := c.call(ctx, http.MethodPost, "/v1/databases/release", body, &released, args.Timeout); err != nil {
+	if err := c.call(ctx, &callArgs{
+		method:        http.MethodPost,
+		path:          "/v1/databases/release",
+		body:          body,
+		answer:        &released,
+		serverTimeout: args.Timeout,
+	}); err != nil {
 		return nil, err
 	}
 	return &released, nil
@@ -777,7 +909,13 @@ func (c *Client) Offload(
 	}
 	body := OffloadRequest{Name: name, Durability: args.Durability}
 	var status DatabaseStatus
-	if err := c.call(ctx, http.MethodPost, "/v1/databases/offload", body, &status, 0); err != nil {
+	if err := c.call(ctx, &callArgs{
+		method:        http.MethodPost,
+		path:          "/v1/databases/offload",
+		body:          body,
+		answer:        &status,
+		serverTimeout: 0,
+	}); err != nil {
 		return nil, err
 	}
 	return &status, nil
@@ -786,19 +924,44 @@ func (c *Client) Offload(
 // Writer returns which machine writes a database and how long its lease runs.
 func (c *Client) Writer(ctx context.Context, name string) (*Writer, error) {
 	var writer Writer
-	if err := c.call(ctx, http.MethodGet, "/v1/databases/writer?"+url.Values{"name": {name}}.Encode(), nil, &writer, 0); err != nil {
+	if err := c.call(ctx, &callArgs{
+		method:        http.MethodGet,
+		path:          "/v1/databases/writer?" + url.Values{"name": {name}}.Encode(),
+		body:          nil,
+		answer:        &writer,
+		serverTimeout: 0,
+	}); err != nil {
 		return nil, err
 	}
 	return &writer, nil
 }
 
-// BackupRules lists every backup and failover rule on this machine.
+// BackupRules lists every backup and failover rule on this machine,
+// reading every page of the list.
 func (c *Client) BackupRules(ctx context.Context) ([]BackupRule, error) {
-	var list BackupList
-	if err := c.call(ctx, http.MethodGet, "/v1/backup-rules/list", nil, &list, 0); err != nil {
-		return nil, err
+	rules := []BackupRule{}
+	cursor := ""
+	for {
+		query, err := cursorQuery(cursor, maximumPageLimit)
+		if err != nil {
+			return nil, err
+		}
+		var page BackupList
+		if err := c.call(ctx, &callArgs{
+			method:        http.MethodGet,
+			path:          "/v1/backup-rules/list?" + query,
+			body:          nil,
+			answer:        &page,
+			serverTimeout: 0,
+		}); err != nil {
+			return nil, err
+		}
+		rules = append(rules, page.Rules...)
+		if page.NextCursor == nil {
+			return rules, nil
+		}
+		cursor = *page.NextCursor
 	}
-	return list.Rules, nil
 }
 
 // validateStopBackup checks what StopBackup needs before anything connects.
@@ -838,19 +1001,45 @@ func (c *Client) stopBackup(
 	selector StopBackupRequest,
 ) (*StopBackupResult, error) {
 	var stopped StopBackupResult
-	if err := c.call(ctx, http.MethodPost, "/v1/backup-rules/stop", selector, &stopped, 0); err != nil {
+	if err := c.call(ctx, &callArgs{
+		method:        http.MethodPost,
+		path:          "/v1/backup-rules/stop",
+		body:          selector,
+		answer:        &stopped,
+		serverTimeout: 0,
+	}); err != nil {
 		return nil, err
 	}
 	return &stopped, nil
 }
 
-// Replicas lists prefix replicas and every replica on this machine.
+// Replicas lists the prefix replicas and every replica on this machine,
+// reading every page of the list.
 func (c *Client) Replicas(ctx context.Context) (*ReplicaList, error) {
-	var list ReplicaList
-	if err := c.call(ctx, http.MethodGet, "/v1/replicas/list", nil, &list, 0); err != nil {
-		return nil, err
+	list := &ReplicaList{Prefixes: []PrefixReplica{}, Replicas: []DatabaseStatus{}}
+	cursor := ""
+	for {
+		query, err := cursorQuery(cursor, maximumPageLimit)
+		if err != nil {
+			return nil, err
+		}
+		var page ReplicaList
+		if err := c.call(ctx, &callArgs{
+			method:        http.MethodGet,
+			path:          "/v1/replicas/list?" + query,
+			body:          nil,
+			answer:        &page,
+			serverTimeout: 0,
+		}); err != nil {
+			return nil, err
+		}
+		list.Prefixes = append(list.Prefixes, page.Prefixes...)
+		list.Replicas = append(list.Replicas, page.Replicas...)
+		if page.NextCursor == nil {
+			return list, nil
+		}
+		cursor = *page.NextCursor
 	}
-	return &list, nil
 }
 
 // ReplicateArgs configures a replica.
@@ -888,22 +1077,34 @@ func (c *Client) Replicate(
 		TimeoutMillis:   timeout,
 	}
 	var replica ReplicaResult
-	if err := c.call(ctx, http.MethodPost, "/v1/replicas/start", body, &replica, args.Timeout); err != nil {
+	if err := c.call(ctx, &callArgs{
+		method:        http.MethodPost,
+		path:          "/v1/replicas/start",
+		body:          body,
+		answer:        &replica,
+		serverTimeout: args.Timeout,
+	}); err != nil {
 		return nil, err
 	}
-	if replica.Database.Name == "" {
+	if replica.Database == nil || replica.Database.Name == "" {
 		return nil, &Error{
 			Code:    CodeInvalidResponse,
 			Message: "the daemon did not return the replica",
 			Status:  http.StatusOK,
 		}
 	}
-	return &replica.Database, nil
+	return replica.Database, nil
 }
 
 // StopReplica stops a replica. The file stays, unlocked, at its last version.
 func (c *Client) StopReplica(ctx context.Context, name string) error {
-	return c.call(ctx, http.MethodPost, "/v1/replicas/stop", StopReplicaRequest{Name: name}, nil, 0)
+	return c.call(ctx, &callArgs{
+		method:        http.MethodPost,
+		path:          "/v1/replicas/stop",
+		body:          StopReplicaRequest{Name: name},
+		answer:        nil,
+		serverTimeout: 0,
+	})
 }
 
 // validateRestore checks what Restore needs before anything connects.
@@ -954,17 +1155,23 @@ func (c *Client) ReplicatePrefix(
 		WriteProtection: args.WriteProtection,
 	}
 	var replica ReplicaResult
-	if err := c.call(ctx, http.MethodPost, "/v1/replicas/start", body, &replica, 0); err != nil {
+	if err := c.call(ctx, &callArgs{
+		method:        http.MethodPost,
+		path:          "/v1/replicas/start",
+		body:          body,
+		answer:        &replica,
+		serverTimeout: 0,
+	}); err != nil {
 		return nil, err
 	}
-	if replica.PrefixReplica.ID == "" {
+	if replica.PrefixReplica == nil || replica.PrefixReplica.ID == "" {
 		return nil, &Error{
 			Code:    CodeInvalidResponse,
 			Message: "the daemon did not return the prefix replica",
 			Status:  http.StatusOK,
 		}
 	}
-	return &replica.PrefixReplica, nil
+	return replica.PrefixReplica, nil
 }
 
 // validateReplicatePrefix checks what ReplicatePrefix needs before anything connects.
@@ -995,14 +1202,13 @@ func (c *Client) StopReplicaPrefix(
 	if err != nil {
 		return err
 	}
-	return c.call(
-		ctx,
-		http.MethodPost,
-		"/v1/replicas/stop",
-		replicaPrefixRequest{Prefix: prefix, Directory: directory},
-		nil,
-		0,
-	)
+	return c.call(ctx, &callArgs{
+		method:        http.MethodPost,
+		path:          "/v1/replicas/stop",
+		body:          replicaPrefixRequest{Prefix: prefix, Directory: directory},
+		answer:        nil,
+		serverTimeout: 0,
+	})
 }
 
 // EventsArgs selects a page of events.
@@ -1010,6 +1216,9 @@ type EventsArgs struct {
 	// After returns events with IDs greater than this one; -1 returns no
 	// events and, as Next, where the log ends, to follow events from now on.
 	After int64
+	// Cursor reads the page after the one that returned it as NextCursor,
+	// instead of After.
+	Cursor string
 	// Wait waits up to this long for the first new event.
 	Wait time.Duration
 	// Limit returns at most this many events.
@@ -1030,6 +1239,9 @@ func (c *Client) Events(ctx context.Context, args *EventsArgs) (*EventList, erro
 	if args.After != 0 {
 		query.Set("after", strconv.FormatInt(args.After, 10))
 	}
+	if args.Cursor != "" {
+		query.Set("cursor", args.Cursor)
+	}
 	if waitMillis > 0 {
 		query.Set("wait_millis", strconv.FormatInt(waitMillis, 10))
 	}
@@ -1041,7 +1253,13 @@ func (c *Client) Events(ctx context.Context, args *EventsArgs) (*EventList, erro
 		path += "?" + query.Encode()
 	}
 	var list EventList
-	if err := c.call(ctx, http.MethodGet, path, nil, &list, args.Wait); err != nil {
+	if err := c.call(ctx, &callArgs{
+		method:        http.MethodGet,
+		path:          path,
+		body:          nil,
+		answer:        &list,
+		serverTimeout: args.Wait,
+	}); err != nil {
 		return nil, err
 	}
 	return &list, nil
@@ -1069,9 +1287,18 @@ func (c *Client) Shutdown(ctx context.Context, args *ShutdownArgs) (*ShutdownRes
 	if err != nil {
 		return nil, err
 	}
-	body := ShutdownRequest{Durability: ShutdownRequestDurability(args.Durability), TimeoutMillis: timeout}
+	body := ShutdownRequest{
+		Durability:    ShutdownRequestDurability(args.Durability),
+		TimeoutMillis: timeout,
+	}
 	var shutdown ShutdownResult
-	if err := c.call(ctx, http.MethodPost, "/v1/session/shutdown", body, &shutdown, args.Timeout); err != nil {
+	if err := c.call(ctx, &callArgs{
+		method:        http.MethodPost,
+		path:          "/v1/session/shutdown",
+		body:          body,
+		answer:        &shutdown,
+		serverTimeout: args.Timeout,
+	}); err != nil {
 		return nil, err
 	}
 	return &shutdown, nil

@@ -10,9 +10,9 @@ import (
 // It ends after yielding an error.
 func (c *Client) AllDatabases(ctx context.Context) iter.Seq2[DatabaseStatus, error] {
 	return func(yield func(DatabaseStatus, error) bool) {
-		after := ""
+		cursor := ""
 		for {
-			page, err := c.DatabasesPage(ctx, &DatabasesPageArgs{After: after})
+			page, err := c.DatabasesPage(ctx, &DatabasesPageArgs{Cursor: cursor})
 			if err != nil {
 				yield(DatabaseStatus{}, err)
 				return
@@ -22,10 +22,10 @@ func (c *Client) AllDatabases(ctx context.Context) iter.Seq2[DatabaseStatus, err
 					return
 				}
 			}
-			if page.Next == "" {
+			if page.NextCursor == nil {
 				return
 			}
-			after = page.Next
+			cursor = *page.NextCursor
 		}
 	}
 }
@@ -64,10 +64,10 @@ func (c *Client) AllVersions(
 					return
 				}
 			}
-			if page.Next == 0 || page.Next <= cursor || len(page.Versions) == 0 {
+			if page.Next == nil || *page.Next <= cursor || len(page.Versions) == 0 {
 				return
 			}
-			cursor = page.Next
+			cursor = *page.Next
 		}
 	}
 }

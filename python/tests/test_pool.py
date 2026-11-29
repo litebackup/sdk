@@ -151,7 +151,7 @@ async def wait_until_async(condition: Callable[[], bool], seconds: float = 10) -
         await asyncio.sleep(0.01)
 
 
-def test_lease_keeps_lock_between_calls(tmp_path: Path, lease_daemons: Callable[..., LeaseDaemon]) -> None:
+def test_lease_holds_lock_between_calls(tmp_path: Path, lease_daemons: Callable[..., LeaseDaemon]) -> None:
     """Only the first lease acquires and opens, a lease with durability syncs without releasing, and close
     closes and releases once."""
     path = str(tmp_path / "7.sqlite")
@@ -165,7 +165,7 @@ def test_lease_keeps_lock_between_calls(tmp_path: Path, lease_daemons: Callable[
     assert os.path.exists(path)
 
 
-async def test_async_lease_keeps_lock_between_calls(tmp_path: Path, lease_daemons: Callable[..., LeaseDaemon]) -> None:
+async def test_async_lease_holds_lock_between_calls(tmp_path: Path, lease_daemons: Callable[..., LeaseDaemon]) -> None:
     path = str(tmp_path / "7.sqlite")
     daemon = lease_daemons(acquired_status(path))
     async with (
@@ -179,7 +179,7 @@ async def test_async_lease_keeps_lock_between_calls(tmp_path: Path, lease_daemon
     assert daemon.steps == ["acquire", "open", "work", "status", "work", "sync", "status", "work", "close", "release"]
 
 
-def test_failed_block_keeps_the_lease_and_does_not_offload(tmp_path: Path, lease_daemons: Callable[..., LeaseDaemon]) -> None:
+def test_failed_block_holds_the_lease_and_does_not_offload(tmp_path: Path, lease_daemons: Callable[..., LeaseDaemon]) -> None:
     path = str(tmp_path / "7.sqlite")
     daemon = lease_daemons(acquired_status(path))
     with Litebackup(socket_path=daemon.daemon.socket_path) as client:
@@ -257,11 +257,12 @@ async def test_async_lease_cleanup_timeout_is_shared(tmp_path: Path, lease_daemo
     assert 1000 <= release["timeout_millis"] <= 1600
 
 
-def test_use_brings_back_and_keeps_open(tmp_path: Path, lease_daemons: Callable[..., LeaseDaemon]) -> None:
+@pytest.mark.parametrize("database_state", ["offloaded", "offloading"])
+def test_use_brings_back_and_holds_open(database_state: str, tmp_path: Path, lease_daemons: Callable[..., LeaseDaemon]) -> None:
     """An offloaded rule database used from several threads is brought back once and opened once; lease is
     refused for it, and use for an acquired database."""
     path = str(tmp_path / "42.sqlite")
-    daemon = lease_daemons(rule_status(path, "offloaded"))
+    daemon = lease_daemons(rule_status(path, database_state))
     with Litebackup(socket_path=daemon.daemon.socket_path) as client, client.databases.pool(StepAdapter(daemon.steps)) as pool:
         calls: list[str] = []
         failures: list[BaseException] = []
@@ -291,9 +292,10 @@ def test_use_brings_back_and_keeps_open(tmp_path: Path, lease_daemons: Callable[
         assert used.value.code == ErrorCode.INVALID_ARGUMENT
 
 
-async def test_async_use_brings_back_and_keeps_open(tmp_path: Path, lease_daemons: Callable[..., LeaseDaemon]) -> None:
+@pytest.mark.parametrize("database_state", ["offloaded", "offloading"])
+async def test_async_use_brings_back_and_holds_open(database_state: str, tmp_path: Path, lease_daemons: Callable[..., LeaseDaemon]) -> None:
     path = str(tmp_path / "42.sqlite")
-    daemon = lease_daemons(rule_status(path, "offloaded"))
+    daemon = lease_daemons(rule_status(path, database_state))
     async with (
         AsyncLitebackup(socket_path=daemon.daemon.socket_path) as client,
         client.databases.pool(AsyncStepAdapter(daemon.steps)) as pool,
@@ -565,7 +567,7 @@ async def test_lease_reopens_the_handle_after_a_failed_release(
     assert daemon.steps == ["acquire", "open", "close", "release", "status", "open", "close", "release"]
 
 
-def test_failed_idle_close_keeps_the_handle(
+def test_failed_idle_close_holds_the_handle(
     tmp_path: Path, lease_daemons: Callable[..., LeaseDaemon], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A rule database whose idle close failed keeps its entry and handle, so the next check closes it."""

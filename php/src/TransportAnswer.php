@@ -15,5 +15,6 @@ final readonly class TransportAnswer
         public int $status,
         public string $clientVersion,
         public string $body,
+        public ?string $requestId = null,
     ) {}
 }

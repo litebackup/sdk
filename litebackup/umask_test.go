@@ -17,12 +17,12 @@ func TestCurrentUmask(t *testing.T) {
 	if mask := currentUmask(); mask != 0o027 {
 		t.Fatalf("umask %o, want 027", mask)
 	}
-	status := filepath.Join(t.TempDir(), "status")
+	statusPath := filepath.Join(t.TempDir(), "status")
 	statusText := []byte("Name:\tapp\nUmask:\t0077\nState:\tR\n")
-	if err := os.WriteFile(status, statusText, 0o600); err != nil {
+	if err := os.WriteFile(statusPath, statusText, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	mask, ok := statusUmask(status)
+	mask, ok := statusUmask(statusPath)
 	if !ok || mask != 0o077 {
 		t.Fatalf("status umask %o %t", mask, ok)
 	}

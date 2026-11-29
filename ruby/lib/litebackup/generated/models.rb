@@ -20,6 +20,9 @@ module Litebackup
       LOCAL_WRITE = "local_write"
       LOCK_LOST = "lock_lost"
       OFFLOADED = "offloaded"
+      OFFLOADING = "offloading"
+      OFFLOAD_UNDONE = "offload_undone"
+      OFFLOAD_FAILED = "offload_failed"
       PATH_UNREADABLE = "path_unreadable"
       REBASED = "rebased"
       RELEASED = "released"
@@ -41,6 +44,9 @@ module Litebackup
         LOCAL_WRITE,
         LOCK_LOST,
         OFFLOADED,
+        OFFLOADING,
+        OFFLOAD_UNDONE,
+        OFFLOAD_FAILED,
         PATH_UNREADABLE,
         REBASED,
         RELEASED,
@@ -109,6 +115,7 @@ module Litebackup
       STATE_RETRYING = "retrying"
       STATE_SYNCED = "synced"
       STATE_WAITING = "waiting"
+      STATE_OFFLOADING = "offloading"
       STATE_OFFLOADED = "offloaded"
       STATE_STOPPED = "stopped"
       STATE_CONFLICTED = "conflicted"
@@ -122,11 +129,12 @@ module Litebackup
       # retrying while an origin's syncs fail, with error saying why and next_retry when the next
       # attempt runs; synced when the server holds every change: a backup or failover origin whose
       # last sync landed with no change seen after it, until its next change, or a released database
-      # whose last version is on the server; waiting while another machine is the origin; offloaded
-      # when the local file was removed because the server, or the bucket when the offload asked for
-      # it, holds its last version; stopped for a stopped replica; conflicted when this copy was
-      # refused and left as it is, because its file differs from the server head or its write lock
-      # was lost or broken; error, with error saying why
+      # whose last version is on the server; waiting while another machine is the origin; offloading
+      # while being removed locally after its last sync, or finishing a removal a stop interrupted;
+      # acquire brings it back; offloaded when the local file was removed because the server, or the
+      # bucket when the offload asked for it, holds its last version; stopped for a stopped replica;
+      # conflicted when this copy was refused and left as it is, because its file differs from the
+      # server head or its write lock was lost or broken; error, with error saying why
       # acquired: the database is acquired and released by a worker rather than backed up
       # continuously
       # failover: the database belongs to a failover and changes role when the origin does
@@ -138,9 +146,10 @@ module Litebackup
       # records a rollback_scan event with its duration. Switch such a database to WAL mode (PRAGMA
       # journal_mode = WAL), where scans never block writers; Litebackup never changes the journal
       # mode itself.
-      # writer_machine_label: the machine label of the last writer this machine saw; empty once this
-      # machine released the database, drained it, or offloaded a copy whose write lock it held, as
-      # no writer is known then
+      # full_scan_reason: why the newest sync read every page; null when it did not
+      # writer_machine_label: the machine label of the last writer this machine saw; null when that
+      # writer has none, and once this machine released the database, drained it, or offloaded a
+      # copy whose write lock it held, as no writer is known then
       # syncing: when the first change the server lacks was seen; absent when the server has every
       # change seen. It survives restarts and may be earlier than the real first change, never
       # later.
@@ -156,7 +165,8 @@ module Litebackup
       # draining: set on a failover origin while this machine drains, and on one a drain released,
       # which holds no write lock until it takes one again; a failover then reports its role as
       # unknown, as after a draining event
-      # machine_label: the name this machine shows on the server and as the writer of its databases
+      # machine_label: the name this machine shows on the server and as the writer of its databases;
+      # null when it has none
       # offload_on_release: the client deletes the released copy once offload_durability holds it
       # offload_durability: what an offload of this acquired copy waits for: server removes the
       # released copy once the server holds its last version, cloud once the bucket holds it too. An
@@ -212,7 +222,7 @@ module Litebackup
         lease_expires: [:time, false],
         watch: [:string, true],
         open_file_limit: [:integer, false],
-        unreadable_paths: [[:list, [:model, :Event]], false],
+        unreadable_paths: [[:list, [:model, :Event]], true],
         databases: [[:list, [:model, :DatabaseStatus]], true]
       }.freeze
     end
@@ -239,14 +249,14 @@ module Litebackup
     # server this machine reached is not the one its session joined, or does not own the database),
     # unauthenticated (the server no longer accepts this machine's key), forbidden (the key may not
     # do this), plan_limit (the server's plan has no room for another database), rate_limited (the
-    # server sheds load and asks to be tried later: a restore retries it for about 30 seconds, as
-    # its Retry-After says, before it answers so), or integrity (the version's bucket objects failed
-    # an integrity check). A restore answers integrity too when every page of the version arrived
-    # intact but SQLite's quick_check finds the database damaged: the version itself is corrupt, so
-    # a retry gives the same file, and an earlier version is the way back. A transfer cut short
-    # stays unavailable. lock_unavailable, lock_lost, not_found, invalid_argument, and timeout keep
-    # their meaning, and any other refusal (a busy server, one short of disk, one unreachable) is
-    # unavailable. A client treats a code it does not know as a failure.
+    # server limits requests and asks to be tried later: a restore retries it for about 30 seconds,
+    # as its Retry-After says, before it answers so), or integrity (the version's bucket objects
+    # failed an integrity check). A restore answers integrity too when every page of the version
+    # arrived intact but SQLite's quick_check finds the database damaged: the version itself is
+    # corrupt, so a retry gives the same file, and an earlier version is the way back. A transfer
+    # cut short stays unavailable. lock_unavailable, lock_lost, not_found, invalid_argument, and
+    # timeout keep their meaning, and any other refusal (a busy server, one short of disk, one
+    # unreachable) is unavailable. A client treats a code it does not know as a failure.
     module ErrorCode
       BUSY = "busy"
       CANCELLED = "cancelled"
@@ -330,22 +340,28 @@ module Litebackup
       }.freeze
     end
 
-    class Error < Data.define(:code, :message, :rule)
+    class Error < Data.define(:code, :message, :request_id, :field, :rule)
       extend WireModel
+      # request_id: the ID of the request that failed, also in the Litebackup-Request-ID response
+      # header: the server's, when the server refused or failed the call, or else the client's own;
+      # quote it when reporting a problem
+      # field: on 400 invalid_argument, the request field at fault, when one is
       # rule: for rule_exists from backup-rules/start, the rule already saved for the path; stop it
       # by its ID before saving different settings
       WIRE_FIELDS = {
         code: [:string, true],
         message: [:string, true],
+        request_id: [:string, true],
+        field: [:string, false],
         rule: [[:model, :BackupRule], false]
       }.freeze
     end
 
-    class DatabaseStatusList < Data.define(:next, :databases)
+    class DatabaseStatusList < Data.define(:next_cursor, :databases)
       extend WireModel
-      # next: Pass this name as after to read the next page. Omitted on the last page.
+      # next_cursor: pass as cursor to read the next page; null on the last page
       WIRE_FIELDS = {
-        next: [:string, false],
+        next_cursor: [:string, false],
         databases: [[:list, [:model, :DatabaseStatus]], true]
       }.freeze
     end
@@ -572,10 +588,12 @@ module Litebackup
       }.freeze
     end
 
-    class BackupList < Data.define(:rules)
+    class BackupList < Data.define(:rules, :next_cursor)
       extend WireModel
+      # next_cursor: pass as cursor to read the next page; null on the last page
       WIRE_FIELDS = {
-        rules: [[:list, [:model, :BackupRule]], true]
+        rules: [[:list, [:model, :BackupRule]], true],
+        next_cursor: [:string, false]
       }.freeze
     end
 
@@ -674,11 +692,13 @@ module Litebackup
       }.freeze
     end
 
-    class ReplicaList < Data.define(:prefixes, :replicas)
+    class ReplicaList < Data.define(:prefixes, :replicas, :next_cursor)
       extend WireModel
+      # next_cursor: pass as cursor to read the next page; null on the last page
       WIRE_FIELDS = {
         prefixes: [[:list, [:model, :PrefixReplica]], true],
-        replicas: [[:list, [:model, :DatabaseStatus]], true]
+        replicas: [[:list, [:model, :DatabaseStatus]], true],
+        next_cursor: [:string, false]
       }.freeze
     end
 
@@ -698,12 +718,14 @@ module Litebackup
       WIRE_FIELDS = {}.freeze
     end
 
-    class EventList < Data.define(:events, :next)
+    class EventList < Data.define(:events, :next, :next_cursor)
       extend WireModel
-      # next: pass as after to continue
+      # next: pass as after to continue a watch
+      # next_cursor: pass as cursor to read the next page; null once the page holds the newest event
       WIRE_FIELDS = {
         events: [[:list, [:model, :Event]], true],
-        next: [:integer, true]
+        next: [:integer, true],
+        next_cursor: [:string, false]
       }.freeze
     end
 

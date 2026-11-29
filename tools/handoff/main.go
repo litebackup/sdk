@@ -51,22 +51,30 @@ func main() {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
-	err = pool.Lease(ctx, name, &litebackup.LeaseArgs{Path: path}, func(_ context.Context, path string) error {
-		count, err := sqlite(path, "SELECT count(*) FROM steps")
-		if err != nil {
-			return fmt.Errorf("reading: %v %s", err, count)
-		}
-		if count != strconv.Itoa(expected) {
-			return fmt.Errorf("found %s rows, want %d", count, expected)
-		}
-		for index := range added {
-			output, err := sqlite(path, fmt.Sprintf("INSERT INTO steps (body) VALUES ('go %d')", index))
+	err = pool.Lease(
+		ctx,
+		name,
+		&litebackup.LeaseArgs{Path: path},
+		func(_ context.Context, path string) error {
+			count, err := sqlite(path, "SELECT count(*) FROM steps")
 			if err != nil {
-				return fmt.Errorf("writing: %v %s", err, output)
+				return fmt.Errorf("reading: %v %s", err, count)
 			}
-		}
-		return nil
-	})
+			if count != strconv.Itoa(expected) {
+				return fmt.Errorf("found %s rows, want %d", count, expected)
+			}
+			for index := range added {
+				output, err := sqlite(
+					path,
+					fmt.Sprintf("INSERT INTO steps (body) VALUES ('go %d')", index),
+				)
+				if err != nil {
+					return fmt.Errorf("writing: %v %s", err, output)
+				}
+			}
+			return nil
+		},
+	)
 	err = errors.Join(err, pool.Close(ctx))
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)

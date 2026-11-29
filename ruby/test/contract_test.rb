@@ -51,8 +51,10 @@ module ContractFixtures
     positional = []
     time = ->(text) { Time.iso8601(text) }
     case operation
-    when "session.status", "databases.page"
+    when "session.status"
       pass_keywords.call("after", "limit")
+    when "databases.page"
+      pass_keywords.call("cursor", "limit")
     when "session.shutdown"
       pass_keywords.call("durability")
       pass_keywords.call("timeout", convert: method(:duration))
@@ -98,7 +100,7 @@ module ContractFixtures
       positional = [args["prefix"]]
       keywords[:directory] = args["directory"]
     when "events.page"
-      pass_keywords.call("after", "limit")
+      pass_keywords.call("after", "cursor", "limit")
       pass_keywords.call("wait", convert: method(:duration))
     when "rules.list", "replicas.list"
       nil
@@ -130,7 +132,7 @@ module ContractDaemons
     super
   end
 
-  def start_daemon(client_version: "1.6.0", &reply)
+  def start_daemon(client_version: "1.9.0", &reply)
     daemon = ContractDaemon.new(client_version: client_version, &reply)
     @daemons << daemon
     daemon
@@ -183,13 +185,18 @@ class ErrorsContractTest < Minitest::Test
     define_method("test_#{name.tr("-", "_")}") do
       fixture = ContractFixtures.read("errors", name)
       response = fixture["response"]
-      daemon = start_daemon { [response["status"], response["content_type"], response["body"]] }
+      daemon = start_daemon do
+        [response["status"], response["content_type"], response["body"], response.fetch("headers", {})]
+      end
       client = client_to(daemon)
       begin
         error = assert_raises(Litebackup::Error) { client.rules.list }
         expected = fixture["expect"]
-        assert_equal([expected["code"], expected["message"], expected["status"], expected["details"]],
-                     [error.code, error.message, error.status, error.details])
+        assert_equal(
+          [expected["code"], expected["message"], expected["status"], expected["request_id"], expected["field"],
+           expected["details"]],
+          [error.code, error.message, error.status, error.request_id, error.field, error.details]
+        )
         assert_equal("#{expected["code"]}: #{expected["message"]}", error.detailed_message)
       ensure
         client.close
@@ -215,6 +222,7 @@ class VersionContractTest < Minitest::Test
         assert_equal(fixture["expect"]["code"], error.code)
         assert_includes(error.message, Litebackup::MINIMUM_DAEMON_VERSION)
         assert_includes(error.message, "litebackup drain")
+        fixture["expect"].fetch("message_contains", []).each { |phrase| assert_includes(error.message, phrase) }
       ensure
         client.close
       end
@@ -244,6 +252,9 @@ class PaginationContractTest < Minitest::Test
     end
   end
 
+  # A name a list call returned, as a pagination fixture's item.
+  ListedName = Struct.new(:name)
+
   def iteration(client, fixture)
     args = fixture["args"]
     case fixture["operation"]
@@ -252,6 +263,10 @@ class PaginationContractTest < Minitest::Test
                                                                                limit: args["limit"])
     when "events.watch" then client.events.watch(after: args.fetch("after", 0),
                                                  wait: ContractFixtures.duration(args["wait"]))
+    when "rules.list" then client.rules.list
+    when "replicas.list"
+      listing = client.replicas.list
+      (listing.prefixes.map(&:prefix) + listing.replicas.map(&:name)).map { |name| ListedName.new(name) }
     else raise "no Ruby mapping for #{fixture["operation"]}"
     end
   end
@@ -464,15 +479,24 @@ class LifecycleContractTest < Minitest::Test
 end
 
 class CredentialsContractTest < Minitest::Test
+  # The message repeats neither the credential, nor its ID part, nor its secret part.
+  def refute_repeats_credential(message, api_key)
+    before, separator, after = Litebackup::Credential.trim_white_space(api_key).rpartition("@")
+    credential = separator.empty? ? after : before
+    parts = credential.split("_", 4)
+    [credential, parts[2], parts[3]].each do |part|
+      refute_includes(message, part) unless part.nil? || part.empty?
+    end
+  end
+
   ContractFixtures.names("credentials").each do |name|
     define_method("test_#{name.tr("-", "_")}") do
       fixture = ContractFixtures.read("credentials", name)
       expect = fixture["expect"]
       if expect
         error = assert_raises(Litebackup::Error) { Litebackup::Credential.credential_type(fixture["api_key"]) }
-        assert_equal(expect["code"], error.code)
-        secret = fixture["api_key"].to_s.strip.split("@", 2).first.to_s
-        refute_includes(error.message, secret) unless secret.empty?
+        assert_equal([expect["code"], expect["message"]], [error.code, error.message])
+        refute_repeats_credential(error.message, fixture["api_key"])
         next
       end
       expected_type = fixture["type"]
@@ -603,5 +627,39 @@ class ModelContractTest < Minitest::Test
                  shutdown.failures.map { |failure| [failure.name, failure.code, failure.message] })
     assert_empty(Litebackup::ShutdownResult.from_wire(ContractFixtures.read("requests",
                                                                             "shutdown-default")["response"]).failures)
+  end
+
+  # Null remains distinct from zero and empty values in shared responses.
+  def test_nullable_values
+    fixture = ContractFixtures.read("responses", "nullable-values")
+    absent = Litebackup::Writer.from_wire(fixture["null"]["writer"])
+    zero = Litebackup::Writer.from_wire(fixture["zero"]["writer"])
+    assert_nil(absent.lease_remaining_millis)
+    assert_nil(absent.lock_acquired)
+    assert_equal(0, zero.lease_remaining_millis)
+    assert_equal(Time.iso8601("0001-01-01T00:00:00Z"), zero.lock_acquired)
+    absent_event = Litebackup::Event.from_wire(fixture["null"]["event"])
+    zero_event = Litebackup::Event.from_wire(fixture["zero"]["event"])
+    assert_equal([nil, nil, nil], [absent_event.name, absent_event.role, absent_event.path])
+    assert_equal(["", "", ""], [zero_event.name, zero_event.role, zero_event.path])
+  end
+
+  def test_nullable_response_families
+    fixture = ContractFixtures.read("responses", "nullable-values")
+    fixture["models"].each do |name, model_name|
+      model = Litebackup::Models.const_get(model_name)
+      absent = model.from_wire(fixture["null"][name])
+      zero = model.from_wire(fixture["zero"][name])
+      fixture["null"][name].each do |field, absent_value|
+        next unless absent_value.nil?
+
+        assert_nil(absent.public_send(field), "#{name}.#{field}")
+        actual = zero.public_send(field)
+        expected = fixture["zero"][name][field]
+        refute_nil(actual, "#{name}.#{field}")
+        expected = Time.iso8601(expected) if actual.is_a?(Time)
+        assert_equal(expected, actual, "#{name}.#{field}") unless expected.is_a?(Hash)
+      end
+    end
   end
 end

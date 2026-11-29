@@ -1,8 +1,10 @@
-module github.com/litebackup/sdk/litebackup/internal/drivertest
+module github.com/litebackup/sdk/tools
 
-go 1.26.0
+go 1.27
 
-replace github.com/litebackup/sdk => ../../..
+toolchain go1.27.4
+
+replace github.com/litebackup/sdk => ../
 
 require (
 	github.com/litebackup/sdk v0.0.0-00010101000000-000000000000

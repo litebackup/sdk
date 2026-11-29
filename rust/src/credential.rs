@@ -1,14 +1,17 @@
 //! Telling an API key from a join token, as the daemon does. A credential is
 //! an API key, or a join token the daemon exchanges once for a key of the
-//! machine, then `@` and the server's address.
+//! machine, then `@` and the server's address. Each is
+//! `litebackup_<type>_<id>_<secret>`: the type `key` or `join`, the
+//! credential's lowercase `UUIDv7`, and 64 lowercase hexadecimal digits.
 
 use crate::error::{Error, Result};
 
 /// Holds the credential a daemon uses when it starts.
 pub(crate) const API_KEY_ENVIRONMENT: &str = "LITEBACKUP_API_KEY";
-const API_KEY_PREFIX: &str = "litebackup_";
-const JOIN_TOKEN_PREFIX: &str = "litebackup_join_";
-const INVITE_PREFIX: &str = "litebackup_invite_";
+/// The first part of every credential.
+const APP: &str = "litebackup";
+/// Hexadecimal digits in a secret: 32 random bytes.
+const SECRET_LENGTH: usize = 64;
 
 /// What a credential is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -28,19 +31,63 @@ impl CredentialType {
     }
 }
 
-/// The characters spaces around a credential may be, as PHP's `trim` and
-/// the other SDKs read them.
-fn trimmed(character: char) -> bool {
-    matches!(character, ' ' | '\t' | '\n' | '\r' | '\0' | '\u{0B}' | '\u{0C}')
+/// The type a well-formed credential names in its second part.
+enum ParsedType {
+    ApiKey,
+    JoinToken,
+    Invite,
+    BrowserSession,
 }
 
-/// Tells an API key from a join token by prefix, or `None` for an empty
+/// Reads `litebackup_<type>_<id>_<secret>`: exactly four parts split on `_`,
+/// the first `litebackup`, the second a known type word, the third a
+/// canonical lowercase `UUIDv7`, the fourth 64 lowercase hexadecimal digits.
+/// `None` for anything else.
+fn parsed_type(secret: &str) -> Option<ParsedType> {
+    let mut parts = secret.split('_');
+    let (Some(app), Some(type_word), Some(id), Some(digits), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return None;
+    };
+    if app != APP || !canonical_uuid_v7(id) || !lowercase_hexadecimal(digits, SECRET_LENGTH) {
+        return None;
+    }
+    match type_word {
+        "key" => Some(ParsedType::ApiKey),
+        "join" => Some(ParsedType::JoinToken),
+        "invite" => Some(ParsedType::Invite),
+        "session" => Some(ParsedType::BrowserSession),
+        _ => None,
+    }
+}
+
+/// Whether text is exactly `length` characters of `[0-9a-f]`.
+fn lowercase_hexadecimal(text: &str, length: usize) -> bool {
+    text.len() == length && text.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// Whether text is a UUID written lowercase and hyphenated as 8-4-4-4-12,
+/// of version 7 and the RFC 9562 variant.
+fn canonical_uuid_v7(text: &str) -> bool {
+    let groups: Vec<&str> = text.split('-').collect();
+    let [_, _, version, variant, _] = groups[..] else {
+        return false;
+    };
+    groups.iter().zip([8, 4, 4, 4, 12]).all(|(group, length)| lowercase_hexadecimal(group, length))
+        && version.starts_with('7')
+        && variant.starts_with(['8', '9', 'a', 'b'])
+}
+
+/// Tells an API key from a join token by its type, or `None` for an empty
 /// credential, which leaves the daemon its saved key. Fails with
 /// `invalid_argument`, without repeating the credential, for an invite
-/// token, a credential with neither prefix, or one without `@` and the
-/// server's address.
+/// token, a credential that is not well formed or of another type, or one
+/// without `@` and the server's address.
 pub(crate) fn credential_type(key_and_server: Option<&str>) -> Result<Option<CredentialType>> {
-    let stripped = key_and_server.unwrap_or_default().trim_matches(trimmed);
+    // `str::trim` removes white space as Unicode defines it, the characters
+    // Go's `strings.TrimSpace` removes, as the contract asks of every SDK.
+    let stripped = key_and_server.unwrap_or_default().trim();
     if stripped.is_empty() {
         return Ok(None);
     }
@@ -51,21 +98,19 @@ pub(crate) fn credential_type(key_and_server: Option<&str>) -> Result<Option<Cre
              then @ and the server's address: a host, or an http:// or https:// URL of one",
         ));
     }
-    if secret.starts_with(INVITE_PREFIX) {
-        return Err(Error::invalid_argument(
+    match parsed_type(secret) {
+        Some(ParsedType::JoinToken) => Ok(Some(CredentialType::JoinToken)),
+        Some(ParsedType::ApiKey) => Ok(Some(CredentialType::ApiKey)),
+        Some(ParsedType::Invite) => Err(Error::invalid_argument(
             "this is an invite token, which signs a person in to the console; \
              use an API key or a join token from Machines → Add machine",
-        ));
+        )),
+        Some(ParsedType::BrowserSession) | None => Err(Error::invalid_argument(
+            "expected an API key or a join token as the console shows it, \
+             litebackup_key_<id>_<secret> or litebackup_join_<id>_<secret>; \
+             get one from Machines → Add machine",
+        )),
     }
-    if secret.starts_with(JOIN_TOKEN_PREFIX) {
-        return Ok(Some(CredentialType::JoinToken));
-    }
-    if secret.starts_with(API_KEY_PREFIX) {
-        return Ok(Some(CredentialType::ApiKey));
-    }
-    Err(Error::invalid_argument(format!(
-        "expected an API key or a join token, which start with {API_KEY_PREFIX}; get one from Machines → Add machine"
-    )))
 }
 
 /// Whether text is a server address as the daemon checks it: an optional

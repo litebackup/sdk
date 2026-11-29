@@ -19,8 +19,7 @@ use crate::pool::{Pool, PoolOptions};
 use crate::umask::request_umask;
 use crate::wire::{self, Body, Call};
 
-/// Selects one page of a listing by name: [`Databases::page`] and
-/// [`Session::status`](crate::Session::status).
+/// Selects one page of a listing by name: [`Session::status`](crate::Session::status).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct PageOptions {
@@ -32,6 +31,22 @@ pub struct PageOptions {
 
 option_setters!(PageOptions {
     after: impl Into<String> => Some(after.into()),
+    limit: u32 => Some(limit),
+});
+
+/// Selects one page of databases: [`Databases::page`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct DatabasePageOptions {
+    /// Reads the page after the one that returned this as `next_cursor`;
+    /// the first page when unset.
+    pub cursor: Option<String>,
+    /// Lists at most this many, from 1 to 1000; 100 when unset.
+    pub limit: Option<u32>,
+}
+
+option_setters!(DatabasePageOptions {
+    cursor: impl Into<String> => Some(cursor.into()),
     limit: u32 => Some(limit),
 });
 
@@ -193,32 +208,40 @@ impl<'c> Databases<'c> {
         self.client.call(Call::get("/v1/databases/status", vec![("name", name.to_owned())])).await
     }
 
-    /// One page of databases; pass its `next` as `after` to continue.
+    /// One page of databases in name order; pass its `next_cursor` as
+    /// `cursor` to continue. It is `None` on the last page.
     ///
     /// # Errors
     ///
     /// `invalid_argument` for a limit outside 1 to 1000.
-    pub async fn page(&self, options: PageOptions) -> Result<DatabaseStatusList> {
-        let query = vec![("after", options.after.unwrap_or_default()), ("limit", wire::page_limit(options.limit)?)];
+    pub async fn page(&self, options: DatabasePageOptions) -> Result<DatabaseStatusList> {
+        let query = wire::page_query(options.cursor.as_deref(), options.limit)?;
         self.client.call(Call::get("/v1/databases/list", query)).await
     }
 
     /// Every database, page by page as the stream is read.
     pub fn all(&self) -> impl Stream<Item = Result<DatabaseStatus>> + Send + 'c {
         let client = self.client;
-        let pages = PagesState { after: Some(String::new()), buffered: VecDeque::new() };
+        let pages = PagesState { cursor: None, done: false, buffered: VecDeque::new() };
         futures_util::stream::unfold(pages, move |mut pages| async move {
             loop {
                 if let Some(database) = pages.buffered.pop_front() {
                     return Some((Ok(database), pages));
                 }
-                let after = pages.after.take()?;
-                match Databases::new(client).page(PageOptions::default().after(after)).await {
+                if pages.done {
+                    return None;
+                }
+                let options = DatabasePageOptions { cursor: pages.cursor.take(), ..DatabasePageOptions::default() };
+                match Databases::new(client).page(options).await {
                     Ok(page) => {
                         pages.buffered.extend(page.databases);
-                        pages.after = page.next.filter(|next| !next.is_empty());
+                        pages.cursor = page.next_cursor.filter(|next| !next.is_empty());
+                        pages.done = pages.cursor.is_none();
                     }
-                    Err(error) => return Some((Err(error), pages)),
+                    Err(error) => {
+                        pages.done = true;
+                        return Some((Err(error), pages));
+                    }
                 }
             }
         })
@@ -439,10 +462,12 @@ impl<'c> Databases<'c> {
     }
 }
 
-/// Where [`Databases::all`] is: the next page's cursor, `None` once the
-/// last page was read, and the databases not yet yielded.
+/// Where [`Databases::all`] is: the next page's cursor (`None` for the
+/// first page), whether the last page was read, and the databases not yet
+/// yielded.
 struct PagesState {
-    after: Option<String>,
+    cursor: Option<String>,
+    done: bool,
     buffered: VecDeque<DatabaseStatus>,
 }
 

@@ -1,7 +1,7 @@
 package litebackup
 
 import (
-	"encoding/json"
+	json "encoding/json/v2"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -101,29 +101,32 @@ type packageDeclarations struct {
 func exportedDeclarations(t *testing.T) *packageDeclarations {
 	t.Helper()
 	files := token.NewFileSet()
-	packages, err := parser.ParseDir(files, ".", func(file os.FileInfo) bool {
-		return !strings.HasSuffix(file.Name(), "_test.go")
-	}, 0)
+	paths, err := filepath.Glob("*.go")
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("list Go sources error = %v, want nil", err)
 	}
 	declared := &packageDeclarations{types: map[string]bool{}, functions: map[string]bool{}}
-	for _, sdkPackage := range packages {
-		for _, file := range sdkPackage.Files {
-			for _, declaration := range file.Decls {
-				function, isFunction := declaration.(*ast.FuncDecl)
-				if isFunction && function.Recv == nil && function.Name.IsExported() {
-					declared.functions[function.Name.Name] = true
-				}
-				general, isGeneral := declaration.(*ast.GenDecl)
-				if !isGeneral || general.Tok != token.TYPE {
-					continue
-				}
-				for _, spec := range general.Specs {
-					typeSpec := spec.(*ast.TypeSpec)
-					if typeSpec.Name.IsExported() {
-						declared.types[typeSpec.Name.Name] = true
-					}
+	for _, path := range paths {
+		if strings.HasSuffix(path, "_test.go") {
+			continue
+		}
+		file, err := parser.ParseFile(files, path, nil, 0)
+		if err != nil {
+			t.Fatalf("parse %s error = %v, want nil", path, err)
+		}
+		for _, declaration := range file.Decls {
+			function, isFunction := declaration.(*ast.FuncDecl)
+			if isFunction && function.Recv == nil && function.Name.IsExported() {
+				declared.functions[function.Name.Name] = true
+			}
+			general, isGeneral := declaration.(*ast.GenDecl)
+			if !isGeneral || general.Tok != token.TYPE {
+				continue
+			}
+			for _, spec := range general.Specs {
+				typeSpec := spec.(*ast.TypeSpec)
+				if typeSpec.Name.IsExported() {
+					declared.types[typeSpec.Name.Name] = true
 				}
 			}
 		}

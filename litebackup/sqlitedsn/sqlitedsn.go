@@ -22,7 +22,8 @@ import (
 
 // ErrNoFile reports a DSN that opens an in-memory or temporary database.
 var ErrNoFile = errors.New(
-	"the DSN opens an in-memory or temporary database, which has no file to back up; open it from a path",
+	"the DSN opens an in-memory or temporary database, which " +
+		"has no file to back up; open it from a path",
 )
 
 // Modernc returns the absolute path of the file modernc.org/sqlite (driver
@@ -94,7 +95,7 @@ func resolveURI(uri string) (string, error) {
 	for _, parameter := range strings.Split(query, "&") {
 		encodedKey, encodedValue, _ := strings.Cut(parameter, "=")
 		key, keyErr := decode(encodedKey)
-		value, valueErr := decode(encodedValue)
+		decoded, valueErr := decode(encodedValue)
 		if keyErr != nil || valueErr != nil {
 			return "", fmt.Errorf(
 				"decoding the parameters of %q: %w",
@@ -102,7 +103,7 @@ func resolveURI(uri string) (string, error) {
 				errors.Join(keyErr, valueErr),
 			)
 		}
-		if key == "mode" && value == "memory" || key == "vfs" && value == "memdb" {
+		if key == "mode" && decoded == "memory" || key == "vfs" && decoded == "memdb" {
 			return "", ErrNoFile
 		}
 	}

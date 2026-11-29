@@ -65,7 +65,7 @@ build_test_image() {
         --build-arg "PHP_IMAGE=php:${1}-cli" \
         --tag "${tag}" \
         --file "${PACKAGE_DIRECTORY}/tests/Dockerfile" \
-        "${PACKAGE_DIRECTORY}/tests" >/dev/null
+        "${PACKAGE_DIRECTORY}/tests" > /dev/null
     echo "${tag}"
 }
 

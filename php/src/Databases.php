@@ -26,14 +26,14 @@ final class Databases extends Group
     }
 
     /**
-     * One page; pass its next as after to continue.
+     * One page in name order; pass its nextCursor as cursor to continue.
      *
-     * @param string $after
+     * @param string|null $cursor
      * @param int $limit
      */
-    public function page(mixed $after = '', mixed $limit = 100): DatabaseStatusList
+    public function page(mixed $cursor = null, mixed $limit = 100): DatabaseStatusList
     {
-        return $this->client->call(Wire::databasesPage($after, $limit));
+        return $this->client->call(Wire::databasesPage($cursor, $limit));
     }
 
     /**
@@ -246,14 +246,14 @@ final class Databases extends Group
     /** @return Generator<int, DatabaseStatus, mixed, void> */
     private function allFrom(int $limit): Generator
     {
-        $after = '';
+        $cursor = null;
         while (true) {
-            $listing = $this->page($after, $limit);
+            $listing = $this->page($cursor, $limit);
             yield from $listing->databases;
-            if ($listing->next === null || $listing->next === '') {
+            if ($listing->nextCursor === null || $listing->nextCursor === '') {
                 return;
             }
-            $after = $listing->next;
+            $cursor = $listing->nextCursor;
         }
     }
 

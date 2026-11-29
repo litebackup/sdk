@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import { execFile, execFileSync, spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { existsSync, mkdirSync, openSync } from "node:fs";
+import { execFile, execFileSync, spawn, type ChildProcess } from "node:child_process";
+import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync } from "node:fs";
 import { mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -12,7 +12,9 @@ import { promisify } from "node:util";
 
 import { ErrorCode, LeaseCleanupError, Litebackup, LitebackupError, sessionSocket, type Adapter } from "../src/index.js";
 
-const executeFile = promisify(execFile);
+import { SessionCleanup } from "./support/session-cleanup.js";
+
+const execFileAsync = promisify(execFile);
 const binary = process.env.LITEBACKUP_PATH;
 const skip = process.env.LITEBACKUP_INTEGRATION === "1" && binary ? false : "set LITEBACKUP_INTEGRATION=1 and LITEBACKUP_PATH";
 
@@ -74,21 +76,53 @@ class DevelopmentServer {
     readonly data: string,
     readonly address: string,
     private readonly process: ChildProcess,
-  ) {}
+    private readonly signal: AbortSignal,
+    private readonly cleanup: SessionCleanup,
+  ) {
+    this.registerPID(process.pid!, process.spawnargs);
+  }
+
+  private registerPID(pid: number, arguments_: string[]): void {
+    this.cleanup.register({ pid, arguments: arguments_ });
+  }
+
+  /** Finds only this test's binary and exact session, including trailing daemon flags. */
+  daemonPIDs(session: string): number[] {
+    const pids: number[] = [];
+    for (const pid of readdirSync("/proc")) {
+      if (!/^\d+$/.test(pid)) continue;
+      let arguments_: string[];
+      try {
+        arguments_ = readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0");
+      } catch (error) {
+        if (error instanceof Error && "code" in error &&
+            (error.code === "ENOENT" || error.code === "ESRCH" || error.code === "EACCES")) continue;
+        throw error;
+      }
+      const [executable, command, flag, name] = arguments_;
+      if (executable === binary && command === "daemon" && flag === "--session" && name === session) {
+        const daemonPID = Number(pid);
+        assert.ok(Number.isSafeInteger(daemonPID) && daemonPID > 0);
+        this.registerPID(daemonPID, arguments_.slice(0, 4));
+        pids.push(daemonPID);
+      }
+    }
+    return pids;
+  }
 
   /** Runs the server, adds a local bucket, and completes setup. */
   static async start(t: TestContext): Promise<DevelopmentServer> {
     const directory = await mkdtemp(join(tmpdir(), "lb"));
-    // The tag names the data directory and every session, so the
-    // watchdog finds this run's processes and no one else's.
+    // Sessions are unique across tests and concurrent runs.
     const tag = basename(directory).toLowerCase();
-    // A detached shell kills every process of this run once the test process exits, however it exits.
-    spawn("sh", ["-c", `while kill -0 ${process.pid} 2>/dev/null; do sleep 1; done; pkill -9 -f ${tag}`], { detached: true, stdio: "ignore" }).unref();
     const data = join(directory, "server");
     const address = `127.0.0.1:${await freePort()}`;
     const log = openSync(join(directory, "server.log"), "a");
-    const child = spawn(binary!, ["server", "run", "--development", "--data-directory", data, "--listen-address", address, "--archive-delay", "1s", "--minimum-sync-interval", "0s", "--session-lease", "3s", "--session-heartbeat", "1s"], { stdio: ["ignore", log, log] });
-    const server = new DevelopmentServer(tag, directory, data, address, child);
+    const cleanup = new SessionCleanup();
+    cleanup.register({ arguments: [binary!, "server", "run", "--development", "--data-directory", data] });
+    const child = spawn(binary!, ["server", "run", "--development", "--data-directory", data, "--listen-address", address, "--archive-delay", "1s", "--minimum-sync-interval", "0s", "--session-lease", "3s", "--session-heartbeat", "1s", "--health-address", "127.0.0.1:0"], { stdio: ["ignore", log, log] });
+    closeSync(log);
+    const server = new DevelopmentServer(tag, directory, data, address, child, t.signal, cleanup);
     const saved = { ...process.env };
     // Every daemon this test starts keeps its sockets and state here.
     process.env.XDG_RUNTIME_DIR = join(directory, "run");
@@ -96,15 +130,25 @@ class DevelopmentServer {
     delete process.env.LITEBACKUP_API_KEY;
     delete process.env.LITEBACKUP_SESSION;
     t.after(async () => {
-      // Stop the daemons before the server, because their shutdown ends their sessions on it.
-      for (const client of server.clients) {
-        await client.session.shutdown({ durability: "none" }).catch(() => undefined);
-        client.close();
+      try {
+        // Stop the daemons before the server, ending their sessions on it.
+        for (const client of server.clients) {
+          try {
+            if (!t.signal.aborted) {
+              await client.session.shutdown({ durability: "none", signal: t.signal }).catch(() => undefined);
+            }
+          } finally {
+            client.close();
+          }
+        }
+      } finally {
+        try {
+          await cleanup.stop();
+        } finally {
+          process.env = saved;
+          await rm(directory, { recursive: true, force: true });
+        }
       }
-      spawnSync("pkill", ["-9", "-f", `(daemon --session .*-${tag}$)|(${tag}/server)`]);
-      child.kill("SIGKILL");
-      process.env = saved;
-      await rm(directory, { recursive: true, force: true });
     });
     await eventually(30_000, () => server.joinToken("probe"));
     await server.admin("bucket", "create", "--provider", "s3", "--endpoint", `file://${join(directory, "bucket")}`, "--bucket", "bucket", "--name", "local");
@@ -115,7 +159,7 @@ class DevelopmentServer {
 
   /** Runs a `litebackup server` command against the data directory. */
   admin(...arguments_: string[]): Promise<{ stdout: string }> {
-    return executeFile(binary!, ["server", ...arguments_, "--data-directory", this.data]);
+    return execFileAsync(binary!, ["server", ...arguments_, "--data-directory", this.data]);
   }
 
   /** Creates a join token named after a session. */
@@ -128,30 +172,48 @@ class DevelopmentServer {
   async connect(name: string): Promise<Litebackup> {
     const session = this.session(name);
     const client = new Litebackup({ apiKey: await this.joinToken(session), session });
-    await client.connect();
+    this.signal.throwIfAborted();
     this.clients.push(client);
-    return client;
+    try {
+      await client.connect({ signal: this.signal });
+      return client;
+    } catch (error) {
+      client.close();
+      throw error;
+    }
   }
 
   /** Starts a session's daemon again; it keeps the join it made. */
   async reconnect(name: string): Promise<Litebackup> {
     const client = new Litebackup({ session: this.session(name) });
-    await client.connect();
+    this.signal.throwIfAborted();
     this.clients.push(client);
-    return client;
+    try {
+      await client.connect({ signal: this.signal });
+      return client;
+    } catch (error) {
+      client.close();
+      throw error;
+    }
   }
 
   /** Stops a session's daemon with SIGKILL, so its lease runs out on the server. */
   kill(name: string): void {
-    const output = execFileSync("pgrep", ["-f", `daemon --session ${this.session(name)}$`], { encoding: "utf8" });
-    for (const pid of output.split(/\s+/).filter(Boolean)) {
-      process.kill(Number(pid), "SIGKILL");
-    }
+    const pids = this.daemonPIDs(this.session(name));
+    assert.equal(pids.length, 1, `daemons for session ${name}`);
+    execFileSync("python3", ["../testdata/stop_sessions.py", "--kill"], {
+      input: JSON.stringify({
+        pid: pids[0]!, arguments: [binary!, "daemon", "--session", this.session(name)],
+      }) + "\n",
+    });
   }
 
   /** Names a session of this run. */
   session(name: string): string {
-    return `${name}-${this.tag}`;
+    this.signal.throwIfAborted();
+    const session = `${name}-${this.tag}`;
+    this.cleanup.register({ arguments: [binary!, "daemon", "--session", session] });
+    return session;
   }
 
   path(...elements: string[]): string {
@@ -200,9 +262,9 @@ test("backs up, names, replicates, restores, acquires, and releases", { skip, ti
   const headPath = server.path("restored", "head.db");
   await fromEnvironment.databases.restore("main.db", { path: headPath, time: new Date() });
   assert.equal(countItems(headPath), 15);
-  const helperPath = server.path("web-2", "helper.db");
-  addItems(helperPath, 1);
-  await fromEnvironment.backups.once(helperPath, { prefix: "web-2/" });
+  const secondPath = server.path("web-2", "helper.db");
+  addItems(secondPath, 1);
+  await fromEnvironment.backups.once(secondPath, { prefix: "web-2/" });
 
   // A replica on a readonly machine.
   const replicaPath = server.path("reader", "main.db");
@@ -286,9 +348,13 @@ test("fails over between three machines and refuses the old origin's diverged fi
     if (!(error instanceof LitebackupError) || error.code !== "conflict") throw error;
   });
   await eventually(60_000, async () => {
-    const page = await restarted.events.page({ limit: 10_000 });
-    const denied = page.events.find((event) => event.type === "denied" && event.name === name && event.path === firstPath);
-    assert.ok(denied, "no denied event naming the file yet");
+    let cursor: string | undefined;
+    do {
+      const page = await restarted.events.page({ limit: 1000, cursor });
+      if (page.events.some((event) => event.type === "denied" && event.name === name && event.path === firstPath)) return;
+      cursor = page.nextCursor ?? undefined;
+    } while (cursor);
+    assert.fail("no denied event naming the file yet");
   });
   assert.equal(countItems(firstPath), 8);
   assert.equal(origin.isOrigin, true);
@@ -312,7 +378,7 @@ function pathAdapter(failClose?: Error): Adapter<string> {
 }
 
 /** Keeps a database open in a child process until the test ends, so a release fails with still_open. */
-async function keepOpen(t: TestContext, path: string): Promise<void> {
+async function holdOpen(t: TestContext, path: string): Promise<void> {
   const script = "const { DatabaseSync } = require('node:sqlite'); const db = new DatabaseSync(process.argv[1]); db.prepare('SELECT count(*) FROM sqlite_schema').get(); console.log('open'); setTimeout(() => {}, 60000);";
   const app = spawn(process.execPath, ["--eval", script, path], { stdio: ["ignore", "pipe", "inherit"] });
   t.after(() => {
@@ -363,7 +429,7 @@ test("a pool leases a database between calls and releases it", { skip, timeout: 
 
   // A release that times out on an open handle is a cleanup failure with its durability.
   pool = worker.databases.pool({ adapter: pathAdapter(), cleanupTimeout: "2s" });
-  await pool.lease("agents/42.sqlite", { durability: "server" }, (path) => keepOpen(t, path));
+  await pool.lease("agents/42.sqlite", { durability: "server" }, (path) => holdOpen(t, path));
   await assert.rejects(pool.close(), (error: unknown) =>
     error instanceof LeaseCleanupError && error.step === "release" && error.details.durability === "server" &&
     error.cause instanceof LitebackupError && error.cause.code === ErrorCode.stillOpen);
@@ -433,7 +499,7 @@ test("documented one-shot runners archive their files and leave no backup rules"
   const environment = { ...process.env, LITEBACKUP_SESSION: server.session("job") };
   const jsPath = server.path("job", "js-input.db");
   addItems(jsPath, 4);
-  await executeFile(process.execPath, [new URL("../examples/one-shot.js", import.meta.url).pathname, jsPath], { env: environment });
+  await execFileAsync(process.execPath, [new URL("../examples/one-shot.js", import.meta.url).pathname, jsPath], { env: environment });
   assert.deepEqual(await job.rules.list(), []);
   const jsRestored = server.path("restored", "js-input.db");
   await job.databases.restore("scheduled/js-input.db", { path: jsRestored });
@@ -444,7 +510,7 @@ test("documented one-shot runners archive their files and leave no backup rules"
   await symlink(binary!, join(binDirectory, "litebackup"));
   const cliPath = server.path("job", "cli-input.db");
   addItems(cliPath, 5);
-  await executeFile("bash", [new URL("../../../examples/cron/backup-sqlite.sh", import.meta.url).pathname, cliPath], {
+  await execFileAsync("bash", [new URL("../../../examples/cron/backup-sqlite.sh", import.meta.url).pathname, cliPath], {
     env: { ...environment, PATH: `${binDirectory}:${process.env.PATH}` },
   });
   assert.deepEqual(await job.rules.list(), []);
@@ -458,7 +524,7 @@ test("documented one-shot runners archive their files and leave no backup rules"
   const continuous = await job.backups.start(continuousPath);
   await job.databases.sync(continuous.name);
   await assert.rejects(
-    executeFile("bash", [new URL("../../../examples/cron/backup-sqlite.sh", import.meta.url).pathname, continuousPath], {
+    execFileAsync("bash", [new URL("../../../examples/cron/backup-sqlite.sh", import.meta.url).pathname, continuousPath], {
       env: { ...environment, PATH: `${binDirectory}:${process.env.PATH}` },
     }),
     (error: unknown) => {
@@ -466,7 +532,7 @@ test("documented one-shot runners archive their files and leave no backup rules"
       return failure.stderr.includes("busy") && !failure.stderr.includes("Could not stop backup");
     },
   );
-  await assert.rejects(executeFile(process.execPath, [new URL("../examples/one-shot.js", import.meta.url).pathname, continuousPath], { env: environment }));
+  await assert.rejects(execFileAsync(process.execPath, [new URL("../examples/one-shot.js", import.meta.url).pathname, continuousPath], { env: environment }));
   assert.deepEqual((await job.rules.list()).map((backup) => backup.id), [continuous.id]);
   await job.databases.sync(continuous.name);
   assert.deepEqual((await job.rules.list()).map((backup) => backup.id), [continuous.id]);
@@ -515,7 +581,7 @@ test("stop selects single files by remote name and whole backup rules by ID", { 
   const server = await DevelopmentServer.start(t);
   const client = await server.connect("rules");
   const env = { ...process.env, LITEBACKUP_SESSION: server.session("rules") };
-  const cli = (...args: string[]) => executeFile(binary!, args, { cwd: server.directory, env });
+  const cli = (...args: string[]) => execFileAsync(binary!, args, { cwd: server.directory, env });
   const path = server.path("source", "local.sqlite");
   addItems(path, 2);
   const single = await client.backups.start(path, { prefix: "Équipe/" });

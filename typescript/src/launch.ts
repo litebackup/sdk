@@ -17,35 +17,42 @@ export const binaryPathEnvironment = "LITEBACKUP_PATH";
  */
 export const apiKeyEnvironment = "LITEBACKUP_API_KEY";
 
-/** Prefixes that tell the credentials apart; join and invite tokens start with longer prefixes of an API key's. */
-const apiKeyPrefix = "litebackup_";
-const joinTokenPrefix = "litebackup_join_";
-const invitePrefix = "litebackup_invite_";
+/**
+ * Every credential is litebackup_<type>_<id>_<secret>: four parts split on _,
+ * where id is a canonical lowercase UUIDv7 and secret is 64 lowercase
+ * hexadecimal digits.
+ */
+const credentialPattern = /^litebackup_([a-z]+)_([0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})_([0-9a-f]{64})$/;
+
+/** White space around a credential, as Unicode defines it and Go's strings.TrimSpace trims it. */
+const surroundingWhiteSpace = /^\p{White_Space}+|\p{White_Space}+$/gu;
 
 /** What a LITEBACKUP_API_KEY value holds. */
 export type CredentialType = "api_key" | "join_token";
 
 /**
- * Tells an API key from a join token by prefix, as the daemon does, and
+ * Tells an API key from a join token by the type in its form, as the daemon does, and
  * returns undefined for an empty credential, which leaves the daemon its
  * saved key. Throws invalid_argument, without repeating the credential, for
- * an invite token, a credential with neither prefix, or one without @ and
+ * an invite token, a credential that is not a key or join credential of the
+ * form litebackup_<type>_<id>_<secret>, or one without @ and
  * the server's address: a host, or an http:// or https:// URL of one.
  */
 export function credentialType(keyAndServer: string | undefined): CredentialType | undefined {
-  const trimmed = (keyAndServer ?? "").trim();
+  const trimmed = (keyAndServer ?? "").replace(surroundingWhiteSpace, "");
   if (!trimmed) return undefined;
   const separator = trimmed.lastIndexOf("@");
   const secret = separator > 0 ? trimmed.slice(0, separator) : "";
   if (!secret || !serverAddressPattern.test(trimmed.slice(separator + 1))) {
     throw new LitebackupError(ErrorCode.invalidArgument, "expected <API_KEY>@<HOST>: an API key or a join token from Machines → Add machine, then @ and the server's address: a host, or an http:// or https:// URL of one", 0);
   }
-  if (secret.startsWith(invitePrefix)) {
+  const typeWord = credentialPattern.exec(secret)?.[1];
+  if (typeWord === "invite") {
     throw new LitebackupError(ErrorCode.invalidArgument, "this is an invite token, which signs a person in to the console; use an API key or a join token from Machines → Add machine", 0);
   }
-  if (secret.startsWith(joinTokenPrefix)) return "join_token";
-  if (secret.startsWith(apiKeyPrefix)) return "api_key";
-  throw new LitebackupError(ErrorCode.invalidArgument, `expected an API key or a join token, which start with ${apiKeyPrefix}; get one from Machines → Add machine`, 0);
+  if (typeWord === "join") return "join_token";
+  if (typeWord === "key") return "api_key";
+  throw new LitebackupError(ErrorCode.invalidArgument, "expected an API key or a join token as the console shows it, litebackup_key_<id>_<secret> or litebackup_join_<id>_<secret>; get one from Machines → Add machine", 0);
 }
 
 /**

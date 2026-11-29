@@ -28,7 +28,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** @description A page of databases on this machine with its role and state. */
+        /** @description A page of databases on this machine in name order, with each one's role and state. */
         get: operations["listDatabases"];
         put?: never;
         post?: never;
@@ -215,7 +215,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** @description Registered continuous backup and failover rules. */
+        /** @description Registered continuous backup and failover rules, a page at a time, in pattern order. */
         get: operations["listBackups"];
         put?: never;
         post?: never;
@@ -283,7 +283,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** @description Prefix replicas and every replica with its version. */
+        /** @description Prefix replicas, then every replica with its version, a page at a time: prefix replicas in prefix order, then replicas in name order. */
         get: operations["listReplicas"];
         put?: never;
         post?: never;
@@ -369,26 +369,26 @@ export interface components {
          * @description What happened to a database: role_changed (role is origin or replica, and message is text), draining (a failover origin stops being the origin before a drain releases its lock: its role is unknown until the next role_changed), denied (path names the refused file, such as a failover's file that holds writes the server lacks), path_unreadable (path names the path a backup rule could not read), and the others by their names.
          * @enum {string}
          */
-        EventType: "acquired" | "denied" | "download_finished" | "download_started" | "draining" | "image_written" | "local_write" | "lock_lost" | "offloaded" | "path_unreadable" | "rebased" | "released" | "replicating" | "restored" | "reverted" | "role_changed" | "rollback_scan" | "server_generation" | "stopped" | "tracked";
+        EventType: "acquired" | "denied" | "download_finished" | "download_started" | "draining" | "image_written" | "local_write" | "lock_lost" | "offloaded" | "offloading" | "offload_undone" | "offload_failed" | "path_unreadable" | "rebased" | "released" | "replicating" | "restored" | "reverted" | "role_changed" | "rollback_scan" | "server_generation" | "stopped" | "tracked";
         Event: {
             /** Format: int64 */
             id: number;
             /** Format: date-time */
             time: string;
-            name?: string;
+            name: string | null;
             type: components["schemas"]["EventType"];
             message: string;
             /** @description for role_changed, the new role */
-            role?: string;
+            role: string | null;
             /** @description for refused, the refused file; for path_unreadable, the path the rule could not read */
-            path?: string;
+            path: string | null;
         };
         /** @description A version the server acknowledged. Clients decide what durability is enough. */
         SyncedState: {
             /** Format: int64 */
             version: number;
             /** Format: date-time */
-            time?: string;
+            time: string | null;
         };
         /** @description The newest version the server reported the primary bucket holds. */
         ArchivedVersion: {
@@ -398,7 +398,7 @@ export interface components {
              * Format: date-time
              * @description when the server recorded the version as archived
              */
-            archived?: string;
+            archived: string | null;
         };
         /**
          * @description how far a version must reach: server once the server holds it, cloud once the bucket holds it too
@@ -414,16 +414,16 @@ export interface components {
              */
             role: "origin" | "replica";
             /**
-             * @description pending while a backup or failover origin holds no write lock, as after a start or a drain, until a sync takes it (a start takes back the lock of each backup a drain left pending while the head is still the version it last synced); syncing while changes stream; retrying while an origin's syncs fail, with error saying why and next_retry when the next attempt runs; synced when the server holds every change: a backup or failover origin whose last sync landed with no change seen after it, until its next change, or a released database whose last version is on the server; waiting while another machine is the origin; offloaded when the local file was removed because the server, or the bucket when the offload asked for it, holds its last version; stopped for a stopped replica; conflicted when this copy was refused and left as it is, because its file differs from the server head or its write lock was lost or broken; error, with error saying why
+             * @description pending while a backup or failover origin holds no write lock, as after a start or a drain, until a sync takes it (a start takes back the lock of each backup a drain left pending while the head is still the version it last synced); syncing while changes stream; retrying while an origin's syncs fail, with error saying why and next_retry when the next attempt runs; synced when the server holds every change: a backup or failover origin whose last sync landed with no change seen after it, until its next change, or a released database whose last version is on the server; waiting while another machine is the origin; offloading while being removed locally after its last sync, or finishing a removal a stop interrupted; acquire brings it back; offloaded when the local file was removed because the server, or the bucket when the offload asked for it, holds its last version; stopped for a stopped replica; conflicted when this copy was refused and left as it is, because its file differs from the server head or its write lock was lost or broken; error, with error saying why
              * @enum {string}
              */
-            state: "pending" | "syncing" | "retrying" | "synced" | "waiting" | "offloaded" | "stopped" | "conflicted" | "error";
+            state: "pending" | "syncing" | "retrying" | "synced" | "waiting" | "offloading" | "offloaded" | "stopped" | "conflicted" | "error";
             /** @description the database is acquired and released by a worker rather than backed up continuously */
             acquired: boolean;
             /** @description the database belongs to a failover and changes role when the origin does */
             failover: boolean;
             /** @description the backup or failover rule that tracks the database on this machine; absent for an acquired database and a replica */
-            backup_rule_id?: string;
+            backup_rule_id: string | null;
             local_changed: boolean;
             synced_server: components["schemas"]["SyncedState"];
             synced_cloud: components["schemas"]["ArchivedVersion"];
@@ -435,78 +435,79 @@ export interface components {
             sync_count: number;
             /** Format: int64 */
             hint_misses: number;
-            full_scan_reason?: string;
-            /** @description the machine label of the last writer this machine saw; empty once this machine released the database, drained it, or offloaded a copy whose write lock it held, as no writer is known then */
-            writer_machine_label?: string;
-            error?: string;
+            /** @description why the newest sync read every page; null when it did not */
+            full_scan_reason: string | null;
+            /** @description the machine label of the last writer this machine saw; null when that writer has none, and once this machine released the database, drained it, or offloaded a copy whose write lock it held, as no writer is known then */
+            writer_machine_label: string | null;
+            error: string | null;
             /** Format: date-time */
-            failed?: string;
+            failed: string | null;
             /**
              * Format: date-time
              * @description when the first change the server lacks was seen; absent when the server has every change seen. It survives restarts and may be earlier than the real first change, never later.
              */
-            syncing?: string;
+            syncing: string | null;
             /**
              * Format: date-time
              * @description when the current run of failed syncs began, with the first failure after the last success; absent once a sync succeeds
              */
-            retrying?: string;
+            retrying: string | null;
             /**
              * Format: date-time
              * @description when the newest sync landed, the time synced_server holds
              */
-            synced?: string;
+            synced: string | null;
             /**
              * Format: date-time
              * @description when a backup or failover origin was left without its write lock, by a start, a drain, or a dropped lock; absent once a sync takes the lock
              */
-            pending?: string;
+            pending: string | null;
             /**
              * Format: date-time
              * @description when this machine last released the database
              */
-            released?: string;
+            released: string | null;
             /**
              * Format: date-time
              * @description when the local file was removed because the server or the bucket holds its version; absent once an acquire brings it back
              */
-            offloaded?: string;
+            offloaded: string | null;
             /**
              * Format: date-time
              * @description when the next attempt of a failed sync runs; absent when none is scheduled
              */
-            next_retry?: string;
+            next_retry: string | null;
             /** @description set on a failover origin while this machine drains, and on one a drain released, which holds no write lock until it takes one again; a failover then reports its role as unknown, as after a draining event */
-            draining?: boolean;
-            /** @description the name this machine shows on the server and as the writer of its databases */
-            machine_label?: string;
-            maintenance?: boolean;
+            draining: boolean | null;
+            /** @description the name this machine shows on the server and as the writer of its databases; null when it has none */
+            machine_label: string | null;
+            maintenance: boolean | null;
             /** @description the client deletes the released copy once offload_durability holds it */
-            offload_on_release?: boolean;
+            offload_on_release: boolean | null;
             /** @description what an offload of this acquired copy waits for: server removes the released copy once the server holds its last version, cloud once the bucket holds it too. An acquire, a release with offload, and an explicit offload each save the durability they asked for. Absent when the database is not acquired */
-            offload_durability?: components["schemas"]["Durability"];
+            offload_durability: components["schemas"]["Durability"] | null;
         };
         Status: {
             /** @description Pass this name as after to read the next page. Omitted on the last page. */
-            next?: string;
+            next: string | null;
             session: string;
             server: string;
             client_version: string;
             session_id: string;
             /** Format: date-time */
-            lease_expires?: string;
+            lease_expires: string | null;
             watch: string;
             /**
              * Format: int64
              * @description The soft limit on open files the daemon runs with. Each active backup holds about four, and the daemon lowers its default number of active backups to fit.
              */
-            open_file_limit?: number;
+            open_file_limit: number | null;
             /** @description the paths a backup rule cannot read, most recent first; the events API has the history */
-            unreadable_paths?: components["schemas"]["Event"][];
+            unreadable_paths: components["schemas"]["Event"][];
             databases: components["schemas"]["DatabaseStatus"][];
         };
         /**
-         * @description What went wrong, in one word. The socket answers with file_exists (the file a restore or an acquire would write, or a -journal, -wal, or -shm beside it, already exists), rule_exists (a backup rule with other settings already covers the path, and the error carries that rule), lock_unavailable (another machine holds the write lock a command asks for, as an acquire, a revert, or a failover does), not_found, still_open, invalid_argument, timeout, cursor_expired (an events cursor older than the oldest event kept), changed (an offload or acquire refused because the local file changed under it: written after its last sync, never synced, or written while an acquire replaced it), rule_database (a release of a database a backup rule on this machine keeps, whose write lock the rule never gives up; stop its backup to hand it off), not_durable (an offload refused until the server, or the bucket when it waits for cloud, holds the synced version, or a cloud wait whose name now holds another server database), and the others by their names; busy (a foreground backup refused because another job, a continuous backup, or another machine writes the database), cancelled (a command interrupted before it finished), drain_required (a credential other than the one the client took its write locks with, refused until a drain released them), and launch_failed (the command could not start the client on this machine, or the client exited before it listened) come from the litebackup command alone, which also answers unauthenticated when this machine has not joined a server. A refusal from the server becomes client_unsupported (426: the server needs a newer litebackup on this machine) or, with 503, not_configured (the server waits for setup), wrong_server (the server this machine reached is not the one its session joined, or does not own the database), unauthenticated (the server no longer accepts this machine's key), forbidden (the key may not do this), plan_limit (the server's plan has no room for another database), rate_limited (the server sheds load and asks to be tried later: a restore retries it for about 30 seconds, as its Retry-After says, before it answers so), or integrity (the version's bucket objects failed an integrity check). A restore answers integrity too when every page of the version arrived intact but SQLite's quick_check finds the database damaged: the version itself is corrupt, so a retry gives the same file, and an earlier version is the way back. A transfer cut short stays unavailable. lock_unavailable, lock_lost, not_found, invalid_argument, and timeout keep their meaning, and any other refusal (a busy server, one short of disk, one unreachable) is unavailable. A client treats a code it does not know as a failure.
+         * @description What went wrong, in one word. The socket answers with file_exists (the file a restore or an acquire would write, or a -journal, -wal, or -shm beside it, already exists), rule_exists (a backup rule with other settings already covers the path, and the error carries that rule), lock_unavailable (another machine holds the write lock a command asks for, as an acquire, a revert, or a failover does), not_found, still_open, invalid_argument, timeout, cursor_expired (an events cursor older than the oldest event kept), changed (an offload or acquire refused because the local file changed under it: written after its last sync, never synced, or written while an acquire replaced it), rule_database (a release of a database a backup rule on this machine keeps, whose write lock the rule never gives up; stop its backup to hand it off), not_durable (an offload refused until the server, or the bucket when it waits for cloud, holds the synced version, or a cloud wait whose name now holds another server database), and the others by their names; busy (a foreground backup refused because another job, a continuous backup, or another machine writes the database), cancelled (a command interrupted before it finished), drain_required (a credential other than the one the client took its write locks with, refused until a drain released them), and launch_failed (the command could not start the client on this machine, or the client exited before it listened) come from the litebackup command alone, which also answers unauthenticated when this machine has not joined a server. A refusal from the server becomes client_unsupported (426: the server needs a newer litebackup on this machine) or, with 503, not_configured (the server waits for setup), wrong_server (the server this machine reached is not the one its session joined, or does not own the database), unauthenticated (the server no longer accepts this machine's key), forbidden (the key may not do this), plan_limit (the server's plan has no room for another database), rate_limited (the server limits requests and asks to be tried later: a restore retries it for about 30 seconds, as its Retry-After says, before it answers so), or integrity (the version's bucket objects failed an integrity check). A restore answers integrity too when every page of the version arrived intact but SQLite's quick_check finds the database damaged: the version itself is corrupt, so a retry gives the same file, and an earlier version is the way back. A transfer cut short stays unavailable. lock_unavailable, lock_lost, not_found, invalid_argument, and timeout keep their meaning, and any other refusal (a busy server, one short of disk, one unreachable) is unavailable. A client treats a code it does not know as a failure.
          * @enum {string}
          */
         ErrorCode: "busy" | "cancelled" | "changed" | "client_unsupported" | "conflict" | "cursor_expired" | "drain_required" | "file_exists" | "forbidden" | "integrity" | "internal" | "invalid_argument" | "launch_failed" | "limit_exceeded" | "lock_lost" | "lock_unavailable" | "method_not_allowed" | "not_configured" | "not_durable" | "not_found" | "plan_limit" | "rate_limited" | "rule_database" | "rule_exists" | "sdk_unsupported" | "still_open" | "timeout" | "unauthenticated" | "unavailable" | "wrong_server";
@@ -528,12 +529,16 @@ export interface components {
         Error: {
             code: components["schemas"]["ErrorCode"];
             message: string;
+            /** @description the ID of the request that failed, also in the Litebackup-Request-ID response header: the server's, when the server refused or failed the call, or else the client's own; quote it when reporting a problem */
+            request_id: string;
+            /** @description on 400 invalid_argument, the request field at fault, when one is */
+            field: string | null;
             /** @description for rule_exists from backup-rules/start, the rule already saved for the path; stop it by its ID before saving different settings */
-            rule?: components["schemas"]["BackupRule"];
+            rule: components["schemas"]["BackupRule"] | null;
         };
         DatabaseStatusList: {
-            /** @description Pass this name as after to read the next page. Omitted on the last page. */
-            next?: string;
+            /** @description pass as cursor to read the next page; null on the last page */
+            next_cursor: string | null;
             databases: components["schemas"]["DatabaseStatus"][];
         };
         RestorableVersion: {
@@ -549,7 +554,7 @@ export interface components {
              * Format: date-time
              * @description when the server recorded the primary bucket's object of this version as archived; absent when the primary bucket does not hold the version, as for one synced between archive passes, which restores only until history pruning removes its segment
              */
-            archived?: string;
+            archived: string | null;
         };
         VersionList: {
             versions: components["schemas"]["RestorableVersion"][];
@@ -557,7 +562,7 @@ export interface components {
              * Format: int64
              * @description pass as after to read the next page
              */
-            next?: number;
+            next: number | null;
         };
         RestoreRequest: {
             name: string;
@@ -679,7 +684,7 @@ export interface components {
              * Format: date-time
              * @description when the release removed the local file; absent when it kept the file
              */
-            offloaded?: string;
+            offloaded: string | null;
         };
         OffloadRequest: {
             name: string;
@@ -698,17 +703,17 @@ export interface components {
              * Format: date-time
              * @description when the writer took the lock
              */
-            lock_acquired?: string;
+            lock_acquired: string | null;
             /**
              * Format: date-time
              * @description on the server's clock
              */
-            lease_expires?: string;
+            lease_expires: string | null;
             /**
              * Format: int64
              * @description how long the lease still runs, negative once it ran out
              */
-            lease_remaining_millis?: number;
+            lease_remaining_millis: number | null;
             /** @description the writer's lease ran out, so another machine may take over */
             lapsed: boolean;
         };
@@ -733,6 +738,8 @@ export interface components {
         };
         BackupList: {
             rules: components["schemas"]["BackupRule"][];
+            /** @description pass as cursor to read the next page; null on the last page */
+            next_cursor: string | null;
         };
         StopBackupRequest: {
             /** @description Exact remote name of a database with its own backup rule on this machine. */
@@ -798,12 +805,14 @@ export interface components {
         };
         /** @description The replica for a name, or the prefix replica for a prefix. */
         ReplicaResult: {
-            database?: components["schemas"]["DatabaseStatus"];
-            prefix_replica?: components["schemas"]["PrefixReplica"];
+            database: components["schemas"]["DatabaseStatus"] | null;
+            prefix_replica: components["schemas"]["PrefixReplica"] | null;
         };
         ReplicaList: {
             prefixes: components["schemas"]["PrefixReplica"][];
             replicas: components["schemas"]["DatabaseStatus"][];
+            /** @description pass as cursor to read the next page; null on the last page */
+            next_cursor: string | null;
         };
         /** @description Either name for one replica, or prefix and directory for a prefix. */
         StopReplicaRequest: {
@@ -817,9 +826,11 @@ export interface components {
             events: components["schemas"]["Event"][];
             /**
              * Format: int64
-             * @description pass as after to continue
+             * @description pass as after to continue a watch
              */
             next: number;
+            /** @description pass as cursor to read the next page; null once the page holds the newest event */
+            next_cursor: string | null;
         };
         ShutdownRequest: {
             /** @enum {string} */
@@ -920,8 +931,9 @@ export interface operations {
     listDatabases: {
         parameters: {
             query?: {
-                /** @description Return names after this cursor in binary sort order. */
-                after?: string;
+                /** @description The next_cursor of the previous page; without it the first page. A cursor no page of this list returned is denied with 400 invalid_argument naming cursor. */
+                cursor?: string;
+                /** @description The most entries the page holds; any other value is denied with 400 invalid_argument naming limit. */
                 limit?: number;
             };
             header: {
@@ -1873,7 +1885,12 @@ export interface operations {
     };
     listBackups: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description The next_cursor of the previous page; without it the first page. A cursor no page of this list returned is denied with 400 invalid_argument naming cursor. */
+                cursor?: string;
+                /** @description The most entries the page holds; any other value is denied with 400 invalid_argument naming limit. */
+                limit?: number;
+            };
             header: {
                 /** @description the calling SDK's or command's version, optionally after its name, as in typescript/1.1.0; without it the call is denied with 400 invalid_argument, and older than Litebackup-Minimum-SDK-Version with 426 sdk_unsupported */
                 "Litebackup-SDK-Version": string;
@@ -2194,7 +2211,12 @@ export interface operations {
     };
     listReplicas: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description The next_cursor of the previous page; without it the first page. A cursor no page of this list returned is denied with 400 invalid_argument naming cursor. */
+                cursor?: string;
+                /** @description The most entries the page holds; any other value is denied with 400 invalid_argument naming limit. */
+                limit?: number;
+            };
             header: {
                 /** @description the calling SDK's or command's version, optionally after its name, as in typescript/1.1.0; without it the call is denied with 400 invalid_argument, and older than Litebackup-Minimum-SDK-Version with 426 sdk_unsupported */
                 "Litebackup-SDK-Version": string;
@@ -2326,9 +2348,12 @@ export interface operations {
     listEvents: {
         parameters: {
             query?: {
-                /** @description return events with IDs greater than this one; -1 returns no events and, as next, the newest event's ID, to follow events from now on */
+                /** @description return events with IDs greater than this one, for a watch that follows events by ID (not with cursor); -1 returns no events and, as next, the newest event's ID, to follow events from now on */
                 after?: number;
                 wait_millis?: number;
+                /** @description The next_cursor of the previous page; without it the first page. A cursor no page of this list returned is denied with 400 invalid_argument naming cursor. */
+                cursor?: string;
+                /** @description The most events the page holds. */
                 limit?: number;
             };
             header: {

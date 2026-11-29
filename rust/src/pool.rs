@@ -41,7 +41,7 @@ const JOURNAL_MODE_ROLLBACK: &str = "rollback";
 /// Hears a close or release a pool ran on its own failed: an idle close of a
 /// rule's database, or an idle release. The database stays as it was, and
 /// the pool tries again at its next check and on close.
-pub type ReleaseErrorHandler = Arc<dyn Fn(Error) + Send + Sync>;
+pub type ReleaseErrorCallback = Arc<dyn Fn(Error) + Send + Sync>;
 
 /// Options of [`Databases::pool`](crate::Databases::pool).
 #[derive(Clone, Default)]
@@ -64,7 +64,7 @@ pub struct PoolOptions {
     /// What other machines see as the writer of leased databases.
     pub machine_label: Option<String>,
     /// Hears each failure of a close or release the pool ran on its own.
-    pub on_release_error: Option<ReleaseErrorHandler>,
+    pub on_release_error: Option<ReleaseErrorCallback>,
 }
 
 option_setters!(PoolOptions {
@@ -229,7 +229,7 @@ struct PoolSettings {
     idle_release: Option<Duration>,
     cleanup_timeout: Duration,
     machine_label: Option<String>,
-    on_release_error: Option<ReleaseErrorHandler>,
+    on_release_error: Option<ReleaseErrorCallback>,
 }
 
 /// One database of a pool.
@@ -366,13 +366,13 @@ struct PoolShared<A: Adapter> {
 }
 
 struct PoolEntries<C> {
-    by_name: HashMap<String, Arc<Entry<C>>>,
+    named: HashMap<String, Arc<Entry<C>>>,
     closed: bool,
 }
 
 impl<C> PoolEntries<C> {
     fn len(&self) -> usize {
-        self.by_name.len()
+        self.named.len()
     }
 }
 
@@ -516,7 +516,7 @@ impl<A: Adapter> Pool<A> {
             client: client.clone(),
             adapter: Arc::new(adapter),
             settings,
-            entries: Mutex::new(PoolEntries { by_name: HashMap::new(), closed: false }),
+            entries: Mutex::new(PoolEntries { named: HashMap::new(), closed: false }),
             rules: Mutex::new(HashMap::new()),
             running: AtomicUsize::new(0),
             calls_ended: Notify::new(),
@@ -667,7 +667,7 @@ impl<A: Adapter> Pool<A> {
     #[cfg_attr(feature = "tracing", tracing::instrument(name = "litebackup.release", skip_all, fields(database = name)))]
     pub async fn release(&self, name: &str) -> Result<()> {
         self.shared.deny_forked_child()?;
-        let Some(entry) = self.shared.entries_lock().by_name.get(name).cloned() else {
+        let Some(entry) = self.shared.entries_lock().named.get(name).cloned() else {
             return Err(Error::invalid_argument(format!("{name} is not leased in this pool")));
         };
         let pool = Arc::clone(&self.shared);
@@ -736,7 +736,7 @@ impl<A: Adapter> PoolShared<A> {
         if entries.closed {
             return Err(Error::new(ErrorCode::CLOSED, "the pool is closed"));
         }
-        let entry = Arc::clone(entries.by_name.entry(name.to_owned()).or_insert_with(|| {
+        let entry = Arc::clone(entries.named.entry(name.to_owned()).or_insert_with(|| {
             Arc::new(Entry {
                 name: name.to_owned(),
                 turn: TurnLock::new(EntryState::default()),
@@ -751,10 +751,10 @@ impl<A: Adapter> PoolShared<A> {
     /// Forgets an entry nothing uses that holds no lease or connection.
     fn remove_unused(&self, entry_name: &str) {
         let mut entries = self.entries_lock();
-        if let Some(entry) = entries.by_name.get(entry_name)
+        if let Some(entry) = entries.named.get(entry_name)
             && lock(&entry.usage).users == 0
         {
-            entries.by_name.remove(entry_name);
+            entries.named.remove(entry_name);
         }
     }
 
@@ -991,7 +991,7 @@ impl<A: Adapter> PoolShared<A> {
                 ))
                 .into());
             };
-            if status.state == DatabaseState::OFFLOADED {
+            if status.state == DatabaseState::OFFLOADED || status.state == DatabaseState::OFFLOADING {
                 self.client.databases().acquire(name, AcquireOptions::default()).await?;
             }
             let path = PathBuf::from(&status.path);
@@ -1055,7 +1055,7 @@ impl<A: Adapter> PoolShared<A> {
             }
             ended.await;
         }
-        let entries: Vec<Arc<Entry<A::Connection>>> = self.entries_lock().by_name.values().cloned().collect();
+        let entries: Vec<Arc<Entry<A::Connection>>> = self.entries_lock().named.values().cloned().collect();
         let mut errors = Vec::new();
         for entry in entries {
             let mut state = entry.turn.lock().await;
@@ -1073,7 +1073,7 @@ impl<A: Adapter> PoolShared<A> {
     /// `on_release_error`.
     fn report_release_error(&self, error: Error) {
         match &self.settings.on_release_error {
-            Some(handler) => handler(error),
+            Some(callback) => callback(error),
             None => {
                 #[cfg(feature = "tracing")]
                 tracing::warn!(%error, "a litebackup pool's own close or release failed; it tries again");
@@ -1097,7 +1097,7 @@ impl<A: Adapter> Drop for PoolShared<A> {
             if entries.closed {
                 return;
             }
-            std::mem::take(&mut entries.by_name)
+            std::mem::take(&mut entries.named)
         };
         if entries.is_empty() {
             return;
@@ -1173,7 +1173,7 @@ async fn check_idle_databases<A: Adapter>(pool_reference: Weak<PoolShared<A>>, s
         let now = Instant::now();
         let idle: Vec<(Arc<Entry<A::Connection>>, Duration)> = pool
             .entries_lock()
-            .by_name
+            .named
             .values()
             .filter_map(|entry| {
                 let usage = lock(&entry.usage);

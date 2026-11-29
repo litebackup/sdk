@@ -102,13 +102,26 @@ impl<'c> Replicas<'c> {
         started.prefix_replica.ok_or_else(|| missing_answer("the daemon did not return the prefix replica"))
     }
 
-    /// Prefix replicas and every replica on this machine.
+    /// Prefix replicas and every replica on this machine, reading every
+    /// page.
     ///
     /// # Errors
     ///
     /// The daemon's error, or `connection_failed` when it does not answer.
     pub async fn list(&self) -> Result<ReplicaList> {
-        self.client.call(Call::get("/v1/replicas/list", Vec::new())).await
+        let mut prefixes = Vec::new();
+        let mut replicas = Vec::new();
+        let mut cursor: Option<String> = None;
+        loop {
+            let query = wire::page_query(cursor.as_deref(), Some(wire::LIST_PAGE_LIMIT))?;
+            let page: ReplicaList = self.client.call(Call::get("/v1/replicas/list", query)).await?;
+            prefixes.extend(page.prefixes);
+            replicas.extend(page.replicas);
+            match page.next_cursor.filter(|next| !next.is_empty()) {
+                Some(next) => cursor = Some(next),
+                None => return Ok(ReplicaList { prefixes, replicas, next_cursor: None }),
+            }
+        }
     }
 
     /// Stops a replica. The file stays, unlocked, at its last version.

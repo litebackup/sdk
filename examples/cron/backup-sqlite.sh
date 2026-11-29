@@ -4,7 +4,7 @@ set -o errexit
 set -o nounset
 set -o pipefail
 
-if (( $# == 0 )); then
+if (($# == 0)); then
     echo 'usage: backup-sqlite.sh /absolute/path/database.sqlite [...]' >&2
     exit 2
 fi

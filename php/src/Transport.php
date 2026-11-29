@@ -314,7 +314,7 @@ final class Transport
             }
             [$answerBody, $framed] = $this->readBody($connection, $headers, $deadline);
             $reusable = $framed && $version === 'HTTP/1.1' && strtolower($headers['connection'] ?? '') !== 'close';
-            $answer = new TransportAnswer($status, $headers[Wire::CLIENT_VERSION_HEADER] ?? '', $answerBody);
+            $answer = new TransportAnswer($status, $headers[Wire::CLIENT_VERSION_HEADER] ?? '', $answerBody, $headers[Wire::REQUEST_ID_HEADER] ?? null);
             return [$answer, $reusable];
         }
     }

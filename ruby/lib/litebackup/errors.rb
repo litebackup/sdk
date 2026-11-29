@@ -55,17 +55,23 @@ module Litebackup
   # Every failure the SDK raises: the daemon's answer, or an error the SDK
   # raised itself with status 0.
   #
-  # details holds the answer's fields besides code and message under their
-  # wire names, such as "rule" for rule_exists from backups.start. For
+  # request_id is the ID to quote when reporting a problem: the answer's
+  # request_id, else its Litebackup-Request-ID header, else nil. field is the
+  # request field at fault, or nil.
+  #
+  # details holds the answer's fields besides code, message, request_id, and
+  # field under their wire names, such as "rule" for rule_exists from backups.start. For
   # lease_cleanup_failed it holds step, name, path, and acquired or
   # durability. The underlying error, when there is one, is cause.
   class Error < StandardError
-    attr_reader :code, :status, :details
+    attr_reader :code, :status, :request_id, :field, :details
 
-    def initialize(code, message, status = 0, details = nil)
+    def initialize(code, message, status = 0, details = nil, request_id: nil, field: nil)
       super(message)
       @code = code
       @status = status
+      @request_id = request_id
+      @field = field
       @details = details.nil? ? {} : details
     end
 
@@ -76,7 +82,7 @@ module Litebackup
 
     def inspect
       "#<#{self.class.name} code=#{code.inspect} message=#{message.inspect} " \
-        "status=#{status.inspect} details=#{details.inspect}>"
+        "status=#{status.inspect} request_id=#{request_id.inspect} field=#{field.inspect} details=#{details.inspect}>"
     end
   end
 

@@ -3,9 +3,11 @@
 require_relative "test_helper"
 require "pathname"
 
-INVITE = "litebackup_invite_exampleinvitevalue@backups.example.com"
-JOIN_TOKEN = "litebackup_join_exampletokenvalue@backups.example.com"
-API_KEY = "litebackup_examplekeyvalue@backups.example.com"
+CREDENTIAL_ID = "019f6391-ab47-7a60-980f-7027b891bdc7"
+CREDENTIAL_SECRET = "0123456789abcdef" * 4
+INVITE = "litebackup_invite_#{CREDENTIAL_ID}_#{CREDENTIAL_SECRET}@backups.example.com".freeze
+JOIN_TOKEN = "litebackup_join_#{CREDENTIAL_ID}_#{CREDENTIAL_SECRET}@backups.example.com".freeze
+API_KEY = "litebackup_key_#{CREDENTIAL_ID}_#{CREDENTIAL_SECRET}@backups.example.com".freeze
 
 # A unix socket server whose connections a test answers byte by byte, for
 # what ContractDaemon never sends: chunks, truncated bodies, slow answers,
@@ -66,7 +68,7 @@ end
 STATUS_ANSWER = ContractDaemon::STATUS_BODY
 
 def write_answer(connection, body, headers = {})
-  head = ["HTTP/1.1 200 OK", "Litebackup-Client-Version: 1.6.0", "Content-Type: application/json"]
+  head = ["HTTP/1.1 200 OK", "Litebackup-Client-Version: 1.9.0", "Content-Type: application/json"]
   head += headers.map { |name, value| "#{name}: #{value}" }
   head << "Content-Length: #{body.bytesize}" unless headers.key?("Transfer-Encoding")
   connection.write("#{head.join("\r\n")}\r\n\r\n#{body}")
@@ -77,7 +79,7 @@ class TransportTest < Minitest::Test
     Litebackup::Transport.new(daemon.socket_path)
   end
 
-  def test_keep_alive_reuses_one_connection
+  def test_requests_reuse_one_connection
     accepted = 0
     daemon = RawDaemon.new do |connection, _line, count|
       accepted += 1 if count.zero?
@@ -257,6 +259,7 @@ class TransportTest < Minitest::Test
     error = assert_raises(Litebackup::Error) { transport.request("GET", "/v1/backup-rules/list", nil, 5) }
     assert_equal("connection_failed", error.code)
     assert_equal(2, attempts.length, "the GET was sent #{attempts.length} times after the first answer")
+    assert_equal(2, daemon.connections, "the GET was sent once more on the reused connection, not a new one")
   ensure
     daemon&.close
   end
@@ -547,7 +550,7 @@ class LaunchTest < Minitest::Test
       error = assert_raises(Litebackup::Error) { Litebackup::Client.new(socket_path: "/tmp/x.sock", **arguments) }
       assert_equal("invalid_argument", error.code)
       assert_includes(error.message, "invite token")
-      refute_includes(error.message, "exampleinvitevalue")
+      refute_includes(error.message, CREDENTIAL_SECRET)
     end
   end
 
@@ -607,7 +610,7 @@ class LaunchTest < Minitest::Test
     assert_equal(["launch_failed", "plain text"], Litebackup::Launch.launch_denial("plain text\n"))
   end
 
-  def test_a_launch_that_denies_a_new_credential_keeps_drain_required
+  def test_a_launch_that_denies_a_new_credential_reports_drain_required
     message = "drain it first with litebackup drain, then change the key"
     binary = executable(File.join(@working_directory, "litebackup"),
                         "echo '{\"code\":\"drain_required\",\"message\":\"#{message}\"}' >&2\nexit 1")
@@ -679,7 +682,7 @@ class LaunchTest < Minitest::Test
     Litebackup::Foreground.stop_grace_seconds = Litebackup::Foreground::STOP_GRACE_SECONDS
   end
 
-  def test_once_returns_when_a_child_the_job_started_keeps_its_output_open
+  def test_once_returns_when_a_child_the_job_started_holds_its_output_open
     binary = executable(File.join(@working_directory, "litebackup"), "sleep 30 &\nexit 0")
     started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
     Litebackup::Client.open(session: "jobs", binary_path: binary, environment: environment) do |client|
@@ -723,12 +726,12 @@ class ReleaseTest < Minitest::Test
   end
 
   def test_release_metadata
-    release = Litebackup::Release.find_release(metadata("package-metadata.json"), version: "0.3.30")
-    assert_equal("0.3.30", release.version)
+    release = Litebackup::Release.find_release(metadata("package-metadata.json"), version: "1.8.0")
+    assert_equal("1.8.0", release.version)
     assert_equal("litebackup-linux-amd64", release.file("litebackup-linux-amd64").filename)
     assert_raises(Litebackup::Release::NotListed) { release.file("missing") }
     assert_raises(Litebackup::Release::SignatureError) do
-      Litebackup::Release.find_release(metadata("package-metadata-tampered.json"), version: "0.3.30")
+      Litebackup::Release.find_release(metadata("package-metadata-tampered.json"), version: "1.8.0")
     end
     assert_raises(Litebackup::Release::NotListed) do
       Litebackup::Release.find_release(metadata("package-metadata.json"), version: "9.9.9")

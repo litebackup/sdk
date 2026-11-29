@@ -477,7 +477,7 @@ final class Pool
                     . 'use lease for a database that moves between machines',
                 );
             }
-            if ($status->state === DatabaseStatus::STATE_OFFLOADED) {
+            if ($status->state === DatabaseStatus::STATE_OFFLOADED || $status->state === DatabaseStatus::STATE_OFFLOADING) {
                 $this->client->databases->acquire($entry->name);
             }
             try {

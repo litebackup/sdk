@@ -3,48 +3,48 @@
     {
       "installation_available": true,
       "type": "cli",
-      "install_scope": "system",
+      "install_scope": "user",
       "executable": "litebackup",
       "slug": "cli",
       "name": "litebackup command",
       "description": "The litebackup command for Linux and macOS: protects databases on the machine it runs on and manages your instance.",
       "releases": [
         {
-          "version": "0.3.30",
+          "version": "1.8.0",
           "artifacts": [
             {
               "name": "litebackup-linux-amd64",
               "filename": "litebackup-linux-amd64",
-              "url": "https://litebackup-cdn.com/litebackup/0.3.30/litebackup-linux-amd64",
-              "sha256": "3338a925ace256760fe48c1fb660c6ffdcc9be570fef5af7f40f8d34ae9391d7",
-              "size": 47322128,
+              "url": "https://litebackup-cdn.com/litebackup/1.8.0/litebackup-linux-amd64",
+              "sha256": "67191ad43a02b3bc4637506825f6c76d749abdc05a65d201a63fd09cbbbcbe60",
+              "size": 57493968,
               "os": "linux",
               "architecture": "amd64"
             },
             {
               "name": "litebackup-linux-arm64",
               "filename": "litebackup-linux-arm64",
-              "url": "https://litebackup-cdn.com/litebackup/0.3.30/litebackup-linux-arm64",
-              "sha256": "b366fc4824a08d46beb8bd20837caa84d6e043ca73f4e639c2cd365edf29319c",
-              "size": 43427232,
+              "url": "https://litebackup-cdn.com/litebackup/1.8.0/litebackup-linux-arm64",
+              "sha256": "082269447d483caae793722f9187f30ad182406e65e63aeb28cdfd69c15987d8",
+              "size": 52900032,
               "os": "linux",
               "architecture": "arm64"
             },
             {
               "name": "litebackup-darwin-amd64",
               "filename": "litebackup-darwin-amd64",
-              "url": "https://litebackup-cdn.com/litebackup/0.3.30/litebackup-darwin-amd64",
-              "sha256": "1e67e517af310a2d530ec9430f69ca1f2c3480f372cd46d67764036e9047f67d",
-              "size": 47332521,
+              "url": "https://litebackup-cdn.com/litebackup/1.8.0/litebackup-darwin-amd64",
+              "sha256": "5d91a31a36b16b01d22f1772cd2c4d0907cff7c3bf5824a03cae44e9e6a594ed",
+              "size": 57560537,
               "os": "darwin",
               "architecture": "amd64"
             },
             {
               "name": "litebackup-darwin-arm64",
               "filename": "litebackup-darwin-arm64",
-              "url": "https://litebackup-cdn.com/litebackup/0.3.30/litebackup-darwin-arm64",
-              "sha256": "e3dac09a836f86707879a13cb14b30b424b8c6a0b80b0d2e474a08983867b9fd",
-              "size": 43914962,
+              "url": "https://litebackup-cdn.com/litebackup/1.8.0/litebackup-darwin-arm64",
+              "sha256": "3cebedd35ead28c8ad6c42cacdaff9f808cace23af478fcded8c8b10a7d743b7",
+              "size": 53500562,
               "os": "darwin",
               "architecture": "arm64"
             }
@@ -53,9 +53,9 @@
             "stable"
           ],
           "signature": {
-            "key_id": "01a1ead6-4b94-79ca-81f4-3a67c112bc0b",
-            "document": "eyJ2ZXJzaW9uIjoiMC4zLjMwIiwiYXJ0aWZhY3RzIjpbeyJuYW1lIjoibGl0ZWJhY2t1cC1saW51eC1hbWQ2NCIsImZpbGVuYW1lIjoibGl0ZWJhY2t1cC1saW51eC1hbWQ2NCIsInVybCI6Imh0dHBzOi8vbGl0ZWJhY2t1cC1jZG4uY29tL2xpdGViYWNrdXAvMC4zLjMwL2xpdGViYWNrdXAtbGludXgtYW1kNjQiLCJzaGEyNTYiOiIzMzM4YTkyNWFjZTI1Njc2MGZlNDhjMWZiNjYwYzZmZmRjYzliZTU3MGZlZjVhZjdmNDBmOGQzNGFlOTM5MWQ3Iiwic2l6ZSI6NDczMjIxMjgsIm9zIjoibGludXgiLCJhcmNoaXRlY3R1cmUiOiJhbWQ2NCJ9LHsibmFtZSI6ImxpdGViYWNrdXAtbGludXgtYXJtNjQiLCJmaWxlbmFtZSI6ImxpdGViYWNrdXAtbGludXgtYXJtNjQiLCJ1cmwiOiJodHRwczovL2xpdGViYWNrdXAtY2RuLmNvbS9saXRlYmFja3VwLzAuMy4zMC9saXRlYmFja3VwLWxpbnV4LWFybTY0Iiwic2hhMjU2IjoiYjM2NmZjNDgyNGEwOGQ0NmJlYjhiZDIwODM3Y2FhODRkNmUwNDNjYTczZjRlNjM5YzJjZDM2NWVkZjI5MzE5YyIsInNpemUiOjQzNDI3MjMyLCJvcyI6ImxpbnV4IiwiYXJjaGl0ZWN0dXJlIjoiYXJtNjQifSx7Im5hbWUiOiJsaXRlYmFja3VwLWRhcndpbi1hbWQ2NCIsImZpbGVuYW1lIjoibGl0ZWJhY2t1cC1kYXJ3aW4tYW1kNjQiLCJ1cmwiOiJodHRwczovL2xpdGViYWNrdXAtY2RuLmNvbS9saXRlYmFja3VwLzAuMy4zMC9saXRlYmFja3VwLWRhcndpbi1hbWQ2NCIsInNoYTI1NiI6IjFlNjdlNTE3YWYzMTBhMmQ1MzBlYzk0MzBmNjljYTFmMmMzNDgwZjM3MmNkNDZkNjc3NjQwMzZlOTA0N2Y2N2QiLCJzaXplIjo0NzMzMjUyMSwib3MiOiJkYXJ3aW4iLCJhcmNoaXRlY3R1cmUiOiJhbWQ2NCJ9LHsibmFtZSI6ImxpdGViYWNrdXAtZGFyd2luLWFybTY0IiwiZmlsZW5hbWUiOiJsaXRlYmFja3VwLWRhcndpbi1hcm02NCIsInVybCI6Imh0dHBzOi8vbGl0ZWJhY2t1cC1jZG4uY29tL2xpdGViYWNrdXAvMC4zLjMwL2xpdGViYWNrdXAtZGFyd2luLWFybTY0Iiwic2hhMjU2IjoiZTNkYWMwOWE4MzZmODY3MDc4NzlhMTNjYjE0YjMwYjQyNGI4YzZhMGI4MGIwZDJlNDc0YTA4OTgzODY3YjlmZCIsInNpemUiOjQzOTE0OTYyLCJvcyI6ImRhcndpbiIsImFyY2hpdGVjdHVyZSI6ImFybTY0In1dfQ",
-            "signature": "OH8zqB8vaImr_623CHQ5dEEb0ED03O-ccLa9u1rs12Yf0sP2W4nc5DyoJ30ECAAS9iWTwAKs_XVIkpwNWZ8LBw"
+            "key_id": "01a21b80-c106-7d2a-ab03-c305fbb7d46f",
+            "document": "eyJ2ZXJzaW9uIjoiMS44LjAiLCJhcnRpZmFjdHMiOlt7Im5hbWUiOiJsaXRlYmFja3VwLWxpbnV4LWFtZDY0IiwiZmlsZW5hbWUiOiJsaXRlYmFja3VwLWxpbnV4LWFtZDY0IiwidXJsIjoiaHR0cHM6Ly9saXRlYmFja3VwLWNkbi5jb20vbGl0ZWJhY2t1cC8xLjguMC9saXRlYmFja3VwLWxpbnV4LWFtZDY0Iiwic2hhMjU2IjoiNjcxOTFhZDQzYTAyYjNiYzQ2Mzc1MDY4MjVmNmM3NmQ3NDlhYmRjMDVhNjVkMjAxYTYzZmQwOWNiYmJjYmU2MCIsInNpemUiOjU3NDkzOTY4LCJvcyI6ImxpbnV4IiwiYXJjaGl0ZWN0dXJlIjoiYW1kNjQifSx7Im5hbWUiOiJsaXRlYmFja3VwLWxpbnV4LWFybTY0IiwiZmlsZW5hbWUiOiJsaXRlYmFja3VwLWxpbnV4LWFybTY0IiwidXJsIjoiaHR0cHM6Ly9saXRlYmFja3VwLWNkbi5jb20vbGl0ZWJhY2t1cC8xLjguMC9saXRlYmFja3VwLWxpbnV4LWFybTY0Iiwic2hhMjU2IjoiMDgyMjY5NDQ3ZDQ4M2NhYWU3OTM3MjJmOTE4N2YzMGFkMTgyNDA2ZTY1ZTYzYWViMjhjZGZkNjljMTU5ODdkOCIsInNpemUiOjUyOTAwMDMyLCJvcyI6ImxpbnV4IiwiYXJjaGl0ZWN0dXJlIjoiYXJtNjQifSx7Im5hbWUiOiJsaXRlYmFja3VwLWRhcndpbi1hbWQ2NCIsImZpbGVuYW1lIjoibGl0ZWJhY2t1cC1kYXJ3aW4tYW1kNjQiLCJ1cmwiOiJodHRwczovL2xpdGViYWNrdXAtY2RuLmNvbS9saXRlYmFja3VwLzEuOC4wL2xpdGViYWNrdXAtZGFyd2luLWFtZDY0Iiwic2hhMjU2IjoiNWQ5MWEzMWEzNmIxNmIwMWQyMmYxNzcyY2QyYzRkMDkwN2NmZjdjM2JmNTgyNGEwM2NhZTQ0ZTllNmE1OTRlZCIsInNpemUiOjU3NTYwNTM3LCJvcyI6ImRhcndpbiIsImFyY2hpdGVjdHVyZSI6ImFtZDY0In0seyJuYW1lIjoibGl0ZWJhY2t1cC1kYXJ3aW4tYXJtNjQiLCJmaWxlbmFtZSI6ImxpdGViYWNrdXAtZGFyd2luLWFybTY0IiwidXJsIjoiaHR0cHM6Ly9saXRlYmFja3VwLWNkbi5jb20vbGl0ZWJhY2t1cC8xLjguMC9saXRlYmFja3VwLWRhcndpbi1hcm02NCIsInNoYTI1NiI6IjNjZWJlZGQzNWVhZDI4YzhhZDZjNDJjYWNkYWZmOWY4MDhjYWNlMjNhZjQ3OGZjZGVkOGM4YjEwYTdkNzQzYjciLCJzaXplIjo1MzUwMDU2Miwib3MiOiJkYXJ3aW4iLCJhcmNoaXRlY3R1cmUiOiJhcm02NCJ9XX0",
+            "signature": "KuHR_dyUxIW3fgXZ4U7RCGJi1tfBvto6pw_1HfEWyjxK4NcgDXoHvDVNB9ICcJOt4BpgI33CX1487-CvQtGcDQ"
           }
         }
       ]

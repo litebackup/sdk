@@ -188,11 +188,11 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	status, err := client.Sync(ctx, rule.Name) // optional: wait until your server has it
+	synced, err := client.Sync(ctx, rule.Name) // optional: wait until your server has it
 	if err != nil {
 		log.Fatal(err)
 	}
-	fmt.Printf("%s version %d is on your server\n", rule.Name, status.SyncedServer.Version)
+	fmt.Printf("%s version %d is on your server\n", rule.Name, synced.SyncedServer.Version)
 }
 ```
 

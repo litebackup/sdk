@@ -8,7 +8,7 @@ require "rubygems/package"
 load File.expand_path("../scripts/build-gems", __dir__)
 
 # scripts/build-gems: release verification, binary checks, and the gems it
-# builds. The fixture's 0.3.30 release is real, so its binaries are not
+# builds. The fixture's 1.8.0 release is real, so its binaries are not
 # here; the gems are built from a release of the gem's own version that this
 # test signs, with
 # stand-in binaries.
@@ -118,7 +118,7 @@ class BuildGemsTest < Minitest::Test
   def test_tampered_metadata_builds_nothing
     error = assert_raises(GemBuild::BuildError) do
       build(Litebackup::Release::RELEASE_KEYS, File.join(METADATA, "package-metadata-tampered.json"),
-            version: "0.3.30", package_version: "0.3.30")
+            version: VERSION, package_version: VERSION)
     end
     assert_includes(error.message, "does not hold a verified release")
     refute_path_exists("out")
@@ -158,7 +158,7 @@ class BuildGemsTest < Minitest::Test
   end
 
   def test_the_command_denies_the_real_release_without_its_binaries
-    output, status = Open3.capture2e(RbConfig.ruby, SCRIPT, "--version", "0.3.30", "--output", "out",
+    output, status = Open3.capture2e(RbConfig.ruby, SCRIPT, "--version", "1.8.0", "--output", "out",
                                      @working_directory, File.join(METADATA, "package-metadata.json"))
     assert_equal(1, status.exitstatus, output)
     assert_includes(output, "is missing; every platform is built together")

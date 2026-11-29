@@ -1,6 +1,6 @@
 #!/bin/bash
 # Run the Rust SDK's gates in pinned rust images, as the calling user, with
-# each toolchain's Cargo home and build directory under ~/.cache/litebackup-rust.
+# each toolchain's Cargo home and per-source build directories under ~/.cache/litebackup-rust.
 #
 # Usage:
 #   scripts/test [--rust VERSION] [--integration]   rustfmt, Clippy, the tests, rustdoc,
@@ -25,6 +25,8 @@ FEATURES=(release rusqlite sqlx tracing)
 CRATE_DIRECTORY="$(cd "$(dirname "${0}")/.." && pwd)"
 SDK_DIRECTORY="$(dirname "${CRATE_DIRECTORY}")"
 CACHE_ROOT="${HOME}/.cache/litebackup-rust"
+# Test binaries embed fixture paths, so build artifacts belong to one source tree.
+CRATE_PATH_HASH="$(printf '%s' "${CRATE_DIRECTORY}" | sha256sum | cut --delimiter=' ' --fields=1)"
 
 SELECTED_VERSIONS=("${RUST_VERSIONS[@]}")
 INTEGRATION=0
@@ -73,7 +75,7 @@ build_test_image() {
         --build-arg "CARGO_DENY_VERSION=${deny_version}" \
         --tag "${tag}" \
         --file "${CRATE_DIRECTORY}/scripts/Dockerfile" \
-        "${CRATE_DIRECTORY}/scripts" >/dev/null
+        "${CRATE_DIRECTORY}/scripts" > /dev/null
     echo "${tag}"
 }
 
@@ -118,7 +120,8 @@ fi
 for RUST_VERSION in "${SELECTED_VERSIONS[@]}"; do
     TEST_IMAGE="$(build_test_image "${RUST_VERSION}")"
     RUST_CACHE="${CACHE_ROOT}/${RUST_VERSION}"
-    mkdir --parents "${RUST_CACHE}/cargo" "${RUST_CACHE}/target"
+    BUILD_DIRECTORY="${RUST_CACHE}/builds/${CRATE_PATH_HASH}"
+    mkdir --parents "${RUST_CACHE}/cargo" "${BUILD_DIRECTORY}"
     if [[ "${#COMMAND[@]}" -gt 0 ]]; then
         CONTAINER_STEPS='"${@}"'
     else
@@ -129,10 +132,11 @@ for RUST_VERSION in "${SELECTED_VERSIONS[@]}"; do
         --user "$(id --user):$(id --group)" \
         --volume "${SDK_DIRECTORY}:${SDK_DIRECTORY}" \
         --volume "${RUST_CACHE}/cargo:/tmp/cargo" \
-        --volume "${RUST_CACHE}/target:/tmp/target" \
+        --volume "${BUILD_DIRECTORY}:/tmp/target" \
         --env HOME=/tmp \
         --env CARGO_HOME=/tmp/cargo \
         --env CARGO_TARGET_DIR=/tmp/target \
+        --env "CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-4}" \
         "${CONTAINER_ARGUMENTS[@]}" \
         --workdir "${CRATE_DIRECTORY}" \
         "${TEST_IMAGE}" \

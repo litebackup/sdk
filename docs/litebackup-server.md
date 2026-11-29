@@ -15,9 +15,9 @@ A dedicated VM is the recommended server deployment. Your applications and
 the Litebackup client can run in [Docker or other containers](sqlite-docker.md)
 and connect to that server.
 
-The current server package runs natively under systemd; it does not include
-a standalone Docker image or a server Compose deployment. The client Docker
-example is for backing up an application's SQLite files, not hosting the server.
+The server package runs natively under systemd. To run the server in a
+container behind your own proxy, with no outbound network, use the
+[container image](litebackup-behind-firewall.md) instead.
 
 ## Choose a VM
 
@@ -87,10 +87,9 @@ not to independent Litebackup servers sharing one hostname.
 For example, HAProxy calls this [TLS passthrough](https://www.haproxy.com/documentation/haproxy-unified-gateway/usage/routes/tlsroute/).
 The proxy forwards traffic; it does not need the instance's certificate or key.
 
-A production recipe for a TLS-terminating reverse proxy is not currently
-documented. The plain HTTP `--listen-address` setting applies to development
-mode; do not use `--development` as a production proxy backend. Use direct
-HTTPS or TCP/TLS passthrough for the current installation flow.
+To end TLS at your own proxy, run the server [behind your firewall](litebackup-behind-firewall.md),
+where it answers plain HTTP on `--listen-address` behind it. Never use
+`--development` as a production proxy backend.
 
 ## Add a machine and verify a backup
 
@@ -137,6 +136,8 @@ curl -fsS http://127.0.0.1:8099/metrics
 ```
 
 Keep this listener private. Public client traffic uses HTTPS 443.
+[Metrics](litebackup-metrics.md) lists every metric, with a Prometheus
+scrape job, alert rules, and a Grafana dashboard.
 
 Update the server through its instance controls, then update each installed
 client with `litebackup install cli`, run as the user that installed it. Keep npm SDK and binary versions

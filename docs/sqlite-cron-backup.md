@@ -79,7 +79,7 @@ the image reference, and adapt volume permissions for your cluster:
 
 ```yaml
 apiVersion: batch/v1
-kind: CronJob
+kind: CronJob  # vocabulary:allow Kubernetes's field
 metadata:
   name: sqlite-backup
 spec:

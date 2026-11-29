@@ -60,7 +60,7 @@ build_test_image() {
         --build-arg "RUBY_IMAGE=ruby:${1}-slim" \
         --tag "${tag}" \
         --file "${GEM_DIRECTORY}/test/Dockerfile" \
-        "${GEM_DIRECTORY}/test" >/dev/null
+        "${GEM_DIRECTORY}/test" > /dev/null
     echo "${tag}"
 }
 

@@ -5,7 +5,10 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"errors"
+	"fmt"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -24,29 +27,43 @@ func (c blockingConn) Close() error {
 	return nil
 }
 
-func TestSQLAdapterCloseHonorsTheCleanupContext(t *testing.T) {
-	release := make(chan struct{})
-	t.Cleanup(func() { close(release) })
-	sql.Register("litebackup-blocking-close", blockingDriver{release: release})
-	db, err := sql.Open("litebackup-blocking-close", "x")
-	if err != nil {
-		t.Fatal(err)
-	}
-	conn, err := db.Conn(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := conn.Close(); err != nil { // back to the idle pool, closed by db.Close
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
-	defer cancel()
-	started := time.Now()
-	err = SQLAdapter("litebackup-blocking-close", nil).Close(ctx, db)
-	if !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("close: %v, want the cleanup deadline", err)
-	}
-	if elapsed := time.Since(started); elapsed > 2*time.Second {
-		t.Fatalf("close took %s", elapsed)
-	}
+var blockingDriverSequence atomic.Uint64
+
+// TestSQLAdapterCloseTimeoutRetainsOwner checks a timed-out driver close cannot
+// be mistaken for a completed close when the caller retries it.
+func TestSQLAdapterCloseTimeoutRetainsOwner(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		release := make(chan struct{})
+		driverName := fmt.Sprintf("litebackup-blocking-close-%d", blockingDriverSequence.Add(1))
+		sql.Register(driverName, blockingDriver{release: release})
+		db, err := sql.Open(driverName, "x")
+		if err != nil {
+			t.Fatal(err)
+		}
+		conn, err := db.Conn(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := conn.Close(); err != nil {
+			t.Fatal(err)
+		}
+		adapter := SQLAdapter(driverName, nil)
+		ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+		defer cancel()
+		if err := adapter.Close(ctx, db); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("Close = %v, want the cleanup deadline", err)
+		}
+		closed := make(chan error, 1)
+		go func() { closed <- adapter.Close(t.Context(), db) }()
+		synctest.Wait()
+		select {
+		case err := <-closed:
+			t.Fatalf("retried Close returned %v before the driver finished", err)
+		default:
+		}
+		close(release)
+		if err := <-closed; err != nil {
+			t.Fatal(err)
+		}
+	})
 }

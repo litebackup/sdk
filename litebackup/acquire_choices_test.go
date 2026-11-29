@@ -16,7 +16,10 @@ func TestUnknownAcquireChoicesAreDenied(t *testing.T) {
 	for _, args := range []*AcquireArgs{
 		{OffloadDurability: Durability("sometimes")},
 	} {
-		if _, err := client.Acquire(t.Context(), "app.db", args); !IsCode(err, CodeInvalidArgument) {
+		if _, err := client.Acquire(t.Context(), "app.db", args); !IsCode(
+			err,
+			CodeInvalidArgument,
+		) {
 			t.Errorf("acquire with %+v: %v, want invalid_argument", args, err)
 		}
 	}

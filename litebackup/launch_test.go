@@ -73,8 +73,12 @@ func standInCalls(t *testing.T, calls string) []string {
 // check.
 func TestConnectPassesTheCredential(t *testing.T) {
 	const (
-		joinToken = "litebackup_join_exampletokenvalue@backups.example.com"
-		apiKey    = "litebackup_examplekeyvalue@backups.example.com"
+		joinToken = "litebackup_join_019f6391-ab47-7a60-980f-7027b891bdc7_01234" +
+			"56789abcdef0123456789abcdef0123456789abcdef0123456789abcde" +
+			"f@backups.example.com"
+		apiKey = "litebackup_key_019f6391-ab47-7a60-980f-7027b891bdc7_012345" +
+			"6789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" +
+			"@backups.example.com"
 	)
 	connects := []struct {
 		environment    string
@@ -120,7 +124,9 @@ func TestConnectPassesTheCredential(t *testing.T) {
 // before litebackup runs, as a malformed variable does for a foreground
 // backup.
 func TestConnectDeniesInviteCredentials(t *testing.T) {
-	const invite = "litebackup_invite_exampleinvitevalue@backups.example.com"
+	const invite = "litebackup_invite_019f6391-ab47-7a60-980f-7027b891bdc7_012" +
+		"3456789abcdef0123456789abcdef0123456789abcdef0123456789abc" +
+		"def@backups.example.com"
 	binary, calls := credentialStandIn(t)
 	t.Setenv(APIKeyEnvironment, "")
 	_, err := Connect(
@@ -135,7 +141,11 @@ func TestConnectDeniesInviteCredentials(t *testing.T) {
 	if !IsCode(err, CodeInvalidArgument) {
 		t.Fatalf("an invite in %s: %v, want invalid_argument", APIKeyEnvironment, err)
 	}
-	t.Setenv(APIKeyEnvironment, "litebackup_examplekeyvalue")
+	t.Setenv(
+		APIKeyEnvironment,
+		"litebackup_key_019f6391-ab47-7a60-980f-7027b891bdc7_012345"+
+			"6789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+	)
 	t.Setenv(BinaryPathEnvironment, binary)
 	err = Backup(t.Context(), "/var/lib/app/main.sqlite", nil)
 	if !IsCode(err, CodeInvalidArgument) {
@@ -149,7 +159,9 @@ func TestConnectDeniesInviteCredentials(t *testing.T) {
 // TestBackupPassesTheCredential checks that a foreground backup gets
 // LITEBACKUP_API_KEY, from the environment or from the client's APIKey.
 func TestBackupPassesTheCredential(t *testing.T) {
-	const apiKey = "litebackup_examplekeyvalue@backups.example.com"
+	const apiKey = "litebackup_key_019f6391-ab47-7a60-980f-7027b891bdc7_012345" +
+		"6789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" +
+		"@backups.example.com"
 	binary, calls := credentialStandIn(t)
 	t.Setenv(APIKeyEnvironment, apiKey)
 	t.Setenv(BinaryPathEnvironment, binary)
@@ -157,7 +169,9 @@ func TestBackupPassesTheCredential(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv(APIKeyEnvironment, "")
-	const joinToken = "litebackup_join_exampletokenvalue@backups.example.com"
+	const joinToken = "litebackup_join_019f6391-ab47-7a60-980f-7027b891bdc7_01234" +
+		"56789abcdef0123456789abcdef0123456789abcdef0123456789abcde" +
+		"f@backups.example.com"
 	err := backupWithBinary(t.Context(), &backupWithBinaryArgs{
 		session:    "unit",
 		binaryPath: binary,
@@ -215,10 +229,10 @@ func TestLaunchFailedCarriesTheCommandMessage(t *testing.T) {
 	}
 }
 
-// TestLaunchDrainRequiredKeepsItsCode launches with a credential the launch
+// TestLaunchDrainRequiredReportsItsCode launches with a credential the launch
 // command refuses because the session's client holds write locks: the error
 // keeps drain_required and the command's message.
-func TestLaunchDrainRequiredKeepsItsCode(t *testing.T) {
+func TestLaunchDrainRequiredReportsItsCode(t *testing.T) {
 	directory := t.TempDir()
 	binary := filepath.Join(directory, "litebackup")
 	script := "#!/bin/sh\n" +
@@ -247,7 +261,11 @@ func TestLaunchDrainRequiredKeepsItsCode(t *testing.T) {
 func TestUnusableBinaryNamesItsInterpreter(t *testing.T) {
 	directory := t.TempDir()
 	binary := filepath.Join(directory, "litebackup")
-	if err := os.WriteFile(binary, []byte("#!/nonexistent/litebackup-interpreter\n"), 0o755); err != nil {
+	if err := os.WriteFile(
+		binary,
+		[]byte("#!/nonexistent/litebackup-interpreter\n"),
+		0o755,
+	); err != nil {
 		t.Fatal(err)
 	}
 	unusableBinary := "starting " + binary + " failed: it cannot run because the interpreter " +
@@ -263,7 +281,8 @@ func TestUnusableBinaryNamesItsInterpreter(t *testing.T) {
 	if err := os.WriteFile(native, []byte("\x7fELF"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	want := "starting " + native + " failed: it cannot run because its interpreter or dynamic loader " +
+	want := "starting " + native + " failed: it cannot run because its interpreter or dynamic " +
+		"loader " +
 		"is not on this machine"
 	if message := startFailureMessage(native, fs.ErrNotExist); message != want {
 		t.Fatalf("a file without a #! line: %q", message)

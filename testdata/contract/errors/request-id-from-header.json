@@ -1,0 +1,20 @@
+{
+  "description": "A body without request_id takes it from the Litebackup-Request-ID header.",
+  "operation": "rules.list",
+  "response": {
+    "status": 502,
+    "content_type": "text/plain",
+    "headers": {
+      "Litebackup-Request-ID": "019f6391-ab47-7a60-980f-7027b891bdc7"
+    },
+    "body": "bad gateway"
+  },
+  "expect": {
+    "code": "http_502",
+    "message": "bad gateway",
+    "status": 502,
+    "request_id": "019f6391-ab47-7a60-980f-7027b891bdc7",
+    "field": null,
+    "details": {}
+  }
+}

@@ -14,6 +14,14 @@ final readonly class Error
         public string $code,
         public string $message,
         /**
+         * the ID of the request that failed, also in the Litebackup-Request-ID response header: the
+         * server's, when the server refused or failed the call, or else the client's own; quote it
+         * when reporting a problem
+         */
+        public string $requestId,
+        /** on 400 invalid_argument, the request field at fault, when one is */
+        public ?string $field,
+        /**
          * for rule_exists from backup-rules/start, the rule already saved for the path; stop it by
          * its ID before saving different settings
          */
@@ -27,6 +35,8 @@ final readonly class Error
         return new self(
             code: WireModel::string($fields, 'code', true),
             message: WireModel::string($fields, 'message', true),
+            requestId: WireModel::string($fields, 'request_id', true),
+            field: WireModel::string($fields, 'field', false),
             rule: WireModel::model($fields, 'rule', BackupRule::fromWire(...), false),
         );
     }

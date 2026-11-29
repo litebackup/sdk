@@ -48,21 +48,21 @@ def empty_rules(_received: Received) -> Reply:
     return 200, "application/json", b'{"rules":[]}'
 
 
-def test_keep_alive_reuses_one_connection() -> None:
+def test_requests_reuse_one_connection() -> None:
     daemon = ContractDaemon(empty_rules)
     connections: set[int] = set()
     original = daemon._server.RequestHandlerClass.handle  # type: ignore[attr-defined]
 
-    def counting_handle(handler: object) -> None:
-        connections.add(id(handler))
-        original(handler)
+    def counting_handle(handler: object) -> None:  # vocabulary:allow an HTTP request handler
+        connections.add(id(handler))  # vocabulary:allow an HTTP request handler
+        original(handler)  # vocabulary:allow an HTTP request handler
 
     daemon._server.RequestHandlerClass.handle = counting_handle  # type: ignore[attr-defined]
     try:
         with Litebackup(socket_path=daemon.socket_path) as client:
             for _ in range(5):
                 assert client.rules.list() == []
-            assert client.client_version == "1.6.0"
+            assert client.client_version == "1.9.0"
         assert len(connections) == 1
     finally:
         daemon.close()
@@ -114,7 +114,7 @@ def test_close_ends_a_pending_call() -> None:
         daemon.close()
 
 
-async def test_async_cancellation_propagates_and_the_client_keeps_working() -> None:
+async def test_async_cancellation_propagates_and_the_client_still_works() -> None:
     gate = threading.Event()
 
     def slow_then_fast(received: Received) -> Reply:
@@ -199,9 +199,11 @@ def test_session_sockets(tmp_path: Path) -> None:
         session_socket("Bad Name", {}, missing)
 
 
-INVITE = "litebackup_invite_exampleinvitevalue@backups.example.com"
-JOIN_TOKEN = "litebackup_join_exampletokenvalue@backups.example.com"
-API_KEY = "litebackup_examplekeyvalue@backups.example.com"
+CREDENTIAL_ID = "019f6391-ab47-7a60-980f-7027b891bdc7"
+CREDENTIAL_SECRET = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+INVITE = f"litebackup_invite_{CREDENTIAL_ID}_{CREDENTIAL_SECRET}@backups.example.com"
+JOIN_TOKEN = f"litebackup_join_{CREDENTIAL_ID}_{CREDENTIAL_SECRET}@backups.example.com"
+API_KEY = f"litebackup_key_{CREDENTIAL_ID}_{CREDENTIAL_SECRET}@backups.example.com"
 
 
 def test_invite_credentials_are_denied_without_echoing_them() -> None:
@@ -209,7 +211,7 @@ def test_invite_credentials_are_denied_without_echoing_them() -> None:
         with pytest.raises(LitebackupError) as raised:
             Litebackup(socket_path="/tmp/x.sock", **arguments)
         assert raised.value.code == "invalid_argument"
-        assert "invite token" in raised.value.message and "exampleinvitevalue" not in raised.value.message
+        assert "invite token" in raised.value.message and CREDENTIAL_SECRET not in raised.value.message
 
 
 def credential_stand_in(tmp_path: Path) -> tuple[str, Path, dict[str, str]]:
@@ -270,8 +272,8 @@ def test_foreground_backup_gets_the_api_key(tmp_path: Path) -> None:
 
 def test_release_metadata() -> None:
     release = find_release((METADATA / "package-metadata.json").read_text())
-    assert release.version == "0.3.30" and release.channels == ["stable"]
-    assert release.file("litebackup-linux-amd64").sha256 == "3338a925ace256760fe48c1fb660c6ffdcc9be570fef5af7f40f8d34ae9391d7"
+    assert release.version == "1.8.0" and release.channels == ["stable"]
+    assert release.file("litebackup-linux-amd64").sha256 == "67191ad43a02b3bc4637506825f6c76d749abdc05a65d201a63fd09cbbbcbe60"
     with pytest.raises(LookupError):
         find_release((METADATA / "package-metadata.json").read_text(), version="0.3.1")
     with pytest.raises(SignatureError):
@@ -279,7 +281,7 @@ def test_release_metadata() -> None:
     with pytest.raises(SignatureError):
         find_release(
             (METADATA / "package-metadata.json").read_text(),
-            keys={"01a1ead6-4b94-79ca-81f4-3a67c112bc0b": "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo"},
+            keys={"01a21b80-c106-7d2a-ab03-c305fbb7d46f": "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo"},
         )
 
 
@@ -346,7 +348,7 @@ async def test_launch_failed_carries_the_command_message(tmp_path: Path) -> None
     assert _launch.launch_denial("plain text\n") == (ErrorCode.LAUNCH_FAILED, "plain text")
 
 
-def test_a_launch_that_denies_another_credential_keeps_drain_required(tmp_path: Path) -> None:
+def test_a_launch_that_denies_another_credential_reports_drain_required(tmp_path: Path) -> None:
     message = "drain it first with litebackup drain, then change the key"
     binary = executable(tmp_path / "litebackup", f'echo \'{{"code":"{spec_codes.DRAIN_REQUIRED}","message":"{message}"}}\' >&2\nexit 1')
     environment = {"PATH": os.environ.get("PATH", ""), "HOME": str(tmp_path), "XDG_RUNTIME_DIR": str(tmp_path / "run")}
@@ -534,6 +536,128 @@ async def test_async_close_during_connect_leaves_no_connection(tmp_path: Path, m
         for writer in accepted:
             writer.close()
         await server.wait_closed()
+
+
+class ClosingDaemon:
+    """Answers or closes each request in turn, as plan says, holding the first two answers until both arrive.
+
+    Holding them makes the first two calls use two connections, which the pool then keeps idle.
+    """
+
+    def __init__(self, socket_path: str, plan: list[str]) -> None:
+        self.plan = plan
+        self.requests = 0
+        self.connections = 0
+        self._lock = threading.Lock()
+        self._both_arrived = threading.Barrier(2)
+        self._listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self._listener.bind(socket_path)
+        self._listener.listen()
+        threading.Thread(target=self._accept, daemon=True).start()
+
+    def _accept(self) -> None:
+        while True:
+            try:
+                connection, _ = self._listener.accept()
+            except OSError:
+                return
+            with self._lock:
+                self.connections += 1
+            threading.Thread(target=self._serve, args=(connection,), daemon=True).start()
+
+    def _serve(self, connection: socket.socket) -> None:
+        with connection:
+            received = b""
+            while True:
+                while b"\r\n\r\n" not in received:
+                    data = connection.recv(65536)
+                    if not data:
+                        return
+                    received += data
+                _, _, received = received.partition(b"\r\n\r\n")
+                with self._lock:
+                    index = self.requests
+                    self.requests += 1
+                if self.plan[index] == "close":
+                    return
+                if index < 2:
+                    self._both_arrived.wait(5)
+                body = b'{"rules":[]}'
+                connection.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n%s" % (len(body), body))
+
+    def close(self) -> None:
+        self._listener.close()
+
+
+# The daemon's plan for a GET after two calls left two idle connections, the calls the GET makes, and the code it fails with.
+# Its reused connection closes without an answer, so it is sent once more on a new connection, and only once: a
+# second idle connection is never tried, and a second closed connection fails the call.
+RESENDS = [
+    (["answer", "answer", "close", "answer"], 2, None),
+    (["answer", "answer", "close", "close", "answer"], 2, "connection_failed"),
+]
+
+
+@pytest.mark.parametrize(("plan", "sent", "code"), RESENDS)
+def test_a_get_on_a_closed_reused_connection_is_sent_once_more(tmp_path: Path, plan: list[str], sent: int, code: str | None) -> None:
+    daemon = ClosingDaemon(str(tmp_path / "client.sock"), plan)
+    transport = SyncTransport(str(tmp_path / "client.sock"))
+    try:
+        filling = [threading.Thread(target=transport.request, args=("GET", "/v1/backup-rules/list", None, 10)) for _ in range(2)]
+        for thread in filling:
+            thread.start()
+        for thread in filling:
+            thread.join(10)
+        assert (daemon.requests, len(transport._idle)) == (2, 2)
+        if code is None:
+            assert transport.request("GET", "/v1/backup-rules/list", None, 10).status == 200
+        else:
+            with pytest.raises(LitebackupError) as raised:
+                transport.request("GET", "/v1/backup-rules/list", None, 10)
+            assert raised.value.code == code
+        assert (daemon.requests - 2, daemon.connections) == (sent, 3)
+    finally:
+        transport.close()
+        daemon.close()
+
+
+@pytest.mark.parametrize(("plan", "sent", "code"), RESENDS)
+async def test_async_a_get_on_a_closed_reused_connection_is_sent_once_more(
+    tmp_path: Path, plan: list[str], sent: int, code: str | None
+) -> None:
+    daemon = ClosingDaemon(str(tmp_path / "client.sock"), plan)
+    transport = AsyncTransport(str(tmp_path / "client.sock"))
+    try:
+        await asyncio.gather(*(transport.request("GET", "/v1/backup-rules/list", None, 10) for _ in range(2)))
+        assert (daemon.requests, len(transport._idle)) == (2, 2)
+        if code is None:
+            assert (await transport.request("GET", "/v1/backup-rules/list", None, 10)).status == 200
+        else:
+            with pytest.raises(LitebackupError) as raised:
+                await transport.request("GET", "/v1/backup-rules/list", None, 10)
+            assert raised.value.code == code
+        assert (daemon.requests - 2, daemon.connections) == (sent, 3)
+    finally:
+        await transport.close()
+        daemon.close()
+
+
+def test_a_post_on_a_closed_reused_connection_is_never_sent_again(tmp_path: Path) -> None:
+    daemon = ClosingDaemon(str(tmp_path / "client.sock"), ["answer", "answer", "close", "answer"])
+    transport = SyncTransport(str(tmp_path / "client.sock"))
+    try:
+        filling = [threading.Thread(target=transport.request, args=("GET", "/v1/backup-rules/list", None, 10)) for _ in range(2)]
+        for thread in filling:
+            thread.start()
+        for thread in filling:
+            thread.join(10)
+        with pytest.raises(LitebackupError) as raised:
+            transport.request("POST", "/v1/backups/sync", b"{}", 10)
+        assert raised.value.code == "connection_failed"
+        assert daemon.requests == 3
+    finally:
+        transport.close()
+        daemon.close()
 
 
 class FailoverDaemon:
@@ -1248,7 +1372,7 @@ async def test_async_once_stops_a_job_past_its_deadline(tmp_path: Path, monkeypa
     assert time.monotonic() - started < 5
 
 
-async def test_once_returns_when_a_child_the_job_started_keeps_its_output_open(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_once_returns_when_a_child_the_job_started_holds_its_output_open(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(_foreground, "DRAIN_SECONDS", 0.2)
     child_file = tmp_path / "child.pid"
     binary = executable(tmp_path / "litebackup", f'sleep 30 >&2 &\necho $! > "{child_file}"\nexit 0')
@@ -1264,7 +1388,7 @@ async def test_once_returns_when_a_child_the_job_started_keeps_its_output_open(t
         _kill_saved_pid(child_file)
 
 
-async def test_cancelling_once_returns_when_a_child_the_job_started_keeps_its_output_open(
+async def test_cancelling_once_returns_when_a_child_the_job_started_holds_its_output_open(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(_foreground, "STOP_GRACE_SECONDS", 0.2)
@@ -1315,7 +1439,7 @@ async def test_cancelling_once_while_its_deadline_stops_the_job_still_ends_the_j
     assert not process_exists(pid)
 
 
-async def test_a_failed_job_keeps_its_first_diagnostic_after_long_output(tmp_path: Path) -> None:
+async def test_a_failed_job_reports_its_first_diagnostic_after_long_output(tmp_path: Path) -> None:
     script = (
         """echo '{"code":"invalid_database","message":"broken.db: not a database"}' >&2\n"""
         + f"{shutil.which('head')} -c 70000 /dev/zero | tr '\\\\0' 'x' >&2\necho >&2\n"

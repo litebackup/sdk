@@ -7,16 +7,29 @@ from typing import Literal
 
 from .errors import invalid_argument
 
+CredentialType = Literal["api_key", "join_token"]
+
+_NOT_A_CREDENTIAL = (
+    "expected an API key or a join token as the console shows it, "
+    "litebackup_key_<id>_<secret> or litebackup_join_<id>_<secret>; get one from Machines → Add machine"
+)
+
+# White space as Unicode defines it, the characters Go's strings.TrimSpace removes. Python's
+# str.strip() also removes U+001C to U+001F, which are not white space.
+_WHITE_SPACE = "\t\n\v\f\r \x85\xa0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000"
+
 API_KEY_ENVIRONMENT = "LITEBACKUP_API_KEY"
 """Holds the credential a daemon uses when it starts: an API key, or a join token the daemon
 exchanges once for a key of the machine, then @ and the server's address."""
 
-# Join and invite tokens start with longer prefixes of an API key's.
-_API_KEY_PREFIX = "litebackup_"
-_JOIN_TOKEN_PREFIX = "litebackup_join_"
-_INVITE_PREFIX = "litebackup_invite_"
+# Every credential is litebackup_<type>_<id>_<secret>: <id> is a canonical lowercase UUIDv7
+# (version 7, RFC 9562 variant) and <secret> is 64 lowercase hexadecimal digits.
+_CREDENTIAL = re.compile(
+    r"litebackup_(?P<type>[a-z]+)_[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}_[0-9a-f]{64}",
+    re.ASCII,
+)
 
-CredentialType = Literal["api_key", "join_token"]
+_TYPES: dict[str, CredentialType] = {"key": "api_key", "join": "join_token"}
 
 
 # The server address a credential may name, as the daemon checks it: an optional http:// or https://
@@ -28,12 +41,13 @@ _SERVER_ADDRESS = re.compile(
 
 
 def credential_type(key_and_server: str | None) -> CredentialType | None:
-    """Tells an API key from a join token by prefix; None for an empty credential, which leaves the daemon its saved key.
+    """Tells an API key from a join token by its type, key or join, in litebackup_<type>_<id>_<secret>.
 
-    Raises invalid_argument, without repeating the credential, for an invite token, a credential with
-    neither prefix, or one without @ and the server's address: a host, or an http:// or https:// URL of one.
+    None for an empty credential, which leaves the daemon its saved key. Raises invalid_argument,
+    without repeating the credential, for an invite token, a credential of any other type or form,
+    or one without @ and the server's address: a host, or an http:// or https:// URL of one.
     """
-    stripped = (key_and_server or "").strip()
+    stripped = (key_and_server or "").strip(_WHITE_SPACE)
     if not stripped:
         return None
     secret, separator, server = stripped.rpartition("@")
@@ -42,12 +56,11 @@ def credential_type(key_and_server: str | None) -> CredentialType | None:
             "expected <API_KEY>@<HOST>: an API key or a join token from Machines → Add machine, "
             "then @ and the server's address: a host, or an http:// or https:// URL of one"
         )
-    if secret.startswith(_INVITE_PREFIX):
+    match = _CREDENTIAL.fullmatch(secret)
+    if match is not None and match["type"] == "invite":
         raise invalid_argument(
             "this is an invite token, which signs a person in to the console; use an API key or a join token from Machines → Add machine"
         )
-    if secret.startswith(_JOIN_TOKEN_PREFIX):
-        return "join_token"
-    if secret.startswith(_API_KEY_PREFIX):
-        return "api_key"
-    raise invalid_argument(f"expected an API key or a join token, which start with {_API_KEY_PREFIX}; get one from Machines → Add machine")
+    if match is None or match["type"] not in _TYPES:
+        raise invalid_argument(_NOT_A_CREDENTIAL)
+    return _TYPES[match["type"]]

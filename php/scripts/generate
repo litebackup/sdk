@@ -9,7 +9,7 @@ declare(strict_types=1);
  * string constants for each string enum, one class in each file, as
  * Composer's PSR-4 autoloading finds them. Properties are the wire names in
  * camelCase, as the TypeScript SDK spells them. The spec's ErrorCode enum
- * is left to scripts/internal/errorcodes, which writes ErrorCodes.php.
+ * is left to scripts/errorcodes, which writes ErrorCodes.php.
  * scripts/test generate runs it in the pinned PHP image; CI checks that the
  * committed files are current.
  *
@@ -108,6 +108,26 @@ function docblock(?string $text, string $indent): array
     }
     $block[] = $indent . ' */';
     return $block;
+}
+
+/**
+ * The property with a single-element allOf of a $ref as that $ref, which is
+ * how the spec writes a nullable reference.
+ *
+ * @param array<string, mixed> $property
+ * @return array<string, mixed>
+ */
+function singleReference(array $property): array
+{
+    $references = $property['allOf'] ?? null;
+    if (!is_array($references)) {
+        return $property;
+    }
+    if (count($references) !== 1 || !is_array($references[0]) || !isset($references[0]['$ref'])) {
+        throw new RuntimeException('unsupported allOf in the spec: ' . json_encode($property));
+    }
+    unset($property['allOf']);
+    return ['$ref' => $references[0]['$ref']] + $property;
 }
 
 /**
@@ -220,7 +240,10 @@ function modelClass(string $name, array $schema, array $schemas): array
     $arguments = [];
     $parameterTypes = [];
     foreach ($properties as $field => $property) {
-        [$type, $documentedType, $decoding] = fieldDecoding($field, $property, $schemas, in_array($field, $required, true));
+        // A property that may have no value, required or not, decodes to null
+        // when it has none; a nullable reference is a one-element allOf.
+        $hasValue = in_array($field, $required, true) && ($property['nullable'] ?? false) !== true;
+        [$type, $documentedType, $decoding] = fieldDecoding($field, singleReference($property), $schemas, $hasValue);
         $propertyName = propertyName($field);
         $description = textOrNull($property['description'] ?? null);
         array_push($parameters, ...docblock($description, '        '));

@@ -10,7 +10,7 @@ import time
 
 import h11
 
-from ._wire import CLIENT_VERSION_HEADER, RESPONSE_LIMIT, SDK_VERSION_HEADER, SDK_VERSION_VALUE
+from ._wire import CLIENT_VERSION_HEADER, REQUEST_ID_HEADER, RESPONSE_LIMIT, SDK_VERSION_HEADER, SDK_VERSION_VALUE
 from .errors import ErrorCode, LitebackupError
 
 POOL_SIZE = 4
@@ -20,12 +20,13 @@ READ_SIZE = 65536
 class Answer:
     """A whole answer read from the socket."""
 
-    __slots__ = ("body", "client_version", "status")
+    __slots__ = ("body", "client_version", "request_id", "status")
 
-    def __init__(self, status: int, client_version: str, body: bytes) -> None:
+    def __init__(self, status: int, client_version: str, body: bytes, request_id: str = "") -> None:
         self.status = status
         self.client_version = client_version
         self.body = body
+        self.request_id = request_id
 
 
 def request_events(method: str, target: str, body: bytes | None) -> list[h11.Request | h11.Data | h11.EndOfMessage]:
@@ -46,6 +47,7 @@ class AnswerReader:
     def __init__(self) -> None:
         self.status = 0
         self.client_version = ""
+        self.request_id = ""
         self.chunks: list[bytes] = []
         self.size = 0
         self.started = False
@@ -58,6 +60,8 @@ class AnswerReader:
             for name, value in event.headers:
                 if name.decode("latin-1").lower() == CLIENT_VERSION_HEADER:
                     self.client_version = value.decode("latin-1")
+                elif name.decode("latin-1").lower() == REQUEST_ID_HEADER:
+                    self.request_id = value.decode("latin-1")
         elif isinstance(event, h11.Data):
             self.size += len(event.data)
             if self.size > RESPONSE_LIMIT:
@@ -70,7 +74,7 @@ class AnswerReader:
         return False
 
     def answer(self) -> Answer:
-        return Answer(self.status, self.client_version, b"".join(self.chunks))
+        return Answer(self.status, self.client_version, b"".join(self.chunks), self.request_id)
 
 
 class _Connection:
@@ -96,11 +100,12 @@ class SyncTransport:
         self._active: set[_Connection] = set()
         self.closed = False
 
-    def _pooled_connection(self) -> tuple[_Connection, bool]:
+    def _pooled_connection(self, fresh: bool) -> tuple[_Connection, bool]:
+        """An idle connection, or a new one when there is none or fresh is set; reports whether it was reused."""
         with self._lock:
             if self.closed:
                 raise LitebackupError(ErrorCode.CLOSED, "the client is closed")
-            while self._idle:
+            while self._idle and not fresh:
                 connection = self._idle.pop()
                 if connection.dropped():
                     connection.socket.close()
@@ -124,12 +129,14 @@ class SyncTransport:
     def request(self, method: str, target: str, body: bytes | None, deadline_seconds: float | None) -> Answer:
         """Sends one request and reads its whole answer.
 
-        A GET that fails on a reused connection before any answer arrives is sent
-        once more on a new one; other requests are never sent twice.
+        A GET whose reused connection turns out to be closed before any answer
+        arrives is sent once more, and only once, on a new connection; other
+        requests are never sent twice.
         """
         deadline = None if deadline_seconds is None else time.monotonic() + deadline_seconds
+        resent = False
         while True:
-            connection, reused = self._pooled_connection()
+            connection, reused = self._pooled_connection(fresh=resent)
             reader = AnswerReader()
             try:
                 answer = self._exchange(connection, reused, method, target, body, deadline, reader)
@@ -144,7 +151,8 @@ class SyncTransport:
                     raise LitebackupError(
                         ErrorCode.TIMEOUT, "the daemon did not answer within the call's timeout; it may still finish the operation"
                     ) from error
-                if reused and method == "GET" and not reader.started:
+                if reused and method == "GET" and not reader.started and not resent:
+                    resent = True
                     continue
                 raise LitebackupError(ErrorCode.CONNECTION_FAILED, str(error) or type(error).__name__) from error
             protocol = connection.protocol

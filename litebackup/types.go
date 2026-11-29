@@ -31,7 +31,8 @@ const DurabilityNone Durability = "none"
 type WriteProtection = ReplicaRequestWriteProtection
 
 const (
-	// WriteProtectionLock holds the SQLite write lock, so app writes get SQLITE_BUSY while readers carry on.
+	// WriteProtectionLock holds the SQLite write lock, so app writes get SQLITE_BUSY while readers
+	// carry on.
 	WriteProtectionLock WriteProtection = ReplicaRequestWriteProtectionLock
 	// WriteProtectionDetect rebases the replica after a local write.
 	WriteProtectionDetect WriteProtection = ReplicaRequestWriteProtectionDetect

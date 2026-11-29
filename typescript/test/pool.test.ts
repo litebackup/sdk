@@ -77,7 +77,7 @@ async function eventually(timeoutMillis: number, check: () => boolean, message: 
 
 const isCode = (code: string) => (error: unknown) => error instanceof LitebackupError && error.code === code;
 
-test("a lease keeps its lock and handle between calls, and syncs only with a durability", async (t) => {
+test("a lease holds its lock and handle between calls, and syncs only with a durability", async (t) => {
   const path = join(await scratchDirectory(t), "7.sqlite");
   const lease = await leaseDaemon(t, acquiredStatus(path));
   const pool = lease.client.databases.pool({ adapter: lease.adapter() });
@@ -189,7 +189,7 @@ test("close waits for running calls, refuses new ones, and only then closes hand
   assert.deepEqual(lease.steps.slice(-2), ["work done", "close"]);
 });
 
-test("idleRelease defaults to a minute, and 0 keeps the lease", async (t) => {
+test("idleRelease defaults to a minute, and 0 holds the lease", async (t) => {
   const idleCheckMillis = poolTiming.idleCheckMillis;
   poolTiming.idleCheckMillis = 10;
   t.after(() => {
@@ -231,7 +231,7 @@ test("the release gets what closing left of the cleanup timeout", async (t) => {
   assert.ok(timeout >= 1000 && timeout <= 1600, `release timeout ${timeout} ms, want what the 500 ms close left of 2 s`);
 });
 
-test("pool.release ends a lease, and a failed close is a close LeaseCleanupError that keeps it", async (t) => {
+test("pool.release ends a lease, and a failed close is a close LeaseCleanupError that holds it", async (t) => {
   const path = join(await scratchDirectory(t), "7.sqlite");
   const lease = await leaseDaemon(t, acquiredStatus(path));
   let closeFails = true;
@@ -303,25 +303,28 @@ test("a pool refuses a cleanup timeout of zero, a missing adapter, and a lease d
   await pool.close();
 });
 
-test("use brings an offloaded rule database back once, keeps it open, and refuses the wrong calls", async (t) => {
-  const path = join(await scratchDirectory(t), "42.sqlite");
-  const lease = await leaseDaemon(t, ruleStatus(path, "offloaded"));
-  const pool = lease.client.databases.pool({ adapter: lease.adapter() });
-  let calls = 0;
-  await Promise.all([1, 2, 3, 4].map(() => pool.use("tenants/42.sqlite", (db) => {
-    assert.equal(db, "db");
-    calls++;
-  })));
-  assert.equal(calls, 4);
-  assert.equal(lease.steps.filter((step) => step === "open").length, 1, String(lease.steps));
-  assert.equal(lease.steps.filter((step) => step === "acquire").length, 1, String(lease.steps));
-  await assert.rejects(pool.lease("tenants/42.sqlite", {}, () => {}), isCode(ErrorCode.invalidArgument));
-  Object.assign(lease.status, { name: "agents/7.sqlite", acquired: true, backup_rule_id: undefined });
-  await assert.rejects(pool.use("agents/7.sqlite", () => {}), isCode(ErrorCode.invalidArgument));
-  await pool.close();
-  assert.equal(lease.steps.filter((step) => step === "close").length, 1);
-  assert.equal(lease.daemon.received("/v1/databases/release").length, 0);
-});
+for (const databaseState of ["offloaded", "offloading"]) {
+  test(`use brings an ${databaseState} rule database back once, holds it open, and refuses the wrong calls`, async (t) => {
+    const path = join(await scratchDirectory(t), "42.sqlite");
+    const lease = await leaseDaemon(t, ruleStatus(path, databaseState));
+    const pool = lease.client.databases.pool({ adapter: lease.adapter() });
+    let calls = 0;
+    await Promise.all([1, 2, 3, 4].map(() => pool.use("tenants/42.sqlite", (db) => {
+      assert.equal(db, "db");
+      calls++;
+    })));
+    assert.equal(calls, 4);
+    assert.equal(lease.steps.filter((step) => step === "open").length, 1, String(lease.steps));
+    assert.equal(lease.steps.filter((step) => step === "acquire").length, 1, String(lease.steps));
+    await assert.rejects(pool.lease("tenants/42.sqlite", {}, () => {}), isCode(ErrorCode.invalidArgument));
+    Object.assign(lease.status, { name: "agents/7.sqlite", acquired: true, backup_rule_id: undefined });
+    await assert.rejects(pool.use("agents/7.sqlite", () => {}), isCode(ErrorCode.invalidArgument));
+    await pool.close();
+    assert.equal(lease.steps.filter((step) => step === "close").length, 1);
+    assert.equal(lease.daemon.received("/v1/databases/release").length, 0);
+  });
+}
+
 
 test("an idle rule database closes only when idleClose or its rule says so", async (t) => {
   const idleCheckMillis = poolTiming.idleCheckMillis;
@@ -343,7 +346,7 @@ test("an idle rule database closes only when idleClose or its rule says so", asy
   }
 });
 
-test("a failed idle close keeps the rule database's handle, so the next check and close retry", async (t) => {
+test("a failed idle close holds the rule database's handle, so the next check and close retry", async (t) => {
   const idleCheckMillis = poolTiming.idleCheckMillis;
   poolTiming.idleCheckMillis = 10;
   t.after(() => {
@@ -405,7 +408,7 @@ test("a rollback-journal database under a rule that offloads it closes after its
   }
 });
 
-test("a failed close after the last use goes to onReleaseError and keeps the handle", async (t) => {
+test("a failed close after the last use goes to onReleaseError and holds the handle", async (t) => {
   const path = join(await scratchDirectory(t), "42.sqlite");
   await writeFile(path, "");
   const lease = await leaseDaemon(t, { ...ruleStatus(path, "synced"), journal_mode: "rollback" });

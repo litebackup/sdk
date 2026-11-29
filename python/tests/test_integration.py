@@ -46,10 +46,30 @@ class DevelopmentServer:
             "LITEBACKUP_API_KEY": "",
             "LITEBACKUP_SESSION": "",
         }
+        self.cleanup = subprocess.Popen(
+            ["python3", str(SDK_ROOT / "testdata" / "stop_sessions.py")],
+            stdin=subprocess.PIPE,
+            text=True,
+            start_new_session=True,
+        )
+        try:
+            self.start()
+        except BaseException:
+            self.close()
+            raise
+
+    def register_cleanup(self, arguments: list[str]) -> None:
+        assert self.cleanup.stdin is not None
+        self.cleanup.stdin.write(json.dumps({"arguments": arguments}) + "\n")
+        self.cleanup.stdin.flush()  # vocabulary:allow flush empties the pipe buffer
+
+    def start(self) -> None:
+        self.register_cleanup([self.binary, "server", "run", "--development", "--data-directory", self.data])
         self.log = open(os.path.join(self.directory, "server.log"), "w")  # noqa: SIM115
         self.process = subprocess.Popen(
             [self.binary, "server", "run", "--development", "--data-directory", self.data, "--listen-address", self.address,
-             "--archive-delay", "1s", "--minimum-sync-interval", "0s", "--session-lease", "3s", "--session-heartbeat", "1s"],
+             "--archive-delay", "1s", "--minimum-sync-interval", "0s", "--session-lease", "3s", "--session-heartbeat", "1s",
+             "--health-address", "127.0.0.1:0"],
             stdout=self.log, stderr=self.log, env=self.environment,
         )  # fmt: skip
         deadline = time.monotonic() + 30
@@ -74,7 +94,6 @@ class DevelopmentServer:
         )
         self.admin("setup", "complete", "key_backup")
         self.admin("setup", "complete", "retention")
-        self.sessions: list[str] = []
 
     def admin(self, *arguments: str) -> str:
         return subprocess.run(
@@ -95,7 +114,7 @@ class DevelopmentServer:
     def session(self, name: str) -> tuple[str, str]:
         """A session of this run and its join token."""
         session = f"{name}-{self.tag}"
-        self.sessions.append(session)
+        self.register_cleanup([self.binary, "daemon", "--session", session])
         return session, self.join_token(session)
 
     def path(self, *elements: str) -> str:
@@ -104,13 +123,17 @@ class DevelopmentServer:
         return path
 
     def close(self) -> None:
-        for session in self.sessions:
-            subprocess.run([self.binary, "drain", "--session", session], env=self.environment, capture_output=True, timeout=30, check=False)
-        self.process.kill()
-        self.process.wait()
-        self.log.close()
-        subprocess.run(["pkill", "-9", "-f", self.tag], check=False)
-        shutil.rmtree(self.directory, ignore_errors=True)
+        try:
+            assert self.cleanup.stdin is not None
+            self.cleanup.stdin.close()
+            assert self.cleanup.wait(timeout=60) == 0, "session cleanup failed"
+        finally:
+            if hasattr(self, "process"):
+                self.process.kill()
+                self.process.wait()
+            if hasattr(self, "log"):
+                self.log.close()
+            shutil.rmtree(self.directory, ignore_errors=True)
 
 
 @pytest.fixture
@@ -194,8 +217,8 @@ def test_cross_language_handoff(server: DevelopmentServer) -> None:
     go_path = server.path("go", "42.sqlite")
     environment = {**server.environment, "LITEBACKUP_SESSION": go_session, "LITEBACKUP_API_KEY": go_token}
     step = subprocess.run(
-        ["go", "run", "./litebackup/internal/handoff", name, go_path, "5", "1"],
-        cwd=SDK_ROOT, env=environment, capture_output=True, text=True, timeout=300, check=False,
+        ["go", "run", "./handoff", name, go_path, "5", "1"],
+        cwd=SDK_ROOT / "tools", env=environment, capture_output=True, text=True, timeout=300, check=False,
     )  # fmt: skip
     assert step.returncode == 0, step.stderr + step.stdout
     expected_rows = 6
@@ -247,7 +270,7 @@ def test_cross_language_handoff(server: DevelopmentServer) -> None:
         assert rows(back) == expected_rows
 
 
-async def test_async_cancelled_lease_is_released_by_close(server: DevelopmentServer) -> None:
+async def test_async_cancelled_lease_is_released_on_close(server: DevelopmentServer) -> None:
     """A cancelled lease keeps the lock until the pool closes, which rolls back, closes, and releases it."""
     session, token = server.session("async")
     path = server.path("async", "7.sqlite")
@@ -279,7 +302,7 @@ async def test_async_cancelled_lease_is_released_by_close(server: DevelopmentSer
     assert rows(path) == 0
 
 
-def test_close_failure_keeps_the_database_acquired(server: DevelopmentServer) -> None:
+def test_close_failure_leaves_the_database_acquired(server: DevelopmentServer) -> None:
     session, token = server.session("close")
     path = server.path("close", "9.sqlite")
     Path(path).touch()
@@ -305,3 +328,23 @@ def test_close_failure_keeps_the_database_acquired(server: DevelopmentServer) ->
         leaked.close()
         litebackup.databases.release("agents/9.sqlite", durability="server")
         assert not litebackup.databases.writer("agents/9.sqlite").this_machine
+
+
+def test_failed_server_initialization_stops_server(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    directory = tmp_path / "failed server"
+    directory.mkdir()
+    monkeypatch.setattr(tempfile, "mkdtemp", lambda **kwargs: str(directory))
+
+    def fail_setup(self: DevelopmentServer, *arguments: str) -> str:
+        raise RuntimeError("setup failed")
+
+    monkeypatch.setattr(DevelopmentServer, "admin", fail_setup)
+    with pytest.raises(RuntimeError, match="setup failed"):
+        DevelopmentServer()
+    assert not directory.exists()
+    for command_line in Path("/proc").glob("[0-9]*/cmdline"):
+        try:
+            arguments = command_line.read_bytes().split(b"\0")
+        except (FileNotFoundError, ProcessLookupError, PermissionError):
+            continue
+        assert os.fsencode(directory / "server") not in arguments

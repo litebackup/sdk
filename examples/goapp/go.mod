@@ -1,9 +1,11 @@
 module example.com/goapp
 
-go 1.26.0
+go 1.27
+
+toolchain go1.27.4
 
 require (
-	github.com/litebackup/sdk v1.5.0
+	github.com/litebackup/sdk v1.6.0
 	modernc.org/sqlite v1.62.0
 )
 

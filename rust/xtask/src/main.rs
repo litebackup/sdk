@@ -2,11 +2,12 @@
 //! `../client-openapi.yaml`: a struct for each response schema, and a string
 //! newtype with a constant per value for each enum, so values a newer daemon
 //! sends survive. Request schemas are left out: the crate's options build
-//! request bodies. The spec's `ErrorCode` enum is `scripts/internal/errorcodes`'.
+//! request bodies. The spec's `ErrorCode` enum is `scripts/errorcodes`'.
 //! `scripts/test generate` runs it; CI checks that the committed file is
 //! current.
 //!
-//! Usage: `cargo xtask [output file]`
+//! Usage from the Rust crate directory: `cargo xtask [output file]`.
+//! Paths belong to the invoking source tree, even when Cargo reuses a cached binary.
 
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
@@ -49,11 +50,8 @@ const ENUM_FIELDS: [(&str, &str, &str); 1] = [("PrefixReplica", "write_protectio
 const KEYWORDS: [&str; 6] = ["type", "match", "ref", "move", "use", "where"];
 
 fn main() -> ExitCode {
-    let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let crate_directory = manifest.parent().unwrap_or(&manifest).to_path_buf();
-    let output =
-        std::env::args_os().nth(1).map_or_else(|| crate_directory.join("src/generated/models.rs"), PathBuf::from);
-    match write_models(&crate_directory.join("../client-openapi.yaml"), &output) {
+    let output = std::env::args_os().nth(1).map_or_else(|| PathBuf::from("src/generated/models.rs"), PathBuf::from);
+    match write_models(Path::new("../client-openapi.yaml"), &output) {
         Ok(()) => ExitCode::SUCCESS,
         Err(message) => {
             eprintln!("xtask: {message}");
@@ -112,9 +110,19 @@ fn enum_values(value: &Yaml, place: &str) -> Result<Vec<String>, String> {
     }
 }
 
-/// The schema name a `$ref` points at.
+/// The schema name a `$ref` points at. A nullable reference is written as a
+/// single-element `allOf` holding the `$ref`, and names the same schema.
 fn reference_name(value: &Yaml) -> Option<&str> {
-    text(value, "$ref").and_then(|reference| reference.strip_prefix("#/components/schemas/"))
+    let reference = match &value["allOf"] {
+        Yaml::Array(items) if items.len() == 1 => text(&items[0], "$ref"),
+        _ => text(value, "$ref"),
+    };
+    reference.and_then(|reference| reference.strip_prefix("#/components/schemas/"))
+}
+
+/// Whether a property may be null.
+fn nullable(value: &Yaml) -> bool {
+    value["nullable"].as_bool() == Some(true)
 }
 
 /// A wire value such as `role_changed` or `download-started` as `ROLE_CHANGED`.
@@ -248,9 +256,9 @@ impl<'spec> Models<'spec> {
              //! their wire names. Unknown fields are ignored, and a required field the\n\
              //! daemon leaves out or sends as null holds its type's default, so a newer\n\
              //! daemon's answers keep decoding; a field of the wrong type is\n\
-             //! `invalid_response`. Optional fields are `Option`s, lists are empty when\n\
-             //! left out, and enums are string newtypes, so values a newer daemon sends\n\
-             //! survive.\n\
+             //! `invalid_response`. Optional and nullable fields are `Option`s, `None`\n\
+             //! when left out or null, lists are empty when left out, and enums are\n\
+             //! string newtypes, so values a newer daemon sends survive.\n\
              #![allow(\n    clippy::doc_markdown,\n    reason = \"the descriptions are the spec's prose\"\n)]\n\n\
              use std::borrow::Cow;\nuse std::fmt;\n\n\
              use serde::{{Deserialize, Serialize}};\n\n\
@@ -344,7 +352,7 @@ impl<'spec> Models<'spec> {
             let rust_type = if list {
                 source.push_str("    #[serde(deserialize_with = \"null_as_default\")]\n");
                 format!("Vec<{field_type}>")
-            } else if required.contains(field) && field_type != "jiff::Timestamp" {
+            } else if required.contains(field) && !nullable(property) && field_type != "jiff::Timestamp" {
                 source.push_str("    #[serde(deserialize_with = \"null_as_default\")]\n");
                 field_type
             } else {

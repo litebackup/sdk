@@ -17,6 +17,8 @@ final readonly class ReplicaList
     public function __construct(
         public array $prefixes,
         public array $replicas,
+        /** pass as cursor to read the next page; null on the last page */
+        public ?string $nextCursor,
     ) {}
 
     /** Decodes ReplicaList from a JSON object. */
@@ -26,6 +28,7 @@ final readonly class ReplicaList
         return new self(
             prefixes: WireModel::models($fields, 'prefixes', PrefixReplica::fromWire(...), true),
             replicas: WireModel::models($fields, 'replicas', DatabaseStatus::fromWire(...), true),
+            nextCursor: WireModel::string($fields, 'next_cursor', false),
         );
     }
 }

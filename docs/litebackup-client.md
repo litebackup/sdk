@@ -30,8 +30,9 @@ litebackup start '/var/lib/app/*.sqlite' app/
 
 `LITEBACKUP_API_KEY`, the SDK's API key option, and `--api-key` take one
 credential, then @ and the server address: a join token (`JOIN_TOKEN@HOST`) or
-an API key (`API_KEY@HOST`). The client tells them apart by prefix: a join token
-starts with `litebackup_join_`, an API key with `litebackup_`. It exchanges a
+an API key (`API_KEY@HOST`). The client tells them apart by type: a join token
+is `litebackup_join_<id>_<secret>`, an API key `litebackup_key_<id>_<secret>`,
+with a UUIDv7 ID and a 64-digit hexadecimal secret. It exchanges a
 join token once for the machine's own API key; it uses an API key as it is.
 Either is saved locally and used for later requests, so you can omit the
 variable as long as the client's saved state remains available. An invite

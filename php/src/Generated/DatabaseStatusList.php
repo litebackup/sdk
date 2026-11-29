@@ -14,8 +14,8 @@ final readonly class DatabaseStatusList
      * @param list<DatabaseStatus> $databases
      */
     public function __construct(
-        /** Pass this name as after to read the next page. Omitted on the last page. */
-        public ?string $next,
+        /** pass as cursor to read the next page; null on the last page */
+        public ?string $nextCursor,
         public array $databases,
     ) {}
 
@@ -24,7 +24,7 @@ final readonly class DatabaseStatusList
     {
         $fields = WireModel::fields($value, self::class);
         return new self(
-            next: WireModel::string($fields, 'next', false),
+            nextCursor: WireModel::string($fields, 'next_cursor', false),
             databases: WireModel::models($fields, 'databases', DatabaseStatus::fromWire(...), true),
         );
     }

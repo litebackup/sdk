@@ -212,14 +212,23 @@ impl<'c> Rules<'c> {
         Self { client }
     }
 
-    /// Every backup and failover rule on this machine.
+    /// Every backup and failover rule on this machine, reading every page.
     ///
     /// # Errors
     ///
     /// The daemon's error, or `connection_failed` when it does not answer.
     pub async fn list(&self) -> Result<Vec<BackupRule>> {
-        let list: BackupList = self.client.call(Call::get("/v1/backup-rules/list", Vec::new())).await?;
-        Ok(list.rules)
+        let mut rules = Vec::new();
+        let mut cursor: Option<String> = None;
+        loop {
+            let query = wire::page_query(cursor.as_deref(), Some(wire::LIST_PAGE_LIMIT))?;
+            let page: BackupList = self.client.call(Call::get("/v1/backup-rules/list", query)).await?;
+            rules.extend(page.rules);
+            match page.next_cursor.filter(|next| !next.is_empty()) {
+                Some(next) => cursor = Some(next),
+                None => return Ok(rules),
+            }
+        }
     }
 
     /// Stops a whole rule and its future listings by its saved ID.

@@ -2,7 +2,8 @@ package litebackup
 
 import (
 	"context"
-	"encoding/json"
+	"encoding/json/jsontext"
+	json "encoding/json/v2"
 	"errors"
 	"strconv"
 	"strings"
@@ -12,7 +13,8 @@ import (
 const (
 	// CodeInvalidArgument means an argument failed local validation; nothing was sent.
 	CodeInvalidArgument = specCodeInvalidArgument
-	// CodeBinaryNotFound means no litebackup binary was found to start the daemon or a foreground backup.
+	// CodeBinaryNotFound means no litebackup binary was found to start the daemon or a foreground
+	// backup.
 	CodeBinaryNotFound = "binary_not_found"
 	// CodeLaunchFailed means litebackup launch ran and failed.
 	CodeLaunchFailed = specCodeLaunchFailed
@@ -75,9 +77,15 @@ type Error struct {
 	Message string
 	// Status is the HTTP status of the answer, or 0 for errors the SDK raised.
 	Status int
-	// Details holds the answer's fields besides code and message under their
-	// wire names, such as "rule" for rule_exists from StartBackup. For
-	// lease_cleanup_failed it holds step, name, path, and acquired or durability.
+	// RequestID is the ID to quote when reporting a problem: the answer's
+	// request_id, else its Litebackup-Request-ID header, else "".
+	RequestID string
+	// Field is the request field at fault, or "" for none.
+	Field string
+	// Details holds the answer's fields besides code, message, request_id, and
+	// field that are not null, under their wire names, such as "rule" for
+	// rule_exists from StartBackup. For lease_cleanup_failed it holds step,
+	// name, path, and acquired or durability.
 	Details map[string]any
 	// Err is the underlying error, such as the context's error for cancelled.
 	Err error
@@ -134,17 +142,28 @@ func invalidArgument(message string) *Error {
 }
 
 // responseError decodes a non-200 answer: a JSON object's code, message, and
-// remaining fields, or http_<status> with the body's text.
-func responseError(status int, content []byte) *Error {
+// remaining fields that are not null, or http_<status> with the body's text.
+// Any JSON object gives its request_id and field, with a code or without one.
+// requestIDHeader is the Litebackup-Request-ID response header, used when the
+// body has no request_id or an empty one; an empty ID is none.
+func responseError(httpStatus int, requestIDHeader string, content []byte) *Error {
 	answered := &Error{
-		Code:    "http_" + strconv.Itoa(status),
-		Message: strings.TrimSpace(string(content)),
-		Status:  status,
-		Details: map[string]any{},
+		Code:      "http_" + strconv.Itoa(httpStatus),
+		Message:   strings.TrimSpace(string(content)),
+		Status:    httpStatus,
+		RequestID: requestIDHeader,
+		Details:   map[string]any{},
 	}
-	var fields map[string]json.RawMessage
+	var fields map[string]jsontext.Value
 	if json.Unmarshal(content, &fields) != nil || fields == nil {
 		return answered
+	}
+	var requestID, field string
+	if json.Unmarshal(fields["request_id"], &requestID) == nil && requestID != "" {
+		answered.RequestID = requestID
+	}
+	if json.Unmarshal(fields["field"], &field) == nil {
+		answered.Field = field
 	}
 	var code, message string
 	codeErr := json.Unmarshal(fields["code"], &code)
@@ -158,11 +177,11 @@ func responseError(status int, content []byte) *Error {
 	answered.Code = code
 	answered.Message = message
 	for key, raw := range fields {
-		if key == "code" || key == "message" {
+		if key == "code" || key == "message" || key == "request_id" || key == "field" {
 			continue
 		}
 		var detail any
-		if json.Unmarshal(raw, &detail) == nil {
+		if json.Unmarshal(raw, &detail) == nil && detail != nil {
 			answered.Details[key] = detail
 		}
 	}

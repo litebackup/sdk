@@ -27,7 +27,16 @@ end
 
 # The decoding of one field: :string, :integer, :float, :boolean, :time, :hash,
 # [:model, Name], or [:list, item].
+#
+# A nullable reference is written allOf: [{$ref: ...}] with nullable: true
+# beside it; it decodes as the referenced type, and null decodes as nil.
 def field_decoding(property, schemas)
+  if property.key?("allOf")
+    references = property["allOf"]
+    raise "unsupported schema #{property.inspect}" unless references.length == 1
+
+    return field_decoding(references.first, schemas)
+  end
   if property.key?("$ref")
     name = reference_name(property["$ref"])
     target = schemas.fetch(name)
@@ -94,7 +103,9 @@ def model_class(name, schema, schemas)
     lines.concat(comment_lines(property["description"] && "#{field}: #{property["description"]}", "    "))
   end
   fields = properties.map do |field, property|
-    "      #{field}: [#{field_decoding(property, schemas).inspect}, #{required.include?(field)}]"
+    # A required field that may be null is nil when the daemon leaves it out.
+    zero_filled = required.include?(field) && !property["nullable"]
+    "      #{field}: [#{field_decoding(property, schemas).inspect}, #{zero_filled}]"
   end
   if fields.empty?
     lines << "    WIRE_FIELDS = {}.freeze"

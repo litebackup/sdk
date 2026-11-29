@@ -10,10 +10,23 @@ use Litebackup\Generated\StopBackupResult;
 /** Saved backup and failover rules. */
 final class Rules extends Group
 {
-    /** @return list<BackupRule> */
+    /**
+     * Every rule on this machine, reading every page.
+     *
+     * @return list<BackupRule>
+     */
     public function list(): array
     {
-        return $this->client->call(Wire::listRules());
+        $rules = [];
+        $cursor = null;
+        while (true) {
+            $listing = $this->client->call(Wire::rulesPage($cursor));
+            array_push($rules, ...$listing->rules);
+            if ($listing->nextCursor === null || $listing->nextCursor === '') {
+                return $rules;
+            }
+            $cursor = $listing->nextCursor;
+        }
     }
 
     /**

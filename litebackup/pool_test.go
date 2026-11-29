@@ -2,7 +2,7 @@ package litebackup
 
 import (
 	"context"
-	"encoding/json"
+	json "encoding/json/v2"
 	"errors"
 	"net/http"
 	"os"
@@ -12,20 +12,19 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
 // leaseDaemon answers a pool's requests for one leased or backed-up database:
-// it logs each database request as a step, answers events with what
-// queueEvent queued, and keeps the database's state for status reads.
+// it logs each database request as a step, answers empty event pages, and
+// holds the database's state for status reads.
 type leaseDaemon struct {
 	*contractDaemon
 	steps *scopeSteps
 	// status is the database's status JSON, without braces' neighbours.
 	mutex  sync.Mutex
 	status map[string]any
-	events []map[string]any
-	nextID int64
 	// failRelease makes release answer unavailable.
 	failRelease atomic.Bool
 	// rules is what rules.list answers.
@@ -35,22 +34,15 @@ type leaseDaemon struct {
 func newLeaseDaemon(t *testing.T, status map[string]any) *leaseDaemon {
 	t.Helper()
 	daemon := &leaseDaemon{steps: &scopeSteps{}, status: status}
-	version := "1.6.0"
-	daemon.contractDaemon = newContractDaemon(t, &version, daemon.answer)
+	version := "1.9.0"
+	daemon.contractDaemon = newMemoryContractDaemon(t, &version, daemon.answer)
 	return daemon
 }
 
 func (d *leaseDaemon) answer(received receivedRequest) (int, string, []byte) {
 	if received.Path == "/v1/events/list" {
-		d.mutex.Lock()
-		events := d.events
-		d.events = nil
-		next := d.nextID
-		d.mutex.Unlock()
-		if len(events) == 0 {
-			time.Sleep(20 * time.Millisecond)
-		}
-		return d.encode(map[string]any{"events": append([]map[string]any{}, events...), "next": next})
+		time.Sleep(20 * time.Millisecond)
+		return d.encode(map[string]any{"events": []map[string]any{}, "next": 0})
 	}
 	if received.Path == "/v1/backup-rules/list" {
 		d.mutex.Lock()
@@ -60,7 +52,9 @@ func (d *leaseDaemon) answer(received receivedRequest) (int, string, []byte) {
 	step := strings.TrimPrefix(received.Path, "/v1/databases/")
 	d.steps.add(step)
 	if step == "release" && d.failRelease.Load() {
-		return http.StatusServiceUnavailable, "application/json", []byte(`{"code":"unavailable","message":"release failed"}`)
+		return http.StatusServiceUnavailable, "application/json", []byte(
+			`{"code":"unavailable","message":"release failed"}`,
+		)
 	}
 	d.mutex.Lock()
 	defer d.mutex.Unlock()
@@ -82,17 +76,6 @@ func (d *leaseDaemon) encode(answer any) (int, string, []byte) {
 	return http.StatusOK, "application/json", encoded
 }
 
-// queueEvent makes the next events page carry an event of eventType.
-func (d *leaseDaemon) queueEvent(eventType EventType, name string) {
-	d.mutex.Lock()
-	defer d.mutex.Unlock()
-	d.nextID++
-	d.events = append(d.events, map[string]any{
-		"id": d.nextID, "name": name, "type": string(eventType),
-		"time": time.Now().UTC().Format(time.RFC3339Nano), "message": "",
-	})
-}
-
 // acquiredStatus is the status of a database this machine acquired.
 func acquiredStatus(path string) map[string]any {
 	return map[string]any{
@@ -103,11 +86,11 @@ func acquiredStatus(path string) map[string]any {
 	}
 }
 
-// TestLeaseKeepsLockBetweenCalls runs three leases on one database: only the
+// TestLeaseHoldsLockBetweenCalls runs three leases on one database: only the
 // first acquires and opens, later ones check the lock, a lease with
 // durability syncs without releasing,
 // and Close closes and releases once.
-func TestLeaseKeepsLockBetweenCalls(t *testing.T) {
+func TestLeaseHoldsLockBetweenCalls(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "7.sqlite")
 	daemon := newLeaseDaemon(t, acquiredStatus(path))
 	client := daemon.connect(t)
@@ -117,11 +100,15 @@ func TestLeaseKeepsLockBetweenCalls(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, durability := range []Durability{"", DurabilityServer, ""} {
-		err := pool.Lease(t.Context(), "agents/7.sqlite", &LeaseArgs{Path: path, Durability: durability},
+		err := pool.Lease(
+			t.Context(),
+			"agents/7.sqlite",
+			&LeaseArgs{Path: path, Durability: durability},
 			func(context.Context, string) error {
 				daemon.steps.add("work")
 				return nil
-			})
+			},
+		)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -129,7 +116,18 @@ func TestLeaseKeepsLockBetweenCalls(t *testing.T) {
 	if err := pool.Close(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"acquire", "open", "work", "status", "work", "sync", "status", "work", "close", "release"}
+	want := []string{
+		"acquire",
+		"open",
+		"work",
+		"status",
+		"work",
+		"sync",
+		"status",
+		"work",
+		"close",
+		"release",
+	}
 	if got := daemon.steps.all(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("steps %v, want %v", got, want)
 	}
@@ -142,7 +140,10 @@ func TestLeaseDetectsLostLock(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "7.sqlite")
 	daemon := newLeaseDaemon(t, acquiredStatus(path))
 	client := daemon.connect(t)
-	pool, err := NewPool(client, &PoolArgs[string]{Adapter: &stepLoggingAdapter{steps: daemon.steps}})
+	pool, err := NewPool(
+		client,
+		&PoolArgs[string]{Adapter: &stepLoggingAdapter{steps: daemon.steps}},
+	)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -157,7 +158,10 @@ func TestLeaseDetectsLostLock(t *testing.T) {
 	daemon.mutex.Lock()
 	daemon.status["state"] = string(DatabaseStatusStateConflicted)
 	daemon.mutex.Unlock()
-	if err := pool.Lease(t.Context(), "agents/7.sqlite", &LeaseArgs{Path: path}, work); !IsCode(err, CodeLockLost) {
+	if err := pool.Lease(t.Context(), "agents/7.sqlite", &LeaseArgs{Path: path}, work); !IsCode(
+		err,
+		CodeLockLost,
+	) {
 		t.Fatalf("a lease whose lock was lost: %v, want lock_lost", err)
 	}
 	if err := pool.Lease(t.Context(), "agents/7.sqlite", &LeaseArgs{Path: path}, work); err != nil {
@@ -176,7 +180,10 @@ func TestLeaseReopensAfterFailedRelease(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "7.sqlite")
 	daemon := newLeaseDaemon(t, acquiredStatus(path))
 	client := daemon.connect(t)
-	pool, err := NewPool(client, &PoolArgs[string]{Adapter: &stepLoggingAdapter{steps: daemon.steps}})
+	pool, err := NewPool(
+		client,
+		&PoolArgs[string]{Adapter: &stepLoggingAdapter{steps: daemon.steps}},
+	)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -211,42 +218,52 @@ func TestLeaseReopensAfterFailedRelease(t *testing.T) {
 // TestCloseAwaitsRunningUse closes the pool while a Use call runs: the
 // handle is closed only after the call returns, and a later call is refused.
 func TestCloseAwaitsRunningUse(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "42.sqlite")
-	if err := os.WriteFile(path, nil, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	daemon := newLeaseDaemon(t, ruleStatus(path, "synced"))
-	client := daemon.connect(t)
-	pool, err := NewPool(client, &PoolArgs[string]{Adapter: &stepLoggingAdapter{steps: daemon.steps}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	started, finish := make(chan struct{}), make(chan struct{})
-	go func() {
-		_ = pool.Use(t.Context(), "tenants/42.sqlite", func(context.Context, string) error {
-			close(started)
-			<-finish
-			daemon.steps.add("work done")
+	synctest.Test(t, func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "42.sqlite")
+		if err := os.WriteFile(path, nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		daemon := newLeaseDaemon(t, ruleStatus(path, "synced"))
+		client := daemon.connect(t)
+		pool, err := NewPool(
+			client,
+			&PoolArgs[string]{Adapter: &stepLoggingAdapter{steps: daemon.steps}},
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		started, finish := make(chan struct{}), make(chan struct{})
+		go func() {
+			_ = pool.Use(t.Context(), "tenants/42.sqlite", func(context.Context, string) error {
+				close(started)
+				<-finish
+				daemon.steps.add("work done")
+				return nil
+			})
+		}()
+		<-started
+		closed := make(chan error, 1)
+		go func() { closed <- pool.Close(t.Context()) }()
+		synctest.Wait()
+		select {
+		case err := <-closed:
+			t.Fatalf("Close returned %v while work was active, want blocked", err)
+		default:
+		}
+		close(finish)
+		if err := <-closed; err != nil {
+			t.Fatal(err)
+		}
+		steps := daemon.steps.all()
+		if len(steps) < 2 || steps[len(steps)-2] != "work done" || steps[len(steps)-1] != "close" {
+			t.Fatalf("steps %v, want the close after the running call", steps)
+		}
+		if err := pool.Use(t.Context(), "tenants/42.sqlite", func(context.Context, string) error {
 			return nil
-		})
-	}()
-	<-started
-	closed := make(chan error, 1)
-	go func() { closed <- pool.Close(t.Context()) }()
-	time.Sleep(100 * time.Millisecond)
-	close(finish)
-	if err := <-closed; err != nil {
-		t.Fatal(err)
-	}
-	steps := daemon.steps.all()
-	if len(steps) < 2 || steps[len(steps)-2] != "work done" || steps[len(steps)-1] != "close" {
-		t.Fatalf("steps %v, want the close after the running call", steps)
-	}
-	if err := pool.Use(t.Context(), "tenants/42.sqlite", func(context.Context, string) error {
-		return nil
-	}); !IsCode(err, CodeClosed) {
-		t.Fatalf("a call after Close: %v, want closed", err)
-	}
+		}); !IsCode(err, CodeClosed) {
+			t.Fatalf("a call after Close: %v, want closed", err)
+		}
+	})
 }
 
 // TestLeaseIdleRelease releases a lease no call used for IdleRelease, and
@@ -264,26 +281,33 @@ func TestLeaseIdleRelease(t *testing.T) {
 		{name: "kept", idleRelease: -1, released: false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			path := filepath.Join(t.TempDir(), "7.sqlite")
-			daemon := newLeaseDaemon(t, acquiredStatus(path))
-			client := daemon.connect(t)
-			pool, err := NewPool(client, &PoolArgs[string]{
-				Adapter:     &stepLoggingAdapter{steps: daemon.steps},
-				IdleRelease: test.idleRelease,
+			synctest.Test(t, func(t *testing.T) {
+				path := filepath.Join(t.TempDir(), "7.sqlite")
+				daemon := newLeaseDaemon(t, acquiredStatus(path))
+				client := daemon.connect(t)
+				pool, err := NewPool(client, &PoolArgs[string]{
+					Adapter:     &stepLoggingAdapter{steps: daemon.steps},
+					IdleRelease: test.idleRelease,
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer pool.Close(t.Context())
+				if err := pool.Lease(t.Context(), "agents/7.sqlite", &LeaseArgs{Path: path},
+					func(context.Context, string) error { return nil }); err != nil {
+					t.Fatal(err)
+				}
+				time.Sleep(300 * time.Millisecond)
+				released := strings.Contains(strings.Join(daemon.steps.all(), " "), "release")
+				if released != test.released {
+					t.Fatalf(
+						"steps %v: released %v, want %v",
+						daemon.steps.all(),
+						released,
+						test.released,
+					)
+				}
 			})
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer pool.Close(t.Context())
-			if err := pool.Lease(t.Context(), "agents/7.sqlite", &LeaseArgs{Path: path},
-				func(context.Context, string) error { return nil }); err != nil {
-				t.Fatal(err)
-			}
-			time.Sleep(300 * time.Millisecond)
-			released := strings.Contains(strings.Join(daemon.steps.all(), " "), "release")
-			if released != test.released {
-				t.Fatalf("steps %v: released %v, want %v", daemon.steps.all(), released, test.released)
-			}
 		})
 	}
 }
@@ -295,7 +319,10 @@ func TestLeaseGoexit(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "7.sqlite")
 	daemon := newLeaseDaemon(t, acquiredStatus(path))
 	client := daemon.connect(t)
-	pool, err := NewPool(client, &PoolArgs[string]{Adapter: &stepLoggingAdapter{steps: daemon.steps}})
+	pool, err := NewPool(
+		client,
+		&PoolArgs[string]{Adapter: &stepLoggingAdapter{steps: daemon.steps}},
+	)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -335,105 +362,128 @@ func (a slowCloseAdapter) Close(context.Context, string) error {
 // TestLeaseCleanupTimeoutIsShared checks that the release Close runs gets
 // what closing left of the cleanup timeout.
 func TestLeaseCleanupTimeoutIsShared(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "7.sqlite")
-	daemon := newLeaseDaemon(t, acquiredStatus(path))
-	client := daemon.connect(t)
-	pool, err := NewPool(client, &PoolArgs[string]{
-		Adapter:        slowCloseAdapter{delay: 500 * time.Millisecond},
-		CleanupTimeout: 2 * time.Second,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := pool.Lease(t.Context(), "agents/7.sqlite", &LeaseArgs{Path: path},
-		func(context.Context, string) error { return nil }); err != nil {
-		t.Fatal(err)
-	}
-	if err := pool.Close(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	for _, received := range daemon.requests() {
-		if received.Path != "/v1/databases/release" {
-			continue
-		}
-		var body struct {
-			TimeoutMillis int64 `json:"timeout_millis"`
-		}
-		if err := json.Unmarshal(received.Body, &body); err != nil {
+	synctest.Test(t, func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "7.sqlite")
+		daemon := newLeaseDaemon(t, acquiredStatus(path))
+		client := daemon.connect(t)
+		pool, err := NewPool(client, &PoolArgs[string]{
+			Adapter:        slowCloseAdapter{delay: 500 * time.Millisecond},
+			CleanupTimeout: 2 * time.Second,
+		})
+		if err != nil {
 			t.Fatal(err)
 		}
-		if body.TimeoutMillis < 1000 || body.TimeoutMillis > 1500 {
-			t.Fatalf("release timeout %d ms, want what the 500 ms close left of 2 s", body.TimeoutMillis)
+		if err := pool.Lease(t.Context(), "agents/7.sqlite", &LeaseArgs{Path: path},
+			func(context.Context, string) error { return nil }); err != nil {
+			t.Fatal(err)
 		}
-		return
-	}
-	t.Fatal("no release")
+		if err := pool.Close(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		for _, received := range daemon.requests() {
+			if received.Path != "/v1/databases/release" {
+				continue
+			}
+			var body struct {
+				TimeoutMillis int64 `json:"timeout_millis"`
+			}
+			if err := json.Unmarshal(received.Body, &body); err != nil {
+				t.Fatal(err)
+			}
+			if body.TimeoutMillis < 1000 || body.TimeoutMillis > 1500 {
+				t.Fatalf(
+					"release timeout %d ms, want what the 500 ms close left of 2 s",
+					body.TimeoutMillis,
+				)
+			}
+			return
+		}
+		t.Fatal("no release")
+	})
 }
 
 // ruleStatus is the status of a backup rule's database.
-func ruleStatus(path string, state string) map[string]any {
+func ruleStatus(path string, databaseState string) map[string]any {
 	status := acquiredStatus(path)
 	status["name"] = "tenants/42.sqlite"
 	status["acquired"] = false
-	status["state"] = state
+	status["state"] = databaseState
 	status["backup_rule_id"] = "rule-1"
 	return status
 }
 
-// TestUseBringsBackAndKeepsOpen uses an offloaded rule database from several
+// TestUseBringsBackAndHoldsOpen uses an offloaded rule database from several
 // goroutines: the pool brings it back once, opens it once, and keeps it open,
 // and refuses Use for an acquired database and Lease for the rule's one.
-func TestUseBringsBackAndKeepsOpen(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "42.sqlite")
-	daemon := newLeaseDaemon(t, ruleStatus(path, string(DatabaseStatusStateOffloaded)))
-	client := daemon.connect(t)
-	adapter := &stepLoggingAdapter{steps: daemon.steps}
-	pool, err := NewPool(client, &PoolArgs[string]{Adapter: adapter})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer pool.Close(t.Context())
-	var calls atomic.Int32
-	var group sync.WaitGroup
-	for range 4 {
-		group.Go(func() {
-			if err := pool.Use(t.Context(), "tenants/42.sqlite", func(context.Context, string) error {
-				calls.Add(1)
-				return nil
-			}); err != nil {
-				t.Error(err)
+func TestUseBringsBackAndHoldsOpen(t *testing.T) {
+	for _, databaseState := range []DatabaseStatusState{
+		DatabaseStatusStateOffloaded, DatabaseStatusStateOffloading,
+	} {
+		t.Run(string(databaseState), func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "42.sqlite")
+			daemon := newLeaseDaemon(t, ruleStatus(path, string(databaseState)))
+			client := daemon.connect(t)
+			adapter := &stepLoggingAdapter{steps: daemon.steps}
+			pool, err := NewPool(client, &PoolArgs[string]{Adapter: adapter})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer pool.Close(t.Context())
+			var calls atomic.Int32
+			var group sync.WaitGroup
+			for range 4 {
+				group.Go(func() {
+					if err := pool.Use(t.Context(), "tenants/42.sqlite", func(
+						context.Context,
+						string,
+					) error {
+						calls.Add(1)
+						return nil
+					}); err != nil {
+						t.Error(err)
+					}
+				})
+			}
+			group.Wait()
+			if calls.Load() != 4 {
+				t.Fatalf("%d calls ran, want 4", calls.Load())
+			}
+			opened := 0
+			acquired := 0
+			for _, step := range daemon.steps.all() {
+				switch step {
+				case "open":
+					opened++
+				case "acquire":
+					acquired++
+				}
+			}
+			if opened != 1 || acquired != 1 {
+				t.Fatalf("steps %v, want one acquire and one open", daemon.steps.all())
+			}
+			err = pool.Lease(
+				t.Context(),
+				"tenants/42.sqlite",
+				nil,
+				func(context.Context, string) error { return nil },
+			)
+			if !IsCode(err, CodeInvalidArgument) {
+				t.Fatalf("leasing a rule's database the pool uses: %v, want invalid_argument", err)
+			}
+			daemon.mutex.Lock()
+			daemon.status["name"] = "agents/7.sqlite"
+			daemon.status["acquired"] = true
+			delete(daemon.status, "backup_rule_id")
+			daemon.mutex.Unlock()
+			err = pool.Use(
+				t.Context(),
+				"agents/7.sqlite",
+				func(context.Context, string) error { return nil },
+			)
+			if !IsCode(err, CodeInvalidArgument) {
+				t.Fatalf("using an acquired database: %v, want invalid_argument", err)
 			}
 		})
-	}
-	group.Wait()
-	if calls.Load() != 4 {
-		t.Fatalf("%d calls ran, want 4", calls.Load())
-	}
-	opened := 0
-	acquired := 0
-	for _, step := range daemon.steps.all() {
-		switch step {
-		case "open":
-			opened++
-		case "acquire":
-			acquired++
-		}
-	}
-	if opened != 1 || acquired != 1 {
-		t.Fatalf("steps %v, want one acquire and one open", daemon.steps.all())
-	}
-	err = pool.Lease(t.Context(), "tenants/42.sqlite", nil, func(context.Context, string) error { return nil })
-	if !IsCode(err, CodeInvalidArgument) {
-		t.Fatalf("leasing a rule's database the pool uses: %v, want invalid_argument", err)
-	}
-	daemon.mutex.Lock()
-	daemon.status["name"] = "agents/7.sqlite"
-	daemon.status["acquired"] = true
-	delete(daemon.status, "backup_rule_id")
-	daemon.mutex.Unlock()
-	err = pool.Use(t.Context(), "agents/7.sqlite", func(context.Context, string) error { return nil })
-	if !IsCode(err, CodeInvalidArgument) {
-		t.Fatalf("using an acquired database: %v, want invalid_argument", err)
 	}
 }
 
@@ -453,30 +503,36 @@ func TestUseClosesIdleOnlyWhenRuleOffloads(t *testing.T) {
 		{name: "closed", idleClose: 50 * time.Millisecond, closed: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			path := filepath.Join(t.TempDir(), "42.sqlite")
-			if err := os.WriteFile(path, nil, 0o644); err != nil {
-				t.Fatal(err)
-			}
-			daemon := newLeaseDaemon(t, ruleStatus(path, "synced"))
-			client := daemon.connect(t)
-			pool, err := NewPool(client, &PoolArgs[string]{
-				Adapter:   &stepLoggingAdapter{steps: daemon.steps},
-				IdleClose: test.idleClose,
+			synctest.Test(t, func(t *testing.T) {
+				path := filepath.Join(t.TempDir(), "42.sqlite")
+				if err := os.WriteFile(path, nil, 0o644); err != nil {
+					t.Fatal(err)
+				}
+				daemon := newLeaseDaemon(t, ruleStatus(path, "synced"))
+				client := daemon.connect(t)
+				pool, err := NewPool(client, &PoolArgs[string]{
+					Adapter:   &stepLoggingAdapter{steps: daemon.steps},
+					IdleClose: test.idleClose,
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer pool.Close(t.Context())
+				if err := pool.Use(
+					t.Context(), "tenants/42.sqlite",
+					func(context.Context, string) error { return nil },
+				); err != nil {
+					t.Fatal(err)
+				}
+				time.Sleep(300 * time.Millisecond)
+				closed := strings.Contains(strings.Join(daemon.steps.all(), " "), "close")
+				if closed != test.closed {
+					t.Fatalf(
+						"steps %v: closed %v, want %v",
+						daemon.steps.all(), closed, test.closed,
+					)
+				}
 			})
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer pool.Close(t.Context())
-			if err := pool.Use(t.Context(), "tenants/42.sqlite", func(context.Context, string) error {
-				return nil
-			}); err != nil {
-				t.Fatal(err)
-			}
-			time.Sleep(300 * time.Millisecond)
-			closed := strings.Contains(strings.Join(daemon.steps.all(), " "), "close")
-			if closed != test.closed {
-				t.Fatalf("steps %v: closed %v, want %v", daemon.steps.all(), closed, test.closed)
-			}
 		})
 	}
 }
@@ -503,21 +559,29 @@ func TestUseClosesRollbackJournalAfterUse(t *testing.T) {
 			status := ruleStatus(path, "synced")
 			status["journal_mode"] = test.journalMode
 			daemon := newLeaseDaemon(t, status)
-			daemon.rules = []map[string]any{{
-				"id": "rule-1", "path": filepath.Dir(path) + "/*.sqlite", "name": "", "prefix": "tenants/",
-				"watch": "inotify", "maximum_local_databases": 10, "offload_durability": "server",
-				"offload_rollback_journal": test.consent, "failover": false,
-			}}
+			daemon.rules = []map[string]any{
+				{
+					"id": "rule-1", "path": filepath.Dir(path) +
+						"/*.sqlite", "name": "", "prefix": "tenants/",
+					"watch":                    "inotify",
+					"maximum_local_databases":  10,
+					"offload_durability":       "server",
+					"offload_rollback_journal": test.consent, "failover": false,
+				}}
 			client := daemon.connect(t)
-			pool, err := NewPool(client, &PoolArgs[string]{Adapter: &stepLoggingAdapter{steps: daemon.steps}})
+			pool, err := NewPool(
+				client,
+				&PoolArgs[string]{Adapter: &stepLoggingAdapter{steps: daemon.steps}},
+			)
 			if err != nil {
 				t.Fatal(err)
 			}
 			defer pool.Close(t.Context())
 			for range 2 {
-				if err := pool.Use(t.Context(), "tenants/42.sqlite", func(context.Context, string) error {
-					return nil
-				}); err != nil {
+				if err := pool.Use(
+					t.Context(), "tenants/42.sqlite",
+					func(context.Context, string) error { return nil },
+				); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -527,4 +591,143 @@ func TestUseClosesRollbackJournalAfterUse(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestPoolCloseAwaitsReleaseCallback holds an idle-release failure callback
+// open while a caller closes the pool. Close must wait for it to return.
+func TestPoolCloseAwaitsReleaseCallback(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "7.sqlite")
+		daemon := newLeaseDaemon(t, acquiredStatus(path))
+		client := daemon.connect(t)
+		entered := make(chan error, 1)
+		release := make(chan struct{})
+		pool, err := NewPool(client, &PoolArgs[string]{
+			Adapter:     &stepLoggingAdapter{steps: daemon.steps},
+			IdleRelease: time.Nanosecond,
+			OnReleaseError: func(err error) {
+				entered <- err
+				<-release
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := pool.Lease(t.Context(), "agents/7.sqlite", &LeaseArgs{Path: path},
+			func(context.Context, string) error { return nil }); err != nil {
+			t.Fatal(err)
+		}
+		daemon.failRelease.Store(true)
+		time.Sleep(poolCheckInterval)
+		if err := <-entered; !IsCode(err, CodeLeaseCleanupFailed) {
+			t.Fatalf("OnReleaseError = %v, want lease_cleanup_failed", err)
+		}
+		closed := make(chan error, 1)
+		go func() { closed <- pool.Close(t.Context()) }()
+		synctest.Wait()
+		select {
+		case err := <-closed:
+			t.Fatalf("Close returned %v while OnReleaseError was active", err)
+		default:
+		}
+		daemon.failRelease.Store(false)
+		close(release)
+		if err := <-closed; err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
+// TestReleaseCallbackClosesPool checks callback reentry during an outside Close.
+func TestReleaseCallbackClosesPool(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "7.sqlite")
+		daemon := newLeaseDaemon(t, acquiredStatus(path))
+		client := daemon.connect(t)
+		entered := make(chan struct{})
+		proceed := make(chan struct{})
+		closedInside := make(chan error, 1)
+		var pool *Pool[string]
+		var err error
+		pool, err = NewPool(client, &PoolArgs[string]{
+			Adapter:     &stepLoggingAdapter{steps: daemon.steps},
+			IdleRelease: time.Nanosecond,
+			OnReleaseError: func(error) {
+				close(entered)
+				<-proceed
+				closedInside <- pool.Close(t.Context())
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := pool.Lease(t.Context(), "agents/7.sqlite", &LeaseArgs{Path: path},
+			func(context.Context, string) error { return nil }); err != nil {
+			t.Fatal(err)
+		}
+		daemon.failRelease.Store(true)
+		time.Sleep(poolCheckInterval)
+		<-entered
+		closedOutside := make(chan error, 1)
+		go func() { closedOutside <- pool.Close(t.Context()) }()
+		synctest.Wait()
+		daemon.failRelease.Store(false)
+		close(proceed)
+		if err := <-closedInside; err != nil {
+			t.Fatal(err)
+		}
+		if err := <-closedOutside; err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
+// TestReleaseCallbackCloseSharesCleanupError checks every closer observes a failed shutdown.
+func TestReleaseCallbackCloseSharesCleanupError(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "7.sqlite")
+		daemon := newLeaseDaemon(t, acquiredStatus(path))
+		client := daemon.connect(t)
+		entered := make(chan struct{})
+		proceed := make(chan struct{})
+		closedInside := make(chan error, 1)
+		var pool *Pool[string]
+		var err error
+		pool, err = NewPool(client, &PoolArgs[string]{
+			Adapter:     &stepLoggingAdapter{steps: daemon.steps},
+			IdleRelease: time.Nanosecond,
+			OnReleaseError: func(error) {
+				close(entered)
+				<-proceed
+				closedInside <- pool.Close(t.Context())
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := pool.Lease(t.Context(), "agents/7.sqlite", &LeaseArgs{Path: path},
+			func(context.Context, string) error { return nil }); err != nil {
+			t.Fatal(err)
+		}
+		daemon.failRelease.Store(true)
+		time.Sleep(poolCheckInterval)
+		<-entered
+		closedOutside := make(chan error, 1)
+		go func() { closedOutside <- pool.Close(t.Context()) }()
+		synctest.Wait()
+		close(proceed)
+		insideError := <-closedInside
+		var cleanupError *LeaseCleanupError
+		if !errors.As(insideError, &cleanupError) {
+			t.Fatalf("callback Close = %v, want LeaseCleanupError", insideError)
+		}
+		for caller, err := range map[string]error{
+			"outside": <-closedOutside,
+			"later":   pool.Close(t.Context()),
+		} {
+			if err != insideError {
+				t.Errorf("%s Close = %v, want shared error %v", caller, err, insideError)
+			}
+		}
+	})
 }

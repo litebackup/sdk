@@ -9,9 +9,9 @@ use std::collections::BTreeSet;
 
 // Every shared type, imported by name: a missing one fails to compile.
 use litebackup::{
-    AcquireOptions, BackupOptions, Client, EventsOptions, FailoverOptions, OffloadOptions, OnceOptions, PageOptions,
-    PoolOptions, PrefixReplicaOptions, ReleaseOptions, ReplicaOptions, RestoreOptions, RevertOptions, ShutdownOptions,
-    VersionsOptions, WatchOptions,
+    AcquireOptions, BackupOptions, Client, DatabasePageOptions, EventsOptions, FailoverOptions, OffloadOptions,
+    OnceOptions, PageOptions, PoolOptions, PrefixReplicaOptions, ReleaseOptions, ReplicaOptions, RestoreOptions,
+    RevertOptions, ShutdownOptions, VersionsOptions, WatchOptions,
 };
 #[allow(unused_imports, reason = "the import itself is the check")]
 use litebackup::{
@@ -76,7 +76,7 @@ fn rust_operations(client: &Client) -> Vec<&'static str> {
     let _ = client.rules().list();
     let _ = client.rules().stop("");
     let _ = client.databases().get("");
-    let _ = client.databases().page(PageOptions::default());
+    let _ = client.databases().page(DatabasePageOptions::default());
     let _ = client.databases().all();
     let _ = client.databases().list();
     let _ = client.databases().versions("", VersionsOptions::default());

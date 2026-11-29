@@ -1,0 +1,21 @@
+{
+  "description": "A page of the event list reads on from cursor, with a limit.",
+  "operation": "events.page",
+  "args": {
+    "cursor": "WzVd",
+    "limit": 10
+  },
+  "request": {
+    "method": "GET",
+    "path": "/v1/events/list",
+    "query": {
+      "cursor": "WzVd",
+      "limit": "10"
+    }
+  },
+  "response": {
+    "events": [],
+    "next": 5,
+    "next_cursor": null
+  }
+}

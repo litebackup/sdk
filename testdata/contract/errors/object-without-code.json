@@ -1,0 +1,20 @@
+{
+  "description": "A JSON object without a string code still gives its request_id and field.",
+  "operation": "rules.list",
+  "response": {
+    "status": 500,
+    "content_type": "application/json",
+    "headers": {
+      "Litebackup-Request-ID": "header-id"
+    },
+    "body": "{\"message\":\"the daemon failed\",\"request_id\":\"019f6391-ab47-7a60-980f-7027b891bdc7\",\"field\":\"path\"}"
+  },
+  "expect": {
+    "code": "http_500",
+    "message": "the daemon failed",
+    "status": 500,
+    "request_id": "019f6391-ab47-7a60-980f-7027b891bdc7",
+    "field": "path",
+    "details": {}
+  }
+}

@@ -22,6 +22,7 @@ plain gem uses an installed `litebackup` command: install it with
 ## Back up an app's database
 
 ```ruby
+require "fileutils"
 require "litebackup"
 require "litebackup/integrations/sqlite3"
 
@@ -86,11 +87,15 @@ pool closes the database. A block that raises, or that it leaves with
 
 ## Errors
 
-Every failure is a `Litebackup::Error` with `code`, `message`, `status`, and
-`details`. `Litebackup::ErrorCode` names the codes worth matching:
+Every failure is a `Litebackup::Error` with `code`, `message`, `status`,
+`request_id`, `field`, and `details`. `request_id` is the ID to quote when
+reporting a problem, and `field` is the request field at fault; each is `nil`
+when there is none. `Litebackup::ErrorCode` names the codes worth matching:
 
 ```ruby
-begin
+require "litebackup"
+
+Litebackup::Client.open do |litebackup|
   litebackup.databases.acquire("agents/42.sqlite", path: "data/agents/42.sqlite")
 rescue Litebackup::Error => e
   raise unless e.code == Litebackup::ErrorCode::LOCK_UNAVAILABLE

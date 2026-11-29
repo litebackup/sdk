@@ -84,8 +84,28 @@ final class PaginationContractTest extends DaemonTestCase
             'databases.all' => $client->databases->all(),
             'databases.versions' => $client->databases->allVersions($args['name'], $args['after'] ?? 0, $args['limit'] ?? null),
             'events.watch' => $client->events->watch($args['after'] ?? 0, ContractFixtures::duration($args['wait'] ?? null)),
+            'rules.list' => self::listed(static fn(): array => $client->rules->list()),
+            'replicas.list' => self::listed(static function () use ($client): array {
+                $listing = $client->replicas->list();
+                $names = array_merge(
+                    array_map(static fn(object $prefix): string => $prefix->prefix, $listing->prefixes),
+                    array_map(static fn(object $replica): string => $replica->name, $listing->replicas),
+                );
+                return array_map(static fn(string $name): object => (object) ['name' => $name], $names);
+            }),
             default => throw new RuntimeException('no PHP mapping for ' . json_encode($fixture['operation'])),
         };
+    }
+
+    /**
+     * Yields what a list call that reads every page returned.
+     *
+     * @param callable(): list<object> $read
+     * @return Generator<int, object, mixed, void>
+     */
+    private static function listed(callable $read): Generator
+    {
+        yield from $read();
     }
 
     /** An iterated field as a fixture writes it: times as RFC 3339 in UTC. */

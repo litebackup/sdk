@@ -18,13 +18,13 @@ func privateRuntimeDirectory(directory string) error {
 	if err != nil && !errors.Is(err, os.ErrExist) {
 		return err
 	}
-	status, err := os.Lstat(directory)
+	stat, err := os.Lstat(directory)
 	if err != nil {
 		return err
 	}
-	ownership, ok := status.Sys().(*syscall.Stat_t)
-	if !status.IsDir() || !ok || int(ownership.Uid) != os.Getuid() ||
-		status.Mode().Perm()&0o077 != 0 {
+	ownership, ok := stat.Sys().(*syscall.Stat_t)
+	if !stat.IsDir() || !ok || int(ownership.Uid) != os.Getuid() ||
+		stat.Mode().Perm()&0o077 != 0 {
 		return fmt.Errorf(
 			"%s is not a directory of this user's alone; "+
 				"remove it or set XDG_RUNTIME_DIR to this user's own directory",

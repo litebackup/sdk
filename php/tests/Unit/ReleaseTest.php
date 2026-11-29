@@ -22,8 +22,8 @@ final class ReleaseTest extends TestCase
     #[RequiresPhpExtension('sodium')]
     public function testReleaseMetadata(): void
     {
-        $release = Release::findRelease(self::metadata('package-metadata.json'), version: '0.3.30');
-        self::assertSame('0.3.30', $release->version);
+        $release = Release::findRelease(self::metadata('package-metadata.json'), version: '1.8.0');
+        self::assertSame('1.8.0', $release->version);
         self::assertSame('litebackup-linux-amd64', $release->file('litebackup-linux-amd64')->filename);
         $this->expectException(ReleaseNotListed::class);
         $release->file('missing');
@@ -33,7 +33,7 @@ final class ReleaseTest extends TestCase
     public function testTamperedMetadataIsDenied(): void
     {
         $this->expectException(ReleaseSignatureError::class);
-        Release::findRelease(self::metadata('package-metadata-tampered.json'), version: '0.3.30');
+        Release::findRelease(self::metadata('package-metadata-tampered.json'), version: '1.8.0');
     }
 
     #[RequiresPhpExtension('sodium')]
@@ -53,7 +53,7 @@ final class ReleaseTest extends TestCase
             <?php
             require {$autoload};
             try {
-                Litebackup\\Release::findRelease(file_get_contents({$metadata}), version: '0.3.30');
+                Litebackup\\Release::findRelease(file_get_contents({$metadata}), version: '1.8.0');
                 echo 'verified';
             } catch (Litebackup\\ReleaseVerificationUnavailable \$error) {
                 echo 'unavailable: ', \$error->getMessage();

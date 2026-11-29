@@ -6,7 +6,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -15,8 +14,7 @@ import (
 // sqliteCommandAdapter opens nothing itself: the work writes with the sqlite3
 // command, and Close can fail or leave a process holding the file open.
 type sqliteCommandAdapter struct {
-	failClose  error
-	appCommand *exec.Cmd
+	failClose error
 }
 
 func (a *sqliteCommandAdapter) Open(_ context.Context, path string) (string, error) {
@@ -34,7 +32,9 @@ func holdOpen(t *testing.T, path string) *exec.Cmd {
 		"python3",
 		"-u",
 		"-c",
-		"import sqlite3,sys,time; c=sqlite3.connect(sys.argv[1]); c.execute('select count(*) from sqlite_schema').fetchall(); print('open'); time.sleep(60)",
+		"import sqlite3,sys,time; c=sqlite3.connect(sys.argv[1]); "+
+			"c.execute('select count(*) from "+
+			"sqlite_schema').fetchall(); print('open'); time.sleep(60)",
 		path,
 	)
 	output, err := appCommand.StdoutPipe()
@@ -103,20 +103,21 @@ func TestIntegrationRegistrationAndManaged(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	status, err := worker.Database(ctx, "agents/42.sqlite")
+	database, err := worker.Database(ctx, "agents/42.sqlite")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if status.SyncedCloud.Version == 0 || status.SyncedCloud.Version != status.SyncedServer.Version ||
-		!status.Acquired {
-		t.Fatalf("after a lease with cloud durability: %+v", status)
+	if database.SyncedCloud.Version == 0 ||
+		database.SyncedCloud.Version != database.SyncedServer.Version ||
+		!database.Acquired {
+		t.Fatalf("after a lease with cloud durability: %+v", database)
 	}
 	if err := pool.Release(ctx, "agents/42.sqlite"); err != nil {
 		t.Fatal(err)
 	}
-	status, _ = worker.Database(ctx, "agents/42.sqlite")
-	if status.State != "offloaded" {
-		t.Fatalf("after the pool released with offload: %+v", status)
+	database, _ = worker.Database(ctx, "agents/42.sqlite")
+	if database.State != "offloaded" {
+		t.Fatalf("after the pool released with offload: %+v", database)
 	}
 
 	// Failed work keeps the lease and its error; the release then does not offload.
@@ -139,23 +140,32 @@ func TestIntegrationRegistrationAndManaged(t *testing.T) {
 	if err := pool.Close(ctx); err != nil {
 		t.Fatal(err)
 	}
-	status, _ = worker.Database(ctx, "agents/42.sqlite")
-	if status.State == "offloaded" {
+	database, _ = worker.Database(ctx, "agents/42.sqlite")
+	if database.State == "offloaded" {
 		t.Fatal("the release after failed work offloaded the local copy")
 	}
 
 	// A failed close does not release: the database stays acquired here.
 	closeFailed := errors.New("a connection is still open")
-	pool, err = NewPool(worker, &PoolArgs[string]{Adapter: &sqliteCommandAdapter{failClose: closeFailed}})
+	pool, err = NewPool(
+		worker,
+		&PoolArgs[string]{Adapter: &sqliteCommandAdapter{failClose: closeFailed}},
+	)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := pool.Lease(ctx, "agents/42.sqlite", nil, func(context.Context, string) error { return nil }); err != nil {
+	if err := pool.Lease(
+		ctx,
+		"agents/42.sqlite",
+		nil,
+		func(context.Context, string) error { return nil },
+	); err != nil {
 		t.Fatal(err)
 	}
 	err = pool.Release(ctx, "agents/42.sqlite")
 	var cleanup *LeaseCleanupError
-	if !errors.As(err, &cleanup) || cleanup.Step != LeaseCleanupStepClose || !IsCode(err, CodeLeaseCleanupFailed) ||
+	if !errors.As(err, &cleanup) || cleanup.Step != LeaseCleanupStepClose ||
+		!IsCode(err, CodeLeaseCleanupFailed) ||
 		!errors.Is(err, closeFailed) {
 		t.Fatalf("failed close returned %v", err)
 	}
@@ -163,12 +173,19 @@ func TestIntegrationRegistrationAndManaged(t *testing.T) {
 	if err != nil || !writer.ThisMachine {
 		t.Fatalf("after a failed close the lock moved: %+v %v", writer, err)
 	}
-	if _, err := worker.Release(ctx, "agents/42.sqlite", &ReleaseArgs{Durability: DurabilityServer}); err != nil {
+	if _, err := worker.Release(
+		ctx,
+		"agents/42.sqlite",
+		&ReleaseArgs{Durability: DurabilityServer},
+	); err != nil {
 		t.Fatalf("the recovery the error names: %v", err)
 	}
 
 	// A release that times out on an open handle is a cleanup failure with its durability.
-	pool, err = NewPool(worker, &PoolArgs[string]{Adapter: &sqliteCommandAdapter{}, CleanupTimeout: 2 * time.Second})
+	pool, err = NewPool(
+		worker,
+		&PoolArgs[string]{Adapter: &sqliteCommandAdapter{}, CleanupTimeout: 2 * time.Second},
+	)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -214,9 +231,9 @@ func TestIntegrationRegistrationAndManaged(t *testing.T) {
 	for _, client := range clients[1:] {
 		_ = client.Close()
 	}
-	daemons, _ := exec.Command("pgrep", "-f", "daemon --session "+session+"$").Output()
-	if lines := len(strings.Fields(string(daemons))); lines != 1 {
-		t.Fatalf("%d daemons for one session", lines)
+	daemons := server.sessionDaemons(session)
+	if len(daemons) != 1 {
+		t.Fatalf("%d daemons for one session, want 1", len(daemons))
 	}
 
 	// An explicit socket never launches; a missing binary is binary_not_found.

@@ -10,6 +10,8 @@
     "code": "http_502",
     "message": "<html>Bad Gateway</html>",
     "status": 502,
+    "request_id": null,
+    "field": null,
     "details": {}
   }
 }

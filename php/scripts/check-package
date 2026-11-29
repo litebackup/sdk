@@ -30,12 +30,12 @@ cp "${PACKAGE_DIRECTORY}/../testdata/contract/names/sdk-names.json" "${WORK_DIRE
 mkdir --parents "${WORK_DIRECTORY}/validate"
 cp "${PACKAGE_DIRECTORY}/composer.json" "${PACKAGE_DIRECTORY}/composer.lock" "${WORK_DIRECTORY}/validate/"
 
-TEST_IMAGE="$("${PACKAGE_DIRECTORY}/scripts/test" --php "${PHP_VERSION}" -- true >/dev/null \
+TEST_IMAGE="$("${PACKAGE_DIRECTORY}/scripts/test" --php "${PHP_VERSION}" -- true > /dev/null \
     && echo "litebackup-php-test:${PHP_VERSION}")"
 
 # The consumer's check, in the image: every shared type and generated class
 # autoloads, the binary is the stand-in on PATH, and no wrapper was installed.
-read -r -d '' CONSUMER_CHECK <<'SCRIPT' || true
+read -r -d '' CONSUMER_CHECK << 'SCRIPT' || true
 set -eu
 cd /work/validate
 composer validate --strict >/dev/null

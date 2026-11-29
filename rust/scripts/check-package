@@ -24,7 +24,7 @@ git -C "${CRATE_DIRECTORY}" ls-files -z --cached --others --exclude-standard \
     | tar --create --directory "${CRATE_DIRECTORY}" --null --files-from=- \
     | tar --extract --directory "${WORK_DIRECTORY}/source"
 
-cat > "${WORK_DIRECTORY}/consumer/Cargo.toml" <<TOML
+cat > "${WORK_DIRECTORY}/consumer/Cargo.toml" << TOML
 [package]
 name = "litebackup-consumer"
 version = "0.0.0"
@@ -37,7 +37,7 @@ litebackup = { path = "/work/packaged/litebackup-${PACKAGE_VERSION}", features =
 tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread"] }
 TOML
 
-cat > "${WORK_DIRECTORY}/consumer/src/main.rs" <<'RUST'
+cat > "${WORK_DIRECTORY}/consumer/src/main.rs" << 'RUST'
 //! A program outside the crate: it builds the advertised options, connects
 //! to a socket that records the request, and launches through PATH.
 
@@ -100,9 +100,9 @@ printf '#!/bin/sh\necho "{\\"code\\":\\"launch_failed\\",\\"message\\":\\"stand-
     > "${WORK_DIRECTORY}/consumer/bin/litebackup"
 chmod 755 "${WORK_DIRECTORY}/consumer/bin/litebackup"
 
-"${CRATE_DIRECTORY}/scripts/test" --rust "${RUST_VERSION}" -- true >/dev/null
+"${CRATE_DIRECTORY}/scripts/test" --rust "${RUST_VERSION}" -- true > /dev/null
 mkdir --parents "${CACHE_ROOT}/cargo"
-read -r -d '' PACKAGE_CHECK <<'SCRIPT' || true
+read -r -d '' PACKAGE_CHECK << 'SCRIPT' || true
 set -eu
 cd /work/source
 cargo package --locked --target-dir /work/target --quiet

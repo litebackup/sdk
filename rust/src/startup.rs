@@ -76,6 +76,8 @@ pub async fn register_backups(client: &Client, backups: &[DatabaseBackup]) -> Re
             let message = format!("registering the backup of {} failed: {}", backup.path.display(), error.message());
             Error::new(error.code().to_owned(), message)
                 .with_status(error.status())
+                .with_request_id(error.request_id().map(str::to_owned))
+                .with_field(error.field().map(str::to_owned))
                 .with_details(error.details().clone())
                 .with_source(error)
         })?;

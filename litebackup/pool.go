@@ -92,7 +92,7 @@ type PoolArgs[DB any] struct {
 	// of a close or release the pool ran on its own: an idle close of a
 	// rule's database, or an IdleRelease (a *LeaseCleanupError). The database
 	// stays as it was, and the pool tries again at its next check and on
-	// Close.
+	// Close. A callback may call Close; it does not wait for itself.
 	OnReleaseError func(err error)
 }
 
@@ -143,6 +143,7 @@ type LeaseArgs struct {
 // handle, until IdleRelease runs out, Release, or Close. A pool is safe for
 // concurrent use; Close it when done, never from inside a call.
 type Pool[DB any] struct {
+	now      func() time.Time
 	client   *Client
 	settings PoolArgs[DB]
 	// background ends when the pool closes; stop cancels it.
@@ -150,7 +151,12 @@ type Pool[DB any] struct {
 	stop       context.CancelFunc
 	finished   sync.WaitGroup
 	// calls counts running Use and Lease calls; Close waits for them.
-	calls sync.WaitGroup
+	calls          sync.WaitGroup
+	callbacks      sync.WaitGroup
+	callbackIDs    sync.Map
+	closeMutex     sync.Mutex
+	closeAttempted bool
+	closeError     error
 
 	mutex   sync.Mutex
 	entries map[string]*poolEntry[DB]
@@ -201,6 +207,7 @@ func NewPool[DB any](client *Client, args *PoolArgs[DB]) (*Pool[DB], error) {
 	}
 	background, stop := context.WithCancel(context.Background())
 	pool := &Pool[DB]{
+		now:        time.Now,
 		client:     client,
 		settings:   settings,
 		background: background,
@@ -217,7 +224,11 @@ func NewPool[DB any](client *Client, args *PoolArgs[DB]) (*Pool[DB], error) {
 // back first, never recreated empty. Calls on one database run concurrently
 // on the same handle. A name no rule on this machine covers is refused with
 // invalid_argument; use Lease for it.
-func (p *Pool[DB]) Use(ctx context.Context, name string, work func(ctx context.Context, db DB) error) error {
+func (p *Pool[DB]) Use(
+	ctx context.Context,
+	name string,
+	work func(ctx context.Context, db DB) error,
+) error {
 	if work == nil {
 		return invalidArgument("Use needs a function to run")
 	}
@@ -225,7 +236,8 @@ func (p *Pool[DB]) Use(ctx context.Context, name string, work func(ctx context.C
 	if err != nil {
 		return err
 	}
-	// Deferred in this order, so the close runs once the call left.
+	// Count cleanup too, so Close cannot finish before it starts a callback.
+	defer p.calls.Done()
 	defer p.closeAfterLastUse(entry)
 	defer p.leave(entry)
 	entry.turn.Lock()
@@ -248,32 +260,34 @@ func (p *Pool[DB]) Use(ctx context.Context, name string, work func(ctx context.C
 // first, and tries once more when the copy was offloaded between the two.
 func (p *Pool[DB]) openRuleDatabase(ctx context.Context, entry *poolEntry[DB]) error {
 	for attempt := 0; ; attempt++ {
-		status, err := p.client.Database(ctx, entry.name)
+		database, err := p.client.Database(ctx, entry.name)
 		if err != nil {
 			return err
 		}
-		if status.Role != DatabaseStatusRoleOrigin || status.Acquired || status.Failover ||
-			status.BackupRuleID == "" {
+		if database.Role != DatabaseStatusRoleOrigin || database.Acquired || database.Failover ||
+			database.BackupRuleID == nil {
 			return invalidArgument(fmt.Sprintf(
-				"%s is not a backup rule's database on this machine; use Lease for a database that moves between machines",
+				"%s is not a backup rule's database on this machine; use "+
+					"Lease for a database that moves between machines",
 				entry.name,
 			))
 		}
-		if status.State == DatabaseStatusStateOffloaded {
+		if database.State == DatabaseStatusStateOffloaded ||
+			database.State == DatabaseStatusStateOffloading {
 			if _, err := p.client.Acquire(ctx, entry.name, nil); err != nil {
 				return err
 			}
 		}
-		db, openErr := p.settings.Adapter.Open(ctx, status.Path)
+		db, openErr := p.settings.Adapter.Open(ctx, database.Path)
 		if openErr != nil {
-			_, statErr := os.Stat(status.Path)
+			_, statErr := os.Stat(database.Path)
 			if attempt == 0 && errors.Is(statErr, fs.ErrNotExist) {
 				continue
 			}
 			return openErr
 		}
-		entry.db, entry.path, entry.opened = db, status.Path, true
-		rule, err := p.backupRule(ctx, status.BackupRuleID)
+		entry.db, entry.path, entry.opened = db, database.Path, true
+		rule, err := p.backupRule(ctx, *database.BackupRuleID)
 		if err != nil {
 			return err
 		}
@@ -283,7 +297,8 @@ func (p *Pool[DB]) openRuleDatabase(ctx context.Context, entry *poolEntry[DB]) e
 		}
 		// Rule offload takes such a database on the word that nothing keeps it
 		// open while idle, which no lock shows, so the pool keeps that word.
-		entry.closeAfterUse = status.JournalMode == journalModeRollback && rule.OffloadRollbackJournal
+		entry.closeAfterUse = database.JournalMode == journalModeRollback &&
+			rule.OffloadRollbackJournal
 		return nil
 	}
 }
@@ -328,7 +343,13 @@ func (p *Pool[DB]) closeAfterLastUse(entry *poolEntry[DB]) {
 	cleanupContext, cancel := context.WithTimeout(context.Background(), p.settings.CleanupTimeout)
 	defer cancel()
 	if err := p.settings.Adapter.Close(cleanupContext, entry.db); err != nil {
-		p.reportReleaseError(fmt.Errorf("closing %s after its last call failed; the pool tries again: %w", entry.name, err))
+		p.reportReleaseError(
+			fmt.Errorf(
+				"closing %s after its last call failed; the pool tries again: %w",
+				entry.name,
+				err,
+			),
+		)
 		return
 	}
 	var closedDB DB
@@ -382,6 +403,7 @@ func (p *Pool[DB]) Lease(
 	if err != nil {
 		return err
 	}
+	defer p.calls.Done()
 	defer p.leave(entry)
 	entry.turn.Lock()
 	defer entry.turn.Unlock()
@@ -424,18 +446,19 @@ func (p *Pool[DB]) Lease(
 // A lost lock drops the lease and fails with lock_lost. The caller holds
 // entry.turn.
 func (p *Pool[DB]) requireLease(ctx context.Context, entry *poolEntry[DB]) error {
-	status, err := p.client.Database(ctx, entry.name)
+	database, err := p.client.Database(ctx, entry.name)
 	if err != nil {
 		return err
 	}
-	if !status.Acquired || status.State == DatabaseStatusStateConflicted {
+	if !database.Acquired || database.State == DatabaseStatusStateConflicted {
 		p.dropLostLease(entry)
 		return &Error{
 			Code: CodeLockLost,
 			Message: fmt.Sprintf(
-				"this machine lost the write lock of %s, so its copy is %s; the next lease acquires it again",
+				"this machine lost the write lock of %s, so its copy is "+
+					"%s; the next lease acquires it again",
 				entry.name,
-				status.State,
+				database.State,
 			),
 		}
 	}
@@ -488,7 +511,9 @@ func (p *Pool[DB]) acquireLease(ctx context.Context, entry *poolEntry[DB], args 
 		return err
 	}
 	if !acquired.Database.Acquired {
-		return invalidArgument(entry.name + " is a backup rule's database on this machine; use Use for it")
+		return invalidArgument(
+			entry.name + " is a backup rule's database on this machine; use Use for it",
+		)
 	}
 	path := acquired.Database.Path
 	if path == "" {
@@ -507,15 +532,15 @@ func (p *Pool[DB]) acquireLease(ctx context.Context, entry *poolEntry[DB], args 
 // waitDurable syncs the database now and returns once the server, or the
 // bucket with DurabilityCloud, holds the version the sync reached.
 func (p *Pool[DB]) waitDurable(ctx context.Context, name string, durability Durability) error {
-	status, err := p.client.Sync(ctx, name)
+	database, err := p.client.Sync(ctx, name)
 	if err != nil {
 		return err
 	}
 	if durability != DurabilityCloud {
 		return nil
 	}
-	target := status.SyncedServer.Version
-	for status.SyncedCloud.Version < target {
+	target := database.SyncedServer.Version
+	for database.SyncedCloud.Version < target {
 		timer := time.NewTimer(cloudDurabilityPoll)
 		select {
 		case <-ctx.Done():
@@ -527,7 +552,7 @@ func (p *Pool[DB]) waitDurable(ctx context.Context, name string, durability Dura
 			}
 		case <-timer.C:
 		}
-		status, err = p.client.Database(ctx, name)
+		database, err = p.client.Database(ctx, name)
 		if err != nil {
 			return err
 		}
@@ -563,22 +588,25 @@ func (p *Pool[DB]) releaseLease(ctx context.Context, entry *poolEntry[DB]) error
 	defer cancel()
 	if entry.opened {
 		if err := p.settings.Adapter.Close(cleanupContext, entry.db); err != nil {
-			return &LeaseCleanupError{Name: entry.name, Step: LeaseCleanupStepClose, Err: &Error{
-				Code: CodeLeaseCleanupFailed,
-				Message: fmt.Sprintf(
-					"closing %s failed, so it was not released and stays acquired by this machine: %v. Close every connection to %s, then call Release again",
-					entry.name,
-					err,
-					entry.path,
-				),
-				Details: map[string]any{
-					"step":     string(LeaseCleanupStepClose),
-					"name":     entry.name,
-					"path":     entry.path,
-					"acquired": true,
-				},
-				Err: err,
-			}}
+			return &LeaseCleanupError{
+				Name: entry.name, Step: LeaseCleanupStepClose, Err: &Error{
+					Code: CodeLeaseCleanupFailed,
+					Message: fmt.Sprintf(
+						"closing %s failed, so it was not released and stays "+
+							"acquired by this machine: %v. Close every connection to "+
+							"%s, then call Release again",
+						entry.name,
+						err,
+						entry.path,
+					),
+					Details: map[string]any{
+						"step":     string(LeaseCleanupStepClose),
+						"name":     entry.name,
+						"path":     entry.path,
+						"acquired": true,
+					},
+					Err: err,
+				}}
 		}
 		var closedDB DB
 		entry.db, entry.opened = closedDB, false
@@ -587,8 +615,11 @@ func (p *Pool[DB]) releaseLease(ctx context.Context, entry *poolEntry[DB]) error
 	if durability == "" {
 		durability = DurabilityServer
 	}
-	timeout := max(time.Until(deadline).Round(time.Millisecond), time.Millisecond)
-	releaseContext, cancelRelease := context.WithTimeout(context.WithoutCancel(ctx), timeout+deadlineGrace)
+	timeout := max(deadline.Sub(time.Now()).Round(time.Millisecond), time.Millisecond)
+	releaseContext, cancelRelease := context.WithTimeout(
+		context.WithoutCancel(ctx),
+		timeout+deadlineGrace,
+	)
 	defer cancelRelease()
 	_, err := p.client.Release(releaseContext, entry.name, &ReleaseArgs{
 		Durability: durability,
@@ -596,22 +627,25 @@ func (p *Pool[DB]) releaseLease(ctx context.Context, entry *poolEntry[DB]) error
 		Timeout:    timeout,
 	})
 	if err != nil {
-		return &LeaseCleanupError{Name: entry.name, Step: LeaseCleanupStepRelease, Err: &Error{
-			Code: CodeLeaseCleanupFailed,
-			Message: fmt.Sprintf(
-				"releasing %s failed: %v. Its file at %s is intact and this machine may still hold its write lock; call Release again",
-				entry.name,
-				err,
-				entry.path,
-			),
-			Details: map[string]any{
-				"step":       string(LeaseCleanupStepRelease),
-				"name":       entry.name,
-				"path":       entry.path,
-				"durability": string(durability),
-			},
-			Err: err,
-		}}
+		return &LeaseCleanupError{
+			Name: entry.name, Step: LeaseCleanupStepRelease, Err: &Error{
+				Code: CodeLeaseCleanupFailed,
+				Message: fmt.Sprintf(
+					"releasing %s failed: %v. Its file at %s is intact and "+
+						"this machine may still hold its write lock; call Release "+
+						"again",
+					entry.name,
+					err,
+					entry.path,
+				),
+				Details: map[string]any{
+					"step":       string(LeaseCleanupStepRelease),
+					"name":       entry.name,
+					"path":       entry.path,
+					"durability": string(durability),
+				},
+				Err: err,
+			}}
 	}
 	entry.leased = false
 	p.mutex.Lock()
@@ -627,7 +661,10 @@ func (p *Pool[DB]) releaseLease(ctx context.Context, entry *poolEntry[DB]) error
 // caller holds entry.turn.
 func (p *Pool[DB]) dropLostLease(entry *poolEntry[DB]) {
 	if entry.opened {
-		cleanupContext, cancel := context.WithTimeout(context.Background(), p.settings.CleanupTimeout)
+		cleanupContext, cancel := context.WithTimeout(
+			context.Background(),
+			p.settings.CleanupTimeout,
+		)
 		_ = p.settings.Adapter.Close(cleanupContext, entry.db)
 		cancel()
 		var closedDB DB
@@ -639,18 +676,28 @@ func (p *Pool[DB]) dropLostLease(entry *poolEntry[DB]) {
 // Close refuses new calls, waits for running ones, then releases every
 // leased database and closes every open one. It returns every failure
 // joined; a *LeaseCleanupError names a database that stays acquired. Never
-// call it from inside a Use or Lease call.
+// call it from inside a Use or Lease call. A release-error callback may
+// close the pool; only calls from outside callbacks wait for all callbacks.
+// Every Close returns the same shutdown result, including concurrent calls.
 func (p *Pool[DB]) Close(ctx context.Context) error {
+	_, insideCallback := p.callbackIDs.Load(goroutineID())
 	p.mutex.Lock()
-	if p.closed {
-		p.mutex.Unlock()
-		return nil
-	}
 	p.closed = true
 	p.mutex.Unlock()
 	p.stop()
 	p.finished.Wait()
 	p.calls.Wait()
+	// Admission is closed and every callback has been registered. Wait
+	// outside closeMutex so callbacks may close the pool themselves.
+	if !insideCallback {
+		p.callbacks.Wait()
+	}
+	p.closeMutex.Lock()
+	defer p.closeMutex.Unlock()
+	if p.closeAttempted {
+		return p.closeError
+	}
+	p.closeAttempted = true
 	p.mutex.Lock()
 	entries := make([]*poolEntry[DB], 0, len(p.entries))
 	for _, entry := range p.entries {
@@ -664,14 +711,18 @@ func (p *Pool[DB]) Close(ctx context.Context) error {
 		case entry.leased:
 			failures = append(failures, p.releaseLease(ctx, entry))
 		case entry.opened:
-			cleanupContext, cancel := context.WithTimeout(context.WithoutCancel(ctx), p.settings.CleanupTimeout)
+			cleanupContext, cancel := context.WithTimeout(
+				context.WithoutCancel(ctx),
+				p.settings.CleanupTimeout,
+			)
 			failures = append(failures, p.settings.Adapter.Close(cleanupContext, entry.db))
 			cancel()
 			entry.opened = false
 		}
 		entry.turn.Unlock()
 	}
-	return errors.Join(failures...)
+	p.closeError = errors.Join(failures...)
+	return p.closeError
 }
 
 // join counts a call on the name's entry, creating it.
@@ -698,9 +749,8 @@ func (p *Pool[DB]) join(name string) (*poolEntry[DB], error) {
 func (p *Pool[DB]) leave(entry *poolEntry[DB]) {
 	p.mutex.Lock()
 	entry.users--
-	entry.lastUsed = time.Now()
+	entry.lastUsed = p.now()
 	p.mutex.Unlock()
-	p.calls.Done()
 }
 
 // closeIdleDatabases closes rule databases past their idle close and releases
@@ -714,7 +764,7 @@ func (p *Pool[DB]) closeIdleDatabases() {
 			return
 		case <-ticker.C:
 		}
-		now := time.Now()
+		now := p.now()
 		var idle []*poolEntry[DB]
 		p.mutex.Lock()
 		for _, entry := range p.entries {
@@ -751,7 +801,11 @@ func (p *Pool[DB]) closeIdleEntry(entry *poolEntry[DB], now time.Time) error {
 		cleanupContext, cancel := context.WithTimeout(p.background, p.settings.CleanupTimeout)
 		defer cancel()
 		if err := p.settings.Adapter.Close(cleanupContext, entry.db); err != nil {
-			return fmt.Errorf("closing %s after it was idle failed; the pool tries again: %w", entry.name, err)
+			return fmt.Errorf(
+				"closing %s after it was idle failed; the pool tries again: %w",
+				entry.name,
+				err,
+			)
 		}
 		var closedDB DB
 		entry.db, entry.opened = closedDB, false
@@ -765,11 +819,16 @@ func (p *Pool[DB]) closeIdleEntry(entry *poolEntry[DB], now time.Time) error {
 }
 
 // reportReleaseError hands a failed background close or release to
-// OnReleaseError on a goroutine of its own, outside every lock and outside
-// what Close waits for.
+// OnReleaseError on a goroutine of its own. The caller belongs to calls or
+// finished, which Close joins before waiting for callbacks.
 func (p *Pool[DB]) reportReleaseError(err error) {
 	if err != nil && p.settings.OnReleaseError != nil {
-		go p.settings.OnReleaseError(err)
+		p.callbacks.Go(func() {
+			id := goroutineID()
+			p.callbackIDs.Store(id, struct{}{})
+			defer p.callbackIDs.Delete(id)
+			p.settings.OnReleaseError(err)
+		})
 	}
 }
 

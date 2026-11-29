@@ -89,8 +89,9 @@ impl ErrorCode {
 }
 
 /// Every failure of this crate: a code, a message, the HTTP status the
-/// daemon answered with (0 for errors this SDK raised itself), and the other
-/// fields of the daemon's answer.
+/// daemon answered with (0 for errors this SDK raised itself), the request ID
+/// and the request field at fault when there are any, and the other fields
+/// of the daemon's answer.
 ///
 /// A code the daemon sends is kept verbatim, including codes this SDK has
 /// never heard of; [`ErrorCode`] names those worth matching.
@@ -102,6 +103,8 @@ struct ErrorFields {
     code: Cow<'static, str>,
     message: String,
     status: u16,
+    request_id: Option<String>,
+    field: Option<String>,
     details: Map<String, Value>,
     source: Option<BoxError>,
     lease_cleanup: Option<LeaseCleanupError>,
@@ -115,6 +118,8 @@ impl Error {
                 code: code.into(),
                 message: message.into(),
                 status: 0,
+                request_id: None,
+                field: None,
                 details: Map::new(),
                 source: None,
                 lease_cleanup: None,
@@ -134,6 +139,16 @@ impl Error {
 
     pub(crate) fn with_status(mut self, status: u16) -> Self {
         self.inner.status = status;
+        self
+    }
+
+    pub(crate) fn with_request_id(mut self, request_id: Option<String>) -> Self {
+        self.inner.request_id = request_id;
+        self
+    }
+
+    pub(crate) fn with_field(mut self, field: Option<String>) -> Self {
+        self.inner.field = field;
         self
     }
 
@@ -172,6 +187,20 @@ impl Error {
         self.inner.status
     }
 
+    /// The ID to quote when reporting a problem: the error answer's
+    /// `request_id`, else its `Litebackup-Request-ID` header, else none, as
+    /// for an error this SDK raised itself.
+    #[must_use]
+    pub fn request_id(&self) -> Option<&str> {
+        self.inner.request_id.as_deref()
+    }
+
+    /// The request field at fault, when the daemon names one.
+    #[must_use]
+    pub fn field(&self) -> Option<&str> {
+        self.inner.field.as_deref()
+    }
+
     /// The other fields of the daemon's error answer under their wire names,
     /// such as `rule` with `rule_exists`, or the step of a pool's cleanup.
     #[must_use]
@@ -197,6 +226,12 @@ impl fmt::Debug for Error {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         let mut debug = formatter.debug_struct("Error");
         debug.field("code", &self.code()).field("message", &self.message()).field("status", &self.status());
+        if let Some(request_id) = self.request_id() {
+            debug.field("request_id", &request_id);
+        }
+        if let Some(field) = self.field() {
+            debug.field("field", &field);
+        }
         if !self.details().is_empty() {
             debug.field("details", self.details());
         }

@@ -13,10 +13,13 @@ use Throwable;
  *
  * The wire code is errorCode, a string such as lock_unavailable, because
  * Exception::getCode() is final and an integer. details holds the answer's
- * fields besides code and message under their wire names, such as rule for
- * rule_exists from backups->start. For lease_cleanup_failed it holds step,
+ * fields besides code, message, request_id, and field, except those whose
+ * value is null, under their wire names, such as rule for rule_exists from
+ * backups->start. For lease_cleanup_failed it holds step,
  * name, path, and acquired or durability. The underlying error, when there
- * is one, is getPrevious().
+ * is one, is getPrevious(). requestId is the body's request_id, or else the
+ * Litebackup-Request-ID header, or else null: quote it when reporting a
+ * problem. field is the request field at fault, or null.
  */
 class LitebackupError extends RuntimeException
 {
@@ -29,6 +32,8 @@ class LitebackupError extends RuntimeException
         public readonly int $status = 0,
         public readonly array $details = [],
         ?Throwable $previous = null,
+        public readonly ?string $requestId = null,
+        public readonly ?string $field = null,
     ) {
         parent::__construct($message, 0, $previous);
     }

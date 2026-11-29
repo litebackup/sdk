@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"sync"
 )
 
 // Adapter opens and closes the handle a Pool gives to its calls. Open must
@@ -42,7 +43,7 @@ type SQLAdapterArgs struct {
 // Close fail, so a leased database is not released while it may still be
 // written.
 func SQLAdapter(driverName string, args *SQLAdapterArgs) Adapter[*sql.DB] {
-	adapter := sqlAdapter{driverName: driverName}
+	adapter := &sqlAdapter{driverName: driverName, closing: make(map[*sql.DB]*sqlClose)}
 	if args != nil {
 		adapter.dsn = args.DSN
 	}
@@ -52,10 +53,12 @@ func SQLAdapter(driverName string, args *SQLAdapterArgs) Adapter[*sql.DB] {
 type sqlAdapter struct {
 	driverName string
 	dsn        func(path string) string
+	mutex      sync.Mutex
+	closing    map[*sql.DB]*sqlClose
 }
 
 // Open opens and pings an existing database.
-func (a sqlAdapter) Open(ctx context.Context, path string) (*sql.DB, error) {
+func (a *sqlAdapter) Open(ctx context.Context, path string) (*sql.DB, error) {
 	if _, err := os.Stat(path); errors.Is(err, fs.ErrNotExist) {
 		return nil, &Error{
 			Code:    CodeNotFound,
@@ -87,39 +90,68 @@ func existingOnlyDSN(path string, build func(path string) string) (string, error
 	if !strings.HasPrefix(dsn, "file:") {
 		// Only a file: URI can say mode=rw, so a missing file is never created.
 		return "", invalidArgument(fmt.Sprintf(
-			"the DSN %q must be a file: URI, so the adapter can open the database without creating it",
+			"the DSN %q must be a file: URI, so the adapter can open "+
+				"the database without creating it",
 			dsn,
 		))
 	}
 	location, query, _ := strings.Cut(dsn, "?")
 	parameters, err := url.ParseQuery(query)
 	if err != nil {
-		return "", invalidArgument(fmt.Sprintf("the DSN %q has a query that does not parse: %v", dsn, err))
+		return "", invalidArgument(
+			fmt.Sprintf("the DSN %q has a query that does not parse: %v", dsn, err),
+		)
 	}
 	parameters.Set("mode", "rw")
 	return location + "?" + parameters.Encode(), nil
 }
 
+// sqlClose owns one driver close until it finishes, including after a caller
+// times out. Retrying Close joins this operation before the lease is released.
+type sqlClose struct {
+	// Stats counts an idle connection as in use while its driver closes.
+	// Retain the count from before Close starts so retries do not count it.
+	busyConnections int
+	finished        sync.WaitGroup
+	done            chan struct{}
+	err             error
+}
+
 // Close closes the pool and fails when a connection was still in use or
-// closing outlasts ctx. Closing then goes on in the background, and a leased
-// database stays acquired.
-func (a sqlAdapter) Close(ctx context.Context, db *sql.DB) error {
+// closing outlasts ctx. A timed-out driver close remains owned by the adapter;
+// another Close waits for that same operation. The leased database stays acquired.
+func (a *sqlAdapter) Close(ctx context.Context, db *sql.DB) error {
 	busyConnections := db.Stats().InUse
-	closed := make(chan error, 1)
-	go func() { closed <- db.Close() }()
-	var closeErr error
+	a.mutex.Lock()
+	closing := a.closing[db]
+	if closing == nil {
+		closing = &sqlClose{done: make(chan struct{}), busyConnections: busyConnections}
+		a.closing[db] = closing
+		closing.finished.Go(func() {
+			closing.err = db.Close()
+			a.mutex.Lock()
+			delete(a.closing, db)
+			a.mutex.Unlock()
+			close(closing.done)
+		})
+	}
+	busyConnections = closing.busyConnections
+	a.mutex.Unlock()
 	select {
-	case closeErr = <-closed:
+	case <-closing.done:
+		closing.finished.Wait()
 	case <-ctx.Done():
 		return fmt.Errorf(
-			"closing the database did not finish before the cleanup timeout: %w",
-			ctx.Err(),
+			"closing the database did not finish before the cleanup timeout: %w", ctx.Err(),
 		)
 	}
+	closeErr := closing.err
+
 	if busyConnections > 0 {
 		return errors.Join(
 			fmt.Errorf(
-				"%d connection(s) were still in use, such as a transaction that was never committed or rolled back",
+				"%d connection(s) were still in use, such as a transaction "+
+					"that was never committed or rolled back",
 				busyConnections,
 			),
 			closeErr,
@@ -140,7 +172,9 @@ func DatabasePath(ctx context.Context, db *sql.DB) (string, error) {
 		return "", err
 	}
 	if path == "" {
-		return "", invalidArgument("the database is in memory or temporary and has no file to back up")
+		return "", invalidArgument(
+			"the database is in memory or temporary and has no file to back up",
+		)
 	}
 	return path, nil
 }

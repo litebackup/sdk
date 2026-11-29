@@ -15,6 +15,8 @@ final readonly class BackupList
      */
     public function __construct(
         public array $rules,
+        /** pass as cursor to read the next page; null on the last page */
+        public ?string $nextCursor,
     ) {}
 
     /** Decodes BackupList from a JSON object. */
@@ -23,6 +25,7 @@ final readonly class BackupList
         $fields = WireModel::fields($value, self::class);
         return new self(
             rules: WireModel::models($fields, 'rules', BackupRule::fromWire(...), true),
+            nextCursor: WireModel::string($fields, 'next_cursor', false),
         );
     }
 }

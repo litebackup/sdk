@@ -10,7 +10,7 @@ Await the upload to your server before the invocation returns.
 import { Litebackup } from "@litebackup/sdk";
 
 const litebackup = new Litebackup();
-export async function handler(): Promise<void> {
+export async function handler(): Promise<void> { // vocabulary:allow the name the serverless platform calls
   await litebackup.backups.once("/data/main.sqlite", { timeout: "10m" });
 }
 ```

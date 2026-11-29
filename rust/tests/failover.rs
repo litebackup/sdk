@@ -219,7 +219,7 @@ async fn sdk_unsupported_ends_following_with_the_role_unknown() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_role_read_raced_by_a_role_change_is_read_again() {
+async fn a_role_read_raced_with_a_role_change_is_read_again() {
     let mut answers = started_as("origin");
     let draining = json!({"id": 6, "name": NAME, "type": "draining", "message": ""});
     answers.push(Answer::json(EVENTS, &events(&[draining], 6)).query(long_poll(5)).uses(1));

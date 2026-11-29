@@ -10,6 +10,8 @@
     "code": "bucket_unreachable",
     "message": "the bucket did not answer",
     "status": 503,
+    "request_id": null,
+    "field": null,
     "details": {}
   }
 }

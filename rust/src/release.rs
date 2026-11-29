@@ -7,7 +7,7 @@
 //! # fn example(metadata: &str) -> Result<(), litebackup::release::ReleaseError> {
 //! use litebackup::release::{ReleaseSearch, find_release};
 //!
-//! let release = find_release(metadata, &ReleaseSearch::default().version("1.6.0"))?;
+//! let release = find_release(metadata, &ReleaseSearch::default().version("1.9.0"))?;
 //! if let Some(file) = release.file("litebackup-linux-amd64") {
 //!     println!("{} {} {}", file.url, file.sha256, file.size);
 //! }
@@ -25,7 +25,7 @@ use serde_json::{Map, Value};
 /// Litebackup's Ed25519 release keys by key ID, base64url, as the
 /// `litebackup` command checks them.
 pub const RELEASE_KEYS: [(&str, &str); 1] =
-    [("01a1ead6-4b94-79ca-81f4-3a67c112bc0b", "t3C_3l71PimyhkPZOzJ_Xi4dOuHJ1CmSdDZ8lTm0vNI")];
+    [("01a21b80-c106-7d2a-ab03-c305fbb7d46f", "iUAcapVFbnp7ojjxLMff2rnx4XZR5wLfLhnjoJY1hhI")];
 /// The package of the `litebackup` command.
 pub const COMMAND_PACKAGE: &str = "cli";
 /// The channel releases are read from unless a version is chosen.
@@ -239,19 +239,19 @@ mod tests {
 
     #[test]
     fn a_signed_release_is_read_from_its_document() {
-        let release = find_release(&metadata("package-metadata.json"), &ReleaseSearch::default().version("0.3.30"));
+        let release = find_release(&metadata("package-metadata.json"), &ReleaseSearch::default().version("1.8.0"));
         let release = release.expect("a verified release");
-        assert_eq!(release.version, "0.3.30");
+        assert_eq!(release.version, "1.8.0");
         let file = release.file("litebackup-linux-amd64").expect("the linux file");
         assert_eq!(file.filename, "litebackup-linux-amd64");
-        assert_eq!(file.size, 47_322_128);
+        assert_eq!(file.size, 57_493_968);
         assert!(release.file("missing").is_none());
     }
 
     #[test]
     fn tampered_metadata_is_denied() {
         let found =
-            find_release(&metadata("package-metadata-tampered.json"), &ReleaseSearch::default().version("0.3.30"));
+            find_release(&metadata("package-metadata-tampered.json"), &ReleaseSearch::default().version("1.8.0"));
         assert_eq!(found, Err(ReleaseError::Signature));
     }
 
@@ -266,7 +266,7 @@ mod tests {
     #[test]
     fn an_unknown_key_is_denied() {
         let found =
-            find_release_with(&metadata("package-metadata.json"), &ReleaseSearch::default().version("0.3.30"), &[]);
+            find_release_with(&metadata("package-metadata.json"), &ReleaseSearch::default().version("1.8.0"), &[]);
         assert_eq!(found, Err(ReleaseError::Signature));
     }
 }

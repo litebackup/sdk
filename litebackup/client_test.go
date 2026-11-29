@@ -1,8 +1,9 @@
 package litebackup
 
 import (
+	"bufio"
 	"context"
-	"encoding/json"
+	json "encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -13,8 +14,10 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -29,8 +32,12 @@ type fakeRequest struct {
 
 // fakeDaemon answers on a unix socket like the litebackup daemon.
 type fakeDaemon struct {
-	t      *testing.T
-	socket string
+	memory   bool
+	listener *pipeListener
+	serving  sync.WaitGroup
+	served   chan struct{}
+	t        *testing.T
+	socket   string
 
 	mutex    sync.Mutex
 	requests []fakeRequest
@@ -57,7 +64,19 @@ func shortDirectory(t *testing.T) string {
 // newFakeDaemon starts a fake daemon whose routes answer by method and path.
 func newFakeDaemon(t *testing.T) *fakeDaemon {
 	t.Helper()
+	return newTestDaemon(t, false)
+}
+
+// newMemoryDaemon serves the same routes through synctest-aware connections.
+func newMemoryDaemon(t *testing.T) *fakeDaemon {
+	t.Helper()
+	return newTestDaemon(t, true)
+}
+
+func newTestDaemon(t *testing.T, memory bool) *fakeDaemon {
+	t.Helper()
 	daemon := &fakeDaemon{
+		memory: memory,
 		t:      t,
 		socket: filepath.Join(shortDirectory(t), "client.sock"),
 		routes: map[string]func(request *fakeRequest) (int, any){},
@@ -66,7 +85,7 @@ func newFakeDaemon(t *testing.T) *fakeDaemon {
 		return http.StatusOK, map[string]any{
 			"session":        "unit",
 			"server":         "http://example",
-			"client_version": "1.6.0",
+			"client_version": "1.9.0",
 			"session_id":     "s",
 			"watch":          "inotify",
 			"databases":      []any{},
@@ -80,12 +99,31 @@ func newFakeDaemon(t *testing.T) *fakeDaemon {
 // serve listens on the daemon's socket and answers there until stop.
 func (d *fakeDaemon) serve() {
 	d.t.Helper()
-	listener, err := net.Listen("unix", d.socket)
-	if err != nil {
-		d.t.Fatal(err)
+	var listener net.Listener
+	if d.memory {
+		d.mutex.Lock()
+		d.listener = newPipeListener()
+		listener = d.listener
+		d.mutex.Unlock()
+	} else {
+		var err error
+		listener, err = net.Listen("unix", d.socket)
+		if err != nil {
+			d.t.Fatal(err)
+		}
 	}
-	server := &http.Server{Handler: d}
+	served := make(chan struct{})
+	server := &http.Server{
+		Handler: d, ConnState: func(_ net.Conn, phase http.ConnState) {
+			switch phase {
+			case http.StateNew:
+				d.serving.Add(1)
+			case http.StateClosed:
+				d.serving.Done()
+			}
+		}}
 	go func() {
+		defer close(served)
 		if serveErr := server.Serve(listener); serveErr != nil &&
 			!errors.Is(serveErr, http.ErrServerClosed) {
 			d.t.Error(serveErr)
@@ -93,6 +131,7 @@ func (d *fakeDaemon) serve() {
 	}()
 	d.mutex.Lock()
 	d.server = server
+	d.served = served
 	d.mutex.Unlock()
 }
 
@@ -101,6 +140,7 @@ func (d *fakeDaemon) serve() {
 func (d *fakeDaemon) stop() {
 	d.mutex.Lock()
 	server := d.server
+	served := d.served
 	d.server = nil
 	d.mutex.Unlock()
 	if server == nil {
@@ -109,6 +149,8 @@ func (d *fakeDaemon) stop() {
 	if err := server.Close(); err != nil {
 		d.t.Error(err)
 	}
+	<-served
+	d.serving.Wait()
 }
 
 // route sets the answer for "METHOD /path".
@@ -142,11 +184,13 @@ func (d *fakeDaemon) ServeHTTP(writer http.ResponseWriter, request *http.Request
 	d.requests = append(d.requests, seen)
 	answer := d.routes[request.Method+" "+request.URL.Path]
 	d.mutex.Unlock()
-	writer.Header().Set("Litebackup-Client-Version", "1.6.0")
+	writer.Header().Set("Litebackup-Client-Version", "1.9.0")
 	writer.Header().Set("Content-Type", "application/json")
 	if answer == nil {
 		writer.WriteHeader(http.StatusNotFound)
-		if _, err := writer.Write([]byte(`{"code":"not_found","message":"no route ` + request.URL.Path + `"}`)); err != nil {
+		if _, err := writer.Write(
+			[]byte(`{"code":"not_found","message":"no route ` + request.URL.Path + `"}`),
+		); err != nil {
 			d.t.Error(err)
 		}
 		return
@@ -178,6 +222,14 @@ func (d *fakeDaemon) received(path string) []fakeRequest {
 // connect connects a client to the fake daemon.
 func (d *fakeDaemon) connect(t *testing.T) *Client {
 	t.Helper()
+	if d.memory {
+		return connectPipe(t, func(ctx context.Context, network, address string) (net.Conn, error) {
+			d.mutex.Lock()
+			listener := d.listener
+			d.mutex.Unlock()
+			return listener.dial(ctx, network, address)
+		})
+	}
 	client, err := Connect(t.Context(), &ConnectArgs{SocketPath: d.socket})
 	if err != nil {
 		t.Fatal(err)
@@ -194,13 +246,18 @@ func (d *fakeDaemon) connect(t *testing.T) *Client {
 func databaseStatus(
 	name string,
 	role string,
-	state string,
+	databaseState string,
 	server int64,
 	cloud int64,
 ) map[string]any {
 	return map[string]any{
-		"name": name, "path": "/var/lib/app/" + name, "role": role, "state": state, "acquired": false, "failover": false,
-		"local_changed": false, "synced_server": map[string]any{"version": server}, "synced_cloud": map[string]any{"version": cloud},
+		"name": name, "path": "/var/lib/app/" +
+			name, "role": role, "state": databaseState, "acquired": false, "failover": false,
+		"local_changed": false, "synced_server": map[string]any{
+			"version": server,
+		}, "synced_cloud": map[string]any{
+			"version": cloud,
+		},
 		"journal_mode": "wal", "page_count": 2, "sync_count": 1, "hint_misses": 0,
 	}
 }
@@ -220,7 +277,7 @@ func TestVersionHeaderAndErrors(t *testing.T) {
 		}
 	})
 	client := daemon.connect(t)
-	if client.ClientVersion() != "1.6.0" {
+	if client.ClientVersion() != "1.9.0" {
 		t.Fatalf("client version %q", client.ClientVersion())
 	}
 	_, err := client.StartBackup(t.Context(), "/var/lib/app/main.db", nil)
@@ -237,7 +294,11 @@ func TestVersionHeaderAndErrors(t *testing.T) {
 	if !IsCode(err, "sdk_unsupported") {
 		t.Fatalf("release error %v", err)
 	}
-	for _, path := range []string{"/v1/status/show", "/v1/backup-rules/start", "/v1/databases/release"} {
+	for _, path := range []string{
+		"/v1/status/show",
+		"/v1/backup-rules/start",
+		"/v1/databases/release",
+	} {
 		for _, request := range daemon.received(path) {
 			if got := request.Header.Get("Litebackup-SDK-Version"); got != "go/"+SDKVersion {
 				t.Fatalf("%s sent SDK version %q", path, got)
@@ -327,11 +388,17 @@ func TestRestoreVersionsReplicateAcquire(t *testing.T) {
 	if restored.PageSize != 4096 || restored.StateDigest != "bb" {
 		t.Fatalf("restored %+v", restored)
 	}
-	if body := daemon.received("/v1/databases/restore")[0].Body; body["time"] != "2026-11-15T09:30:30Z" ||
+	if body := daemon.received(
+		"/v1/databases/restore",
+	)[0].Body; body["time"] != "2026-11-15T09:30:30Z" ||
 		body["path"] != "/tmp/restored.db" {
 		t.Fatalf("restore body %v", body)
 	}
-	if _, err := client.Restore(t.Context(), "app/main.db", &RestoreArgs{Path: "/tmp/x.db", Version: 1, Time: restoreTime}); err == nil {
+	if _, err := client.Restore(
+		t.Context(),
+		"app/main.db",
+		&RestoreArgs{Path: "/tmp/x.db", Version: 1, Time: restoreTime},
+	); err == nil {
 		t.Fatal("a restore with a version and a time passed")
 	}
 	replica, err := client.Replicate(
@@ -373,108 +440,140 @@ func TestRestoreVersionsReplicateAcquire(t *testing.T) {
 }
 
 func TestFailoverEvents(t *testing.T) {
-	daemon := newFakeDaemon(t)
-	pages := make(chan map[string]any, 4)
-	daemon.route("GET /v1/events/list", func(request *fakeRequest) (int, any) {
-		after, _ := strconv.ParseInt(request.Query["after"], 10, 64)
-		if request.Query["wait_millis"] == "" {
-			// The cursor read before the start request asks where the log ends.
-			if request.Query["after"] != "-1" {
-				t.Errorf("the cursor read asked after=%q, want -1", request.Query["after"])
+	synctest.Test(t, func(t *testing.T) {
+		daemon := newMemoryDaemon(t)
+		pages := make(chan map[string]any, 4)
+		daemon.route("GET /v1/events/list", func(request *fakeRequest) (int, any) {
+			after, _ := strconv.ParseInt(request.Query["after"], 10, 64)
+			if request.Query["wait_millis"] == "" {
+				// The cursor read before the start request asks where the log ends.
+				if request.Query["after"] != "-1" {
+					t.Errorf("the cursor read asked after=%q, want -1", request.Query["after"])
+				}
+				return http.StatusOK, map[string]any{"events": []any{}, "next": 7}
 			}
-			return http.StatusOK, map[string]any{"events": []any{}, "next": 7}
+			select {
+			case page := <-pages:
+				return http.StatusOK, page
+			case <-time.After(200 * time.Millisecond):
+				return http.StatusOK, map[string]any{"events": []any{}, "next": after}
+			}
+		})
+		daemon.route("POST /v1/failovers/start", func(request *fakeRequest) (int, any) {
+			return http.StatusOK, map[string]any{
+				"name": "app/main.db", "path": request.Body["path"], "role": "replica",
+				"database": databaseStatus("app/main.db", "replica", "waiting", 3, 3),
+				"writer": map[string]any{
+					"name":                 "app/main.db",
+					"active":               true,
+					"this_machine":         false,
+					"writer_machine_label": "web-1",
+					"lapsed":               false,
+				},
+			}
+		})
+		daemon.route(
+			"POST /v1/backup-rules/stop",
+			func(*fakeRequest) (int, any) { return http.StatusOK, map[string]any{} },
+		)
+		client := daemon.connect(t)
+
+		roles := make(chan Role, 4)
+		denials := make(chan string, 4)
+		failover, err := client.StartFailover(t.Context(), "/var/lib/app/main.db", &FailoverArgs{
+			OnRoleChange: func(role Role) { roles <- role },
+			OnDenied:     func(message string) { denials <- message },
+		})
+		if err != nil {
+			t.Fatal(err)
 		}
-		select {
-		case page := <-pages:
-			return http.StatusOK, page
-		case <-time.After(200 * time.Millisecond):
-			return http.StatusOK, map[string]any{"events": []any{}, "next": after}
+		body := daemon.received("/v1/failovers/start")[0].Body
+		if _, found := body["takeover"]; found || body["path"] != "/var/lib/app/main.db" {
+			t.Fatalf("start body %v", body)
+		}
+		if failover.Role() != RoleReplica || failover.IsOrigin() {
+			t.Fatalf("role %s", failover.Role())
+		}
+		if role := receive(t, roles); role != RoleReplica {
+			t.Fatalf("start role %s, want replica", role)
+		}
+
+		pages <- map[string]any{
+			"events": []any{
+				map[string]any{
+					"id":      8,
+					"time":    "2026-11-15T09:01:00Z",
+					"type":    "role_changed",
+					"message": "origin",
+					"name":    "other.db",
+					"role":    "origin",
+				},
+				map[string]any{
+					"id":      9,
+					"time":    "2026-11-15T09:01:00Z",
+					"type":    "role_changed",
+					"message": "origin",
+					"name":    "app/main.db",
+					"role":    "origin",
+				},
+			}, "next": 9}
+		if role := receive(t, roles); role != RoleOrigin {
+			t.Fatalf("role change %s", role)
+		}
+		if !failover.IsOrigin() {
+			t.Fatal("not the origin after role_changed")
+		}
+		pages <- map[string]any{
+			"events": []any{
+				map[string]any{
+					"id":      10,
+					"time":    "2026-11-15T09:02:00Z",
+					"type":    "role_changed",
+					"message": "replica",
+					"name":    "app/main.db",
+					"role":    "replica",
+				},
+				map[string]any{
+					"id":      11,
+					"time":    "2026-11-15T09:02:00Z",
+					"type":    "denied",
+					"message": deniedMessage,
+					"name":    "app/main.db",
+					"path":    "/var/lib/app/main.db",
+				},
+			}, "next": 11}
+		if role := receive(t, roles); role != RoleReplica {
+			t.Fatalf("role change %s", role)
+		}
+		if message := receive(t, denials); message != deniedMessage {
+			t.Fatalf("refusal %q", message)
+		}
+		// A refused file leaves this machine neither origin nor replica.
+		if role := receive(t, roles); role != RoleUnknown || failover.IsOrigin() {
+			t.Fatalf("role after the refusal %s", role)
+		}
+		for _, request := range daemon.received("/v1/events/list") {
+			after, _ := strconv.ParseInt(request.Query["after"], 10, 64)
+			if request.Query["wait_millis"] != "" && after < 7 {
+				t.Fatalf("long-poll started at after=%s, before the cursor", request.Query["after"])
+			}
+		}
+
+		if err := failover.Stop(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if body := daemon.received("/v1/backup-rules/stop")[0].Body; body["name"] != "app/main.db" {
+			t.Fatalf("stop body %v", body)
 		}
 	})
-	daemon.route("POST /v1/failovers/start", func(request *fakeRequest) (int, any) {
-		return http.StatusOK, map[string]any{
-			"name": "app/main.db", "path": request.Body["path"], "role": "replica",
-			"database": databaseStatus("app/main.db", "replica", "waiting", 3, 3),
-			"writer": map[string]any{
-				"name":                 "app/main.db",
-				"active":               true,
-				"this_machine":         false,
-				"writer_machine_label": "web-1",
-				"lapsed":               false,
-			},
-		}
-	})
-	daemon.route(
-		"POST /v1/backup-rules/stop",
-		func(*fakeRequest) (int, any) { return http.StatusOK, map[string]any{} },
-	)
-	client := daemon.connect(t)
-
-	roles := make(chan Role, 4)
-	denials := make(chan string, 4)
-	failover, err := client.StartFailover(t.Context(), "/var/lib/app/main.db", &FailoverArgs{
-		OnRoleChange: func(role Role) { roles <- role },
-		OnDenied:     func(message string) { denials <- message },
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	body := daemon.received("/v1/failovers/start")[0].Body
-	if _, found := body["takeover"]; found || body["path"] != "/var/lib/app/main.db" {
-		t.Fatalf("start body %v", body)
-	}
-	if failover.Role() != RoleReplica || failover.IsOrigin() {
-		t.Fatalf("role %s", failover.Role())
-	}
-	if role := receive(t, roles); role != RoleReplica {
-		t.Fatalf("start role %s, want replica", role)
-	}
-
-	pages <- map[string]any{"events": []any{
-		map[string]any{"id": 8, "time": "2026-11-15T09:01:00Z", "type": "role_changed", "message": "origin", "name": "other.db", "role": "origin"},
-		map[string]any{"id": 9, "time": "2026-11-15T09:01:00Z", "type": "role_changed", "message": "origin", "name": "app/main.db", "role": "origin"},
-	}, "next": 9}
-	if role := receive(t, roles); role != RoleOrigin {
-		t.Fatalf("role change %s", role)
-	}
-	if !failover.IsOrigin() {
-		t.Fatal("not the origin after role_changed")
-	}
-	pages <- map[string]any{"events": []any{
-		map[string]any{"id": 10, "time": "2026-11-15T09:02:00Z", "type": "role_changed", "message": "replica", "name": "app/main.db", "role": "replica"},
-		map[string]any{"id": 11, "time": "2026-11-15T09:02:00Z", "type": "denied", "message": deniedMessage, "name": "app/main.db", "path": "/var/lib/app/main.db"},
-	}, "next": 11}
-	if role := receive(t, roles); role != RoleReplica {
-		t.Fatalf("role change %s", role)
-	}
-	if message := receive(t, denials); message != deniedMessage {
-		t.Fatalf("refusal %q", message)
-	}
-	// A refused file leaves this machine neither origin nor replica.
-	if role := receive(t, roles); role != RoleUnknown || failover.IsOrigin() {
-		t.Fatalf("role after the refusal %s", role)
-	}
-	for _, request := range daemon.received("/v1/events/list") {
-		after, _ := strconv.ParseInt(request.Query["after"], 10, 64)
-		if request.Query["wait_millis"] != "" && after < 7 {
-			t.Fatalf("long-poll started at after=%s, before the cursor", request.Query["after"])
-		}
-	}
-
-	if err := failover.Stop(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	if body := daemon.received("/v1/backup-rules/stop")[0].Body; body["name"] != "app/main.db" {
-		t.Fatalf("stop body %v", body)
-	}
 }
 
 // receive waits for one value.
 func receive[T any](t *testing.T, values <-chan T) T {
 	t.Helper()
 	select {
-	case value := <-values:
-		return value
+	case received := <-values:
+		return received
 	case <-time.After(5 * time.Second):
 		t.Fatal("timed out")
 		var zero T
@@ -595,10 +694,18 @@ func TestReplicatePrefix(t *testing.T) {
 		prefixReplica.Directory != filepath.Join(mustWorkingDirectory(t), "replicas") {
 		t.Fatalf("prefix: %#v", prefixReplica)
 	}
-	if err := client.StopReplicaPrefix(t.Context(), "tenants", &StopReplicaPrefixArgs{Directory: "replicas"}); err != nil {
+	if err := client.StopReplicaPrefix(
+		t.Context(),
+		"tenants",
+		&StopReplicaPrefixArgs{Directory: "replicas"},
+	); err != nil {
 		t.Fatal(err)
 	}
-	prefixReplica, err = client.ReplicatePrefix(t.Context(), "", &ReplicatePrefixArgs{Directory: "all"})
+	prefixReplica, err = client.ReplicatePrefix(
+		t.Context(),
+		"",
+		&ReplicatePrefixArgs{Directory: "all"},
+	)
 	if err != nil || prefixReplica.Prefix != "" {
 		t.Fatalf("all databases: %#v, %v", prefixReplica, err)
 	}
@@ -618,7 +725,11 @@ func TestReplicatePrefix(t *testing.T) {
 		"POST /v1/replicas/start",
 		func(*fakeRequest) (int, any) { return http.StatusOK, map[string]any{} },
 	)
-	if _, err := client.ReplicatePrefix(t.Context(), "tenants", &ReplicatePrefixArgs{Directory: "replicas"}); !IsCode(
+	if _, err := client.ReplicatePrefix(
+		t.Context(),
+		"tenants",
+		&ReplicatePrefixArgs{Directory: "replicas"},
+	); !IsCode(
 		err,
 		"invalid_response",
 	) {
@@ -630,7 +741,11 @@ func TestReplicatePrefix(t *testing.T) {
 			"message": "namespace not allowed",
 		}
 	})
-	if _, err := client.ReplicatePrefix(t.Context(), "tenants", &ReplicatePrefixArgs{Directory: "replicas"}); !IsCode(
+	if _, err := client.ReplicatePrefix(
+		t.Context(),
+		"tenants",
+		&ReplicatePrefixArgs{Directory: "replicas"},
+	); !IsCode(
 		err,
 		"forbidden",
 	) {
@@ -719,7 +834,10 @@ func TestPageArgs(t *testing.T) {
 	if _, err := client.DatabasesPage(t.Context(), nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := client.DatabasesPage(t.Context(), &DatabasesPageArgs{After: "a.sqlite", Limit: 7}); err != nil {
+	if _, err := client.DatabasesPage(
+		t.Context(),
+		&DatabasesPageArgs{Cursor: "WyJhLnNxbGl0ZSJd", Limit: 7},
+	); err != nil {
 		t.Fatal(err)
 	}
 	statuses := daemon.received("/v1/status/show")
@@ -728,7 +846,7 @@ func TestPageArgs(t *testing.T) {
 	}
 	pages := daemon.received("/v1/databases/list")
 	if len(pages) != 2 || pages[0].Query["limit"] != "100" || pages[1].Query["limit"] != "7" ||
-		pages[1].Query["after"] != "a.sqlite" {
+		pages[1].Query["cursor"] != "WyJhLnNxbGl0ZSJd" {
 		t.Fatalf("DatabasesPage sent %v", pages)
 	}
 	if _, err := client.StatusPage(t.Context(), &StatusPageArgs{Limit: -1}); !IsCode(
@@ -810,10 +928,40 @@ func TestForegroundBackupErrors(t *testing.T) {
 		t.Fatalf("backup on a closed client: %v", err)
 	}
 
-	running := foregroundClient(t, "exec sleep 30")
+	startedPath := filepath.Join(t.TempDir(), "started")
+	if err := syscall.Mkfifo(startedPath, 0o600); err != nil {
+		t.Fatalf("create process notification pipe error = %v, want nil", err)
+	}
+	// Opening both ends without blocking lets the test select process exit or
+	// timeout while a pollable read waits for the child's notification.
+	started, err := os.OpenFile(startedPath, os.O_RDWR|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		t.Fatalf("open process notification error = %v, want nil", err)
+	}
+	defer started.Close()
+	notified := make(chan error, 1)
+	go func() {
+		notification := make([]byte, len("ready\n"))
+		_, err := io.ReadFull(started, notification)
+		if err == nil && string(notification) != "ready\n" {
+			err = fmt.Errorf("process notification = %q, want ready", notification)
+		}
+		notified <- err
+	}()
+	running := foregroundClient(t, "echo ready > '"+startedPath+"'; exec sleep 30")
+	defer running.Close()
 	finished := make(chan error, 1)
 	go func() { finished <- running.Backup(ctx, "a.db", nil) }()
-	time.Sleep(200 * time.Millisecond)
+	select {
+	case err := <-notified:
+		if err != nil {
+			t.Fatalf("process notification error = %v, want nil", err)
+		}
+	case err := <-finished:
+		t.Fatalf("backup exited before process notification: %v", err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("backup did not send its process notification")
+	}
 	if err := running.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -827,7 +975,7 @@ func TestForegroundBackupErrors(t *testing.T) {
 	}
 
 	plain := foregroundClient(t, "echo 'disk on fire' >&2; exit 3")
-	err := plain.Backup(ctx, "a.db", nil)
+	err = plain.Backup(ctx, "a.db", nil)
 	var answered *Error
 	if !errors.As(err, &answered) || answered.Code != "backup_failed" ||
 		answered.Message != "disk on fire" {
@@ -836,8 +984,11 @@ func TestForegroundBackupErrors(t *testing.T) {
 	logs := "head -c 70000 /dev/zero | tr '\\0' x >&2; echo >&2; "
 	diagnosed := foregroundClient(
 		t,
-		logs+`echo '{"code":"busy","message":"/var/lib/app/a.sqlite: another session writes this database (host-b)"}' >&2; `+
-			logs+logs+`echo '{"code":"invalid_database","message":"/var/lib/app/b.sqlite: not a database"}' >&2; `+
+		logs+"echo '{\"code\":\"busy\",\"message\":\"/var/lib/app/a.sqli"+
+			"te: another session writes this database (host-b)\"}' "+
+			">&2; "+
+			logs+logs+"echo '{\"code\":\"invalid_database\",\"message\":\"/var/li"+
+			"b/app/b.sqlite: not a database\"}' >&2; "+
 			logs+`echo '{"code":"busy","message":"2 files could not be backed up"}' >&2; exit 1`,
 	)
 	err = diagnosed.Backup(ctx, "a.db", nil)
@@ -849,8 +1000,12 @@ func TestForegroundBackupErrors(t *testing.T) {
 	}
 	repeating := foregroundClient(
 		t,
-		`for n in $(seq 25); do echo '{"code":"busy","message":"/var/lib/app/a.sqlite: another session writes this database (host-b)"}' >&2; done; `+
-			`echo '{"code":"invalid_database","message":"/var/lib/app/b.sqlite: not a database"}' >&2; `+
+		"for n in $(seq 25); do echo "+
+			"'{\"code\":\"busy\",\"message\":\"/var/lib/app/a.sqlite: "+
+			"another session writes this database (host-b)\"}' >&2; "+
+			"done; "+
+			"echo '{\"code\":\"invalid_database\",\"message\":\"/var/li"+
+			"b/app/b.sqlite: not a database\"}' >&2; "+
 			`echo '{"code":"busy","message":"2 files could not be backed up"}' >&2; exit 1`,
 	)
 	err = repeating.Backup(ctx, "a.db", nil)
@@ -860,9 +1015,12 @@ func TestForegroundBackupErrors(t *testing.T) {
 			"/var/lib/app/b.sqlite: not a database" {
 		t.Fatalf("a file reported many times: %#v", err)
 	}
-	structured := foregroundClient(t, `echo '{"code":"busy","message":"held"}' >&2; exit 1`)
-	if err := structured.Backup(ctx, "a.db", nil); !IsCode(err, CodeBusy) {
-		t.Fatalf("structured failure: %v", err)
+	structured := foregroundClient(t,
+		`echo '{"code":"busy","message":"held","field":"path"}' >&2; exit 1`,
+	)
+	err = structured.Backup(ctx, "a.db", nil)
+	if !errors.As(err, &answered) || answered.Code != CodeBusy || answered.Field != "path" {
+		t.Fatalf("structured failure = %#v, want busy with field path", err)
 	}
 	if err := plain.Backup(ctx, "a.db", &BackupArgs{Timeout: -time.Second}); !IsCode(
 		err,
@@ -978,4 +1136,127 @@ func TestSessionSocketDeniesSharedRuntimeDirectory(t *testing.T) {
 	if _, _, err := SessionSocket(""); err == nil {
 		t.Fatal("a runtime directory open to others was used")
 	}
+}
+
+// closingDaemon answers the connect probe on a unix socket and closes the
+// connection, without an answer, on each other request that closes asks it
+// to; otherwise it answers an empty rule list. It counts the requests each
+// path received.
+type closingDaemon struct {
+	socket   string
+	closes   func(reused bool) bool
+	mutex    sync.Mutex
+	received map[string]int
+}
+
+// newClosingDaemon listens on a new socket until the test ends.
+func newClosingDaemon(t *testing.T, closes func(reused bool) bool) *closingDaemon {
+	t.Helper()
+	daemon := &closingDaemon{
+		socket:   filepath.Join(shortDirectory(t), "client.sock"),
+		closes:   closes,
+		received: map[string]int{},
+	}
+	listener, err := net.Listen("unix", daemon.socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+	go func() {
+		for {
+			connection, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			go daemon.serve(connection)
+		}
+	}()
+	return daemon
+}
+
+// serve answers the requests of one connection until it closes it.
+func (d *closingDaemon) serve(connection net.Conn) {
+	defer connection.Close()
+	reader := bufio.NewReader(connection)
+	for served := 0; ; served++ {
+		request, err := http.ReadRequest(reader)
+		if err != nil {
+			return
+		}
+		_, _ = io.Copy(io.Discard, request.Body)
+		answer := `{"rules":[]}`
+		if request.URL.Path == "/v1/status/show" {
+			answer = `{"session":"contract","server":"http://example","client_version":"1.9.0",` +
+				`"session_id":"s","watch":"inotify","databases":[]}`
+		} else {
+			d.mutex.Lock()
+			d.received[request.URL.Path]++
+			d.mutex.Unlock()
+			if d.closes(served > 0) {
+				return
+			}
+		}
+		response := fmt.Sprintf(
+			"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n%s: "+
+				"1.9.0\r\nContent-Length: %d\r\n\r\n%s",
+			clientVersionHeader,
+			len(answer),
+			answer,
+		)
+		if _, err := io.WriteString(connection, response); err != nil {
+			return
+		}
+	}
+}
+
+// count returns how many requests path received.
+func (d *closingDaemon) count(path string) int {
+	d.mutex.Lock()
+	defer d.mutex.Unlock()
+	return d.received[path]
+}
+
+// TestClosedPooledConnectionResend checks the contract's one resend: a GET
+// whose reused pooled connection closes before any answer is sent once more
+// on a new connection, a failure there is not resent, and a POST is never
+// resent.
+func TestClosedPooledConnectionResend(t *testing.T) {
+	connect := func(t *testing.T, daemon *closingDaemon) *Client {
+		t.Helper()
+		client, err := Connect(t.Context(), &ConnectArgs{SocketPath: daemon.socket})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = client.Close() })
+		return client
+	}
+	t.Run("get-on-reused-connection", func(t *testing.T) {
+		daemon := newClosingDaemon(t, func(reused bool) bool { return reused })
+		if _, err := connect(t, daemon).BackupRules(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if received := daemon.count("/v1/backup-rules/list"); received != 2 {
+			t.Fatalf("the daemon received the GET %d times, want 2", received)
+		}
+	})
+	t.Run("get-on-new-connection", func(t *testing.T) {
+		daemon := newClosingDaemon(t, func(bool) bool { return true })
+		_, err := connect(t, daemon).BackupRules(t.Context())
+		if !IsCode(err, CodeConnectionFailed) {
+			t.Fatalf("got %v, want connection_failed", err)
+		}
+		if received := daemon.count("/v1/backup-rules/list"); received != 2 {
+			t.Fatalf("the daemon received the GET %d times, want 2", received)
+		}
+	})
+	t.Run("post", func(t *testing.T) {
+		daemon := newClosingDaemon(t, func(bool) bool { return true })
+		err := connect(t, daemon).StopReplica(t.Context(), "main.sqlite")
+		if !IsCode(err, CodeConnectionFailed) {
+			t.Fatalf("got %v, want connection_failed", err)
+		}
+		if received := daemon.count("/v1/replicas/stop"); received != 1 {
+			t.Fatalf("the daemon received the POST %d times, want 1", received)
+		}
+	})
 }

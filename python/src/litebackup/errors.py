@@ -65,8 +65,11 @@ class ErrorCode:
 class LitebackupError(Exception):
     """Every failure the SDK raises: the daemon's answer, or an error the SDK raised itself with status 0.
 
-    ``details`` holds the answer's fields besides code and message under their wire
-    names, such as ``rule`` for ``rule_exists`` from ``backups.start()``. For
+    ``request_id`` is the ID to quote when reporting a problem: the answer's
+    ``request_id``, or else its ``Litebackup-Request-ID`` header, or ``None``.
+    ``field`` is the request field at fault, or ``None``.
+    ``details`` holds the answer's fields besides code, message, request_id, and field, except those
+    whose value is null, under their wire names, such as ``rule`` for ``rule_exists`` from ``backups.start()``. For
     ``lease_cleanup_failed`` it holds step, name, path, and acquired or durability.
     The underlying error, when there is one, is ``__cause__``.
     """
@@ -74,17 +77,32 @@ class LitebackupError(Exception):
     code: str
     message: str
     status: int
+    request_id: str | None
+    field: str | None
     details: dict[str, Any]
 
-    def __init__(self, code: str, message: str, status: int = 0, details: dict[str, Any] | None = None) -> None:
+    def __init__(
+        self,
+        code: str,
+        message: str,
+        status: int = 0,
+        details: dict[str, Any] | None = None,
+        request_id: str | None = None,
+        field: str | None = None,
+    ) -> None:
         super().__init__(f"{code}: {message}")
         self.code = code
         self.message = message
         self.status = status
+        self.request_id = request_id
+        self.field = field
         self.details = details if details is not None else {}
 
     def __repr__(self) -> str:
-        return f"LitebackupError(code={self.code!r}, message={self.message!r}, status={self.status!r}, details={self.details!r})"
+        return (
+            f"LitebackupError(code={self.code!r}, message={self.message!r}, status={self.status!r}, "
+            f"request_id={self.request_id!r}, field={self.field!r}, details={self.details!r})"
+        )
 
 
 LeaseCleanupStep = Literal["close", "release"]

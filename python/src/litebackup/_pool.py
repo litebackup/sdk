@@ -35,6 +35,7 @@ from ._wire import (
     ROLE_ORIGIN,
     STATE_CONFLICTED,
     STATE_OFFLOADED,
+    STATE_OFFLOADING,
     Durability,
     Duration,
     PathSource,
@@ -508,7 +509,7 @@ class Pool(_PoolCore[DB]):
             status = self._client.databases.get(entry.name)
             if not _is_rule_database(status):
                 raise _not_rule_database(entry.name)
-            if status.state == STATE_OFFLOADED:
+            if status.state in (STATE_OFFLOADED, STATE_OFFLOADING):
                 self._client.databases.acquire(entry.name)
             try:
                 db = self._adapter.open(status.path)
@@ -853,7 +854,7 @@ class AsyncPool(_PoolCore[DB]):
             status = await self._client.databases.get(entry.name)
             if not _is_rule_database(status):
                 raise _not_rule_database(entry.name)
-            if status.state == STATE_OFFLOADED:
+            if status.state in (STATE_OFFLOADED, STATE_OFFLOADING):
                 await self._client.databases.acquire(entry.name)
             try:
                 db = await self._adapter.open(status.path)

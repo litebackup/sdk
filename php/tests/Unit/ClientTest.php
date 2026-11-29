@@ -179,7 +179,7 @@ final class ClientTest extends DaemonTestCase
         $environmentDump = $this->workingDirectory . '/environment.txt';
         $binary = $this->script("env > '{$environmentDump}'\necho '{\"code\":\"launch_failed\",\"message\":\"no server\"}' >&2\nexit 1\n");
         $client = new Client(apiKey: '', session: 'jobs', binaryPath: $binary, environment: $this->environment([
-            'LITEBACKUP_API_KEY' => 'litebackup_examplekeyvalue@backups.example.com',
+            'LITEBACKUP_API_KEY' => 'litebackup_key_019f6391-ab47-7a60-980f-7027b891bdc7_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef@backups.example.com',
         ]));
         try {
             $client->connect();
@@ -193,8 +193,8 @@ final class ClientTest extends DaemonTestCase
         // The empty option replaces the variable, and proc_open leaves an
         // empty variable out, so the daemon gets none and uses the key it saved.
         self::assertStringNotContainsString('LITEBACKUP_API_KEY', (string) file_get_contents($environmentDump));
-        $withKey = Launch::launchCommand('jobs', ['A' => 'b'], 'litebackup_k@h', $binary);
-        self::assertSame(['A' => 'b', 'LITEBACKUP_PATH' => $binary, 'LITEBACKUP_API_KEY' => 'litebackup_k@h'], $withKey[1]);
+        $withKey = Launch::launchCommand('jobs', ['A' => 'b'], 'litebackup_key_019f6391-ab47-7a60-980f-7027b891bdc7_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef@h', $binary);
+        self::assertSame(['A' => 'b', 'LITEBACKUP_PATH' => $binary, 'LITEBACKUP_API_KEY' => 'litebackup_key_019f6391-ab47-7a60-980f-7027b891bdc7_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef@h'], $withKey[1]);
     }
 
     public function testLaunchReceivesExactlyItsEnvironment(): void
@@ -379,7 +379,7 @@ final class ClientTest extends DaemonTestCase
     }
 
     #[RequiresPhpExtension('pcntl')]
-    public function testCloseFromASignalHandlerEndsAWaitingCall(): void
+    public function testCloseFromASignalEndsAWaitingCall(): void
     {
         $daemon = $this->startDaemon([FakeDaemon::json(['path' => '/v1/backup-rules/list'], ['rules' => []], 200, ['delay_seconds' => 20])]);
         $client = $this->clientTo($daemon);

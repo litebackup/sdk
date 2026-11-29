@@ -1,0 +1,71 @@
+{
+  "description": "Listing rules reads every page, passing next_cursor as cursor until it is null.",
+  "operation": "rules.list",
+  "args": {},
+  "item_key": "id",
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "path": "/v1/backup-rules/list",
+        "query": {
+          "limit": "1000"
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "rules": [
+            {
+              "id": "01a1-rule",
+              "path": "/var/lib/app/main.sqlite",
+              "name": "main.sqlite",
+              "prefix": "",
+              "watch": "inotify",
+              "maximum_local_databases": 0,
+              "offload_durability": "server",
+              "offload_rollback_journal": false,
+              "failover": false
+            }
+          ],
+          "next_cursor": "WyJydWxlcy1wYXR0ZXJuIiwicjEiXQ"
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/v1/backup-rules/list",
+        "query": {
+          "cursor": "WyJydWxlcy1wYXR0ZXJuIiwicjEiXQ",
+          "limit": "1000"
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "rules": [
+            {
+              "id": "01a2-rule",
+              "path": "/var/lib/app/second.sqlite",
+              "name": "second.sqlite",
+              "prefix": "",
+              "watch": "inotify",
+              "maximum_local_databases": 0,
+              "offload_durability": "server",
+              "offload_rollback_journal": false,
+              "failover": false
+            }
+          ],
+          "next_cursor": null
+        }
+      }
+    }
+  ],
+  "expect": {
+    "items": [
+      "01a1-rule",
+      "01a2-rule"
+    ]
+  }
+}

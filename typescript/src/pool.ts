@@ -371,7 +371,7 @@ export class Pool<DB> {
       if (status.role !== Roles.origin || status.acquired || status.failover || !status.backupRuleId) {
         throw invalidArgument(`${entry.name} is not a backup rule's database on this machine; use lease for a database that moves between machines`);
       }
-      if (status.state === DatabaseStates.offloaded) {
+      if (status.state === DatabaseStates.offloaded || status.state === DatabaseStates.offloading) {
         await this.#client.databases.acquire(entry.name, { signal });
       }
       let db: DB;

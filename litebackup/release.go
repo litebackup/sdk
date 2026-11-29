@@ -3,7 +3,7 @@ package litebackup
 import (
 	"crypto/ed25519"
 	"encoding/base64"
-	"encoding/json"
+	json "encoding/json/v2"
 	"errors"
 	"fmt"
 	"slices"
@@ -23,7 +23,7 @@ const (
 // ReleaseKeys are Litebackup's Ed25519 release keys by key ID, base64url
 // without padding, as the litebackup command checks them.
 var ReleaseKeys = map[string]string{
-	"01a1ead6-4b94-79ca-81f4-3a67c112bc0b": "t3C_3l71PimyhkPZOzJ_Xi4dOuHJ1CmSdDZ8lTm0vNI",
+	"01a21b80-c106-7d2a-ab03-c305fbb7d46f": "iUAcapVFbnp7ojjxLMff2rnx4XZR5wLfLhnjoJY1hhI",
 }
 
 // ErrSignature means a release's signature does not match ReleaseKeys.

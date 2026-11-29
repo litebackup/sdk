@@ -27,7 +27,7 @@ docker build --quiet \
     --build-arg "PHP_IMAGE=php:${PHP_VERSION}-cli" \
     --tag "litebackup-php-test:${PHP_VERSION}" \
     --file "${PACKAGE_DIRECTORY}/tests/Dockerfile" \
-    "${PACKAGE_DIRECTORY}/tests" >/dev/null
+    "${PACKAGE_DIRECTORY}/tests" > /dev/null
 mkdir --parents "${PHP_CACHE}/home"
 FORWARDED_VARIABLES=()
 for VARIABLE in LITEBACKUP_API_KEY LITEBACKUP_SESSION LITEBACKUP_PATH XDG_RUNTIME_DIR XDG_STATE_HOME \

@@ -6,7 +6,7 @@ import (
 	"testing"
 )
 
-// TestResolve covers each form without a driver; internal/drivertest checks
+// TestResolve covers each form without a driver; tools/drivertest checks
 // the same forms against the real drivers.
 func TestResolve(t *testing.T) {
 	directory := t.TempDir()
@@ -30,7 +30,15 @@ func TestResolve(t *testing.T) {
 			}
 		}
 	}
-	for _, dsn := range []string{"", ":memory:", "file::memory:", "file:x?mode=memory", "file:", "x.db?vfs=memdb", "file:x.db?vfs=memdb"} {
+	for _, dsn := range []string{
+		"",
+		":memory:",
+		"file::memory:",
+		"file:x?mode=memory",
+		"file:",
+		"x.db?vfs=memdb",
+		"file:x.db?vfs=memdb",
+	} {
 		if _, err := Modernc(dsn); !errors.Is(err, ErrNoFile) {
 			t.Fatalf("%q: %v", dsn, err)
 		}

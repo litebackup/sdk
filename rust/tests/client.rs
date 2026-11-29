@@ -6,13 +6,20 @@
 mod support;
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use litebackup::{Client, ErrorCode, OffloadOptions, OnceOptions};
 use serde_json::{Value, json};
 use support::{Answer, FakeDaemon, client_to, read_fixture};
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
 const RULES: &str = "/v1/backup-rules/list";
+const API_KEY: &str = "litebackup_key_019f6391-ab47-7a60-980f-7027b891bdc7_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+const JOIN_TOKEN: &str = "litebackup_join_019f6391-ab47-7a60-980f-7027b891bdc7_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+const INHERITED_KEY: &str = "litebackup_key_019f6391-ab47-7a60-980f-7027b891bdc7_fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
+const SERVER: &str = "backups.example.com";
 
 fn rules_answer() -> Answer {
     Answer::json(RULES, &json!({"rules": []}))
@@ -56,6 +63,86 @@ async fn a_post_is_never_sent_twice() {
     let error = client.databases().offload("a.sqlite", OffloadOptions::default()).await.expect_err("no answer");
     assert_eq!(error.code(), ErrorCode::CONNECTION_FAILED);
     assert_eq!(daemon.requests().len(), 1);
+}
+
+/// A daemon on a raw socket that answers the connect probe whole, then
+/// starts each later answer with `partial` and closes the connection. It
+/// counts the requests after the probe.
+fn breaking_daemon(partial: &'static str) -> (tempfile::TempDir, PathBuf, Arc<AtomicUsize>) {
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let socket_path = directory.path().join("client.sock");
+    let listener = tokio::net::UnixListener::bind(&socket_path).expect("binding the socket");
+    let requests = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&requests);
+    tokio::spawn(async move {
+        let mut probed = false;
+        while let Ok((mut stream, _)) = listener.accept().await {
+            loop {
+                let mut head = Vec::new();
+                let mut byte = [0_u8; 1];
+                while !head.ends_with(b"\r\n\r\n") {
+                    if stream.read(&mut byte).await.unwrap_or(0) == 0 {
+                        break;
+                    }
+                    head.push(byte[0]);
+                }
+                if head.is_empty() {
+                    break;
+                }
+                if probed {
+                    counted.fetch_add(1, Ordering::SeqCst);
+                    let _ = stream.write_all(partial.as_bytes()).await;
+                    break;
+                }
+                probed = true;
+                let body = r#"{"session":"default","databases":[]}"#;
+                let answer = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\nlitebackup-client-version: {}\r\n\
+                     content-length: {}\r\n\r\n{body}",
+                    litebackup::VERSION,
+                    body.len()
+                );
+                stream.write_all(answer.as_bytes()).await.expect("the probe's answer");
+            }
+        }
+    });
+    (directory, socket_path, requests)
+}
+
+#[tokio::test]
+async fn a_get_on_a_reused_connection_closed_without_an_answer_is_sent_once_more_and_only_once() {
+    let (_directory, socket_path, requests) = breaking_daemon("");
+    let client = Client::builder().socket_path(&socket_path).connect().await.expect("a client");
+    let error = client.rules().list().await.expect_err("no answer");
+    assert_eq!(error.code(), ErrorCode::CONNECTION_FAILED);
+    assert_eq!(requests.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn a_get_whose_answer_broke_off_is_never_sent_twice() {
+    let (_directory, socket_path, requests) = breaking_daemon("HTTP/1.1 200 OK\r\n");
+    let client = Client::builder().socket_path(&socket_path).connect().await.expect("a client");
+    let error = client.rules().list().await.expect_err("half an answer");
+    assert_eq!(error.code(), ErrorCode::CONNECTION_FAILED);
+    assert_eq!(requests.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn a_connection_error_has_its_cause_as_source() {
+    let daemon = FakeDaemon::start(vec![Answer::json(RULES, &Value::Null).hang_up()]);
+    let client = client_to(&daemon).await;
+    let error = client.rules().list().await.expect_err("no answer");
+    assert_eq!(error.code(), ErrorCode::CONNECTION_FAILED);
+    let source = std::error::Error::source(&error).expect("the cause");
+    assert!(source.downcast_ref::<hyper::Error>().is_some_and(hyper::Error::is_incomplete_message), "{source:?}");
+
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let missing = directory.path().join("client.sock");
+    let error = Client::builder().socket_path(&missing).connect().await.expect_err("nothing listens");
+    assert_eq!(error.code(), ErrorCode::CONNECTION_FAILED);
+    let source = std::error::Error::source(&error).expect("the cause");
+    let io_error = source.downcast_ref::<std::io::Error>().expect("an I/O error");
+    assert_eq!(io_error.kind(), std::io::ErrorKind::NotFound);
 }
 
 #[tokio::test(start_paused = true)]
@@ -168,14 +255,14 @@ async fn a_launch_that_denies_a_new_credential_is_drain_required() {
         .session("jobs")
         .environment(environment)
         .binary_path(&binary)
-        .api_key("litebackup_example@backups.example.com")
+        .api_key(format!("{API_KEY}@{SERVER}"))
         .connect()
         .await
         .expect_err("the launch refused");
     assert_eq!(error.code(), ErrorCode::DRAIN_REQUIRED);
     assert!(error.message().contains("drain the session first"), "{error}");
     let seen = std::fs::read_to_string(seen).expect("what the stand-in saw");
-    assert_eq!(seen, "launch --session jobs --stdout-format json|litebackup_example@backups.example.com|");
+    assert_eq!(seen, format!("launch --session jobs --stdout-format json|{API_KEY}@{SERVER}|"));
 }
 
 #[tokio::test]
@@ -202,7 +289,7 @@ async fn jobs_client(directory: &Path, binary: &Path) -> Client {
         .session("jobs")
         .environment(session_environment(directory))
         .binary_path(binary)
-        .api_key("litebackup_join_token@backups.example.com")
+        .api_key(format!("{JOIN_TOKEN}@{SERVER}"))
         .launch(false)
         .connect()
         .await
@@ -222,8 +309,10 @@ async fn a_foreground_backup_runs_the_command_with_the_credential() {
     let seen = std::fs::read_to_string(seen).expect("what the stand-in saw");
     assert_eq!(
         seen,
-        "backup --stdout-format json --durability server --session jobs --timeout 90000ms -- /data/tenants tenants/\
-         |litebackup_join_token@backups.example.com"
+        format!(
+            "backup --stdout-format json --durability server --session jobs --timeout 90000ms -- /data/tenants tenants/\
+             |{JOIN_TOKEN}@{SERVER}"
+        )
     );
 }
 
@@ -302,7 +391,7 @@ async fn an_empty_api_key_clears_the_inherited_one_in_child_commands() {
     let seen = directory.path().join("seen");
     let binary = stand_in(directory.path(), &format!("printf '[%s]' \"$LITEBACKUP_API_KEY\" > '{}'", seen.display()));
     let mut environment = session_environment(directory.path());
-    environment.push(("LITEBACKUP_API_KEY".to_owned(), "litebackup_inherited@server-a.example.com".to_owned()));
+    environment.push(("LITEBACKUP_API_KEY".to_owned(), format!("{INHERITED_KEY}@server-a.example.com")));
     let client = Client::builder()
         .session("jobs")
         .environment(environment)

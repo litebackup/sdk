@@ -33,12 +33,12 @@ func currentUmask() fs.FileMode {
 
 // statusUmask reads the octal Umask line of a /proc status file.
 func statusUmask(path string) (fs.FileMode, bool) {
-	status, err := os.Open(path)
+	procStatus, err := os.Open(path)
 	if err != nil {
 		return 0, false
 	}
-	defer status.Close()
-	lines := bufio.NewScanner(status)
+	defer procStatus.Close()
+	lines := bufio.NewScanner(procStatus)
 	for lines.Scan() {
 		umaskText, found := strings.CutPrefix(lines.Text(), "Umask:")
 		if !found {

@@ -2,7 +2,8 @@ package litebackup
 
 import (
 	"context"
-	"encoding/json"
+	"encoding/json/jsontext"
+	json "encoding/json/v2"
 	"errors"
 	"fmt"
 	"net"
@@ -23,13 +24,14 @@ const integrationLease = 3 * time.Second
 // developmentServer is a `litebackup server run --development` with a local
 // bucket, the clients its test connected, and their sessions.
 type developmentServer struct {
-	t          *testing.T
-	binary     string
-	directory  string
-	invocation string
-	data       string
-	address    string
-	clients    []*Client
+	t               *testing.T
+	binary          string
+	directory       string
+	invocation      string
+	dataDirectory   string
+	address         string
+	clients         []*Client
+	registerCleanup func(cleanupRegistration)
 }
 
 // startDevelopmentServer runs a local server, adds a local bucket, and
@@ -48,18 +50,17 @@ func startDevelopmentServer(t *testing.T) *developmentServer {
 		t.Fatal("the integration test writes databases with the sqlite3 command")
 	}
 	directory := shortDirectory(t)
-	// The invocation token names the data directory and every session, so the
-	// watchdog finds this invocation's processes and no one else's.
+	// Every session has a unique name, including across concurrent test runs.
 	invocation := strings.ToLower(filepath.Base(directory))
 	server := &developmentServer{
-		t:          t,
-		binary:     binary,
-		directory:  directory,
-		invocation: invocation,
-		data:       filepath.Join(directory, "server"),
-		address:    "127.0.0.1:" + strconv.Itoa(freePort(t)),
+		t:             t,
+		binary:        binary,
+		directory:     directory,
+		invocation:    invocation,
+		dataDirectory: filepath.Join(directory, "server"),
+		address:       "127.0.0.1:" + strconv.Itoa(freePort(t)),
 	}
-	startWatchdog(t, invocation)
+	server.registerCleanup = registerSessionCleanup(t)
 	// Every daemon this test starts keeps its sockets and state here.
 	t.Setenv("XDG_RUNTIME_DIR", filepath.Join(directory, "run"))
 	t.Setenv("XDG_STATE_HOME", filepath.Join(directory, "state"))
@@ -76,7 +77,7 @@ func startDevelopmentServer(t *testing.T) *developmentServer {
 		"run",
 		"--development",
 		"--data-directory",
-		server.data,
+		server.dataDirectory,
 		"--listen-address",
 		server.address,
 		"--archive-delay",
@@ -87,6 +88,10 @@ func startDevelopmentServer(t *testing.T) *developmentServer {
 		integrationLease.String(),
 		"--session-heartbeat",
 		(integrationLease / 3).String(),
+		// The loopback health listener's default port would collide with
+		// another server on the machine.
+		"--health-address",
+		"127.0.0.1:0",
 	)
 	command.Stdout = log
 	command.Stderr = log
@@ -94,11 +99,15 @@ func startDevelopmentServer(t *testing.T) *developmentServer {
 	if err := command.Start(); err != nil {
 		t.Fatal(err)
 	}
+	server.registerCleanup(cleanupRegistration{PID: command.Process.Pid, Arguments: command.Args})
 	t.Cleanup(func() {
 		// Stop the daemons before the server, because their shutdown ends their sessions on it.
 		for _, client := range server.clients {
 			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-			if _, err := client.Shutdown(ctx, &ShutdownArgs{Durability: DurabilityNone}); err != nil {
+			if _, err := client.Shutdown(
+				ctx,
+				&ShutdownArgs{Durability: DurabilityNone},
+			); err != nil {
 				t.Logf("shutting down %s: %v", client.Session(), err)
 			}
 			cancel()
@@ -106,7 +115,6 @@ func startDevelopmentServer(t *testing.T) *developmentServer {
 				t.Log(err)
 			}
 		}
-		killInvocation(invocation)
 		if err := command.Process.Kill(); err != nil {
 			t.Log(err)
 		}
@@ -152,30 +160,88 @@ func startDevelopmentServer(t *testing.T) *developmentServer {
 	return server
 }
 
-// startWatchdog starts a detached shell that kills every process of this run
-// once the test binary exits, even when a timeout panic skips the cleanups.
-func startWatchdog(t *testing.T, invocation string) {
+// cleanupRegistration identifies an existing process by PID or a session to
+// find on exit. Arguments include the test's unique session or directory.
+type cleanupRegistration struct {
+	PID       int      `json:"pid,omitempty,omitzero"`
+	Arguments []string `json:"arguments"`
+}
+
+// registerSessionCleanup cleans up even when a test timeout skips t.Cleanup.
+func registerSessionCleanup(t *testing.T) func(cleanupRegistration) {
 	t.Helper()
-	script := fmt.Sprintf(
-		"while kill -0 %d 2>/dev/null; do sleep 1; done; pkill -9 -f %s",
-		os.Getpid(),
-		invocation,
-	)
-	watchdog := exec.Command("sh", "-c", script)
-	watchdog.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	if err := watchdog.Start(); err != nil {
+	cleanup := exec.Command("python3", "../testdata/stop_sessions.py")
+	cleanup.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	input, err := cleanup.StdinPipe()
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := watchdog.Process.Release(); err != nil {
+	cleanup.Stderr = os.Stderr
+	if err := cleanup.Start(); err != nil {
 		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = input.Close()
+		if err := cleanup.Wait(); err != nil {
+			t.Errorf("session cleanup: %v", err)
+		}
+	})
+	return func(registration cleanupRegistration) {
+		t.Helper()
+		if err := json.MarshalEncode(jsontext.NewEncoder(input), registration); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 
-// killInvocation kills the daemons and the server of one run.
-func killInvocation(invocation string) {
-	// pkill exits 1 when nothing matched, which is fine here.
-	_ = exec.Command("pkill", "-9", "-f", "(daemon --session .*-"+invocation+"$)|("+invocation+"/server)").
-		Run()
+// sessionDaemons finds this test's exact binary and session, allowing launch
+// to append flags after the session. Never match a session prefix or another run.
+func (s *developmentServer) sessionDaemons(session string) []*os.Process {
+	s.t.Helper()
+	entries, err := os.ReadDir("/proc")
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	var processes []*os.Process
+	for _, entry := range entries {
+		pid, err := strconv.Atoi(entry.Name())
+		if err != nil {
+			continue
+		}
+		commandLine, err := os.ReadFile(filepath.Join("/proc", entry.Name(), "cmdline"))
+		if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ESRCH) ||
+			errors.Is(err, os.ErrPermission) {
+			continue
+		}
+		if err != nil {
+			s.t.Fatal(err)
+		}
+		arguments := strings.Split(string(commandLine), "\x00")
+		if len(arguments) < 4 || arguments[0] != s.binary || arguments[1] != "daemon" ||
+			arguments[2] != "--session" || arguments[3] != session {
+			continue
+		}
+		process, err := os.FindProcess(pid)
+		if errors.Is(err, syscall.ESRCH) {
+			continue
+		}
+		if err != nil {
+			s.t.Fatal(err)
+		}
+		s.t.Cleanup(func() { _ = process.Release() })
+		// Recheck arguments before registration. The cleanup and failover
+		// helper acquire and validate their own pidfds before signalling.
+		confirmed, err := os.ReadFile(filepath.Join("/proc", entry.Name(), "cmdline"))
+		if err != nil || string(confirmed) != string(commandLine) {
+			continue
+		}
+		if err := process.Signal(syscall.Signal(0)); err != nil {
+			continue
+		}
+		s.registerCleanup(cleanupRegistration{PID: pid, Arguments: arguments[:4]})
+		processes = append(processes, process)
+	}
+	return processes
 }
 
 // freePort returns a loopback port nothing listens on.
@@ -195,7 +261,11 @@ func freePort(t *testing.T) int {
 // admin runs a `litebackup server` command against the data directory.
 func (s *developmentServer) admin(arguments ...string) string {
 	s.t.Helper()
-	arguments = append(append([]string{"server"}, arguments...), "--data-directory", s.data)
+	arguments = append(
+		append([]string{"server"}, arguments...),
+		"--data-directory",
+		s.dataDirectory,
+	)
 	output, err := exec.Command(s.binary, arguments...).CombinedOutput()
 	if err != nil {
 		s.t.Fatalf("litebackup %s: %v\n%s", strings.Join(arguments, " "), err, output)
@@ -205,7 +275,18 @@ func (s *developmentServer) admin(arguments ...string) string {
 
 // joinToken creates a join token named after a session.
 func (s *developmentServer) joinToken(name string) (string, error) {
-	output, err := exec.Command(s.binary, "server", "join-token", "create", "--name", name, "--data-directory", s.data, "--stdout-format", "json").
+	output, err := exec.Command(
+		s.binary,
+		"server",
+		"join-token",
+		"create",
+		"--name",
+		name,
+		"--data-directory",
+		s.dataDirectory,
+		"--stdout-format",
+		"json",
+	).
 		Output()
 	if err != nil {
 		return "", err
@@ -251,28 +332,32 @@ func (s *developmentServer) reconnect(session string) *Client {
 // kill stops a session's daemon with SIGKILL, so its lease runs out on the server.
 func (s *developmentServer) kill(session string) {
 	s.t.Helper()
-	output, err := exec.Command("pgrep", "-f", "daemon --session "+s.session(session)+"$").Output()
-	if err != nil {
-		s.t.Fatalf("finding the %s daemon: %v", session, err)
+	processes := s.sessionDaemons(s.session(session))
+	if len(processes) != 1 {
+		s.t.Fatalf("%d daemons for session %s, want 1", len(processes), session)
 	}
-	for _, field := range strings.Fields(string(output)) {
-		pid, err := strconv.Atoi(field)
-		if err != nil {
-			s.t.Fatal(err)
-		}
-		process, err := os.FindProcess(pid)
-		if err != nil {
-			s.t.Fatal(err)
-		}
-		if err := process.Kill(); err != nil {
-			s.t.Fatal(err)
-		}
+	registration, err := json.Marshal(struct {
+		PID       int      `json:"pid"`
+		Arguments []string `json:"arguments"`
+	}{processes[0].Pid, []string{s.binary, "daemon", "--session", s.session(session)}})
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	command := exec.Command("python3", "../testdata/stop_sessions.py", "--kill")
+	command.Stdin = strings.NewReader(string(registration))
+	output, err := command.CombinedOutput()
+	if err != nil {
+		s.t.Fatalf("kill daemon: %v\n%s", err, output)
 	}
 }
 
 // session names a session of this run.
 func (s *developmentServer) session(name string) string {
-	return name + "-" + s.invocation
+	session := name + "-" + s.invocation
+	s.registerCleanup(
+		cleanupRegistration{Arguments: []string{s.binary, "daemon", "--session", session}},
+	)
+	return session
 }
 
 // path returns a file path under the test directory, creating its directory.
@@ -418,7 +503,11 @@ func TestIntegration(t *testing.T) {
 	if len(headVersions) != len(versions) {
 		t.Fatalf("package Versions %d, client Versions %d", len(headVersions), len(versions))
 	}
-	if _, err := Restore(ctx, "main.db", &RestoreArgs{Path: headPath, Time: time.Now()}); err != nil {
+	if _, err := Restore(
+		ctx,
+		"main.db",
+		&RestoreArgs{Path: headPath, Time: time.Now()},
+	); err != nil {
 		t.Fatal(err)
 	}
 	if countItems(t, headPath) != 15 {
@@ -489,7 +578,11 @@ func TestIntegration(t *testing.T) {
 	if moved.Decision != "downloaded" || countItems(t, movedPath) != 6 {
 		t.Fatalf("moved %+v with %d rows", moved, countItems(t, movedPath))
 	}
-	if _, err := web2.Release(ctx, "tenants/42.db", &ReleaseArgs{Durability: DurabilityServer}); err != nil {
+	if _, err := web2.Release(
+		ctx,
+		"tenants/42.db",
+		&ReleaseArgs{Durability: DurabilityServer},
+	); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -601,14 +694,22 @@ func TestIntegrationFailover(t *testing.T) {
 		t.Fatal(err)
 	}
 	eventually(t, 60*time.Second, func() error {
-		page, err := restarted.Events(ctx, &EventsArgs{Limit: 10000})
-		if err != nil {
-			return err
-		}
-		for _, event := range page.Events {
-			if event.Type == EventTypeDenied && event.Name == name && event.Path == firstPath {
-				return nil
+		cursor := ""
+		for {
+			page, err := restarted.Events(ctx, &EventsArgs{Limit: 1000, Cursor: cursor})
+			if err != nil {
+				return err
 			}
+			for _, event := range page.Events {
+				if event.Type == EventTypeDenied && event.Name != nil && *event.Name == name &&
+					event.Path != nil && *event.Path == firstPath {
+					return nil
+				}
+			}
+			if page.NextCursor == nil {
+				break
+			}
+			cursor = *page.NextCursor
 		}
 		return fmt.Errorf("no denied event yet")
 	})
@@ -683,15 +784,23 @@ func TestIntegrationPrefixReplica(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(page.Databases) != 1 || page.Next != "tenants/first.db" {
+	if len(page.Databases) != 1 || (page.Next == nil || *page.Next != "tenants/first.db") {
 		t.Fatalf("first page: %+v", page)
 	}
-	last, err := origin.DatabasesPage(ctx, &DatabasesPageArgs{After: page.Next, Limit: 1})
+	first, err := origin.DatabasesPage(ctx, &DatabasesPageArgs{Limit: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(first.Databases) != 1 || first.Databases[0].Name != "tenants/first.db" ||
+		first.NextCursor == nil {
+		t.Fatalf("first database page: %+v", first)
+	}
+	last, err := origin.DatabasesPage(ctx, &DatabasesPageArgs{Cursor: *first.NextCursor, Limit: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(last.Databases) != 1 || last.Databases[0].Name != "tenants/second.db" ||
-		last.Next != "" {
+		last.NextCursor != nil {
 		t.Fatalf("last page: %+v", last)
 	}
 	// Names and rule IDs keep their meaning even after a source is renamed.
@@ -713,7 +822,11 @@ func TestIntegrationPrefixReplica(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := reader.StopReplicaPrefix(ctx, "tenants", &StopReplicaPrefixArgs{Directory: directory}); err != nil {
+	if err := reader.StopReplicaPrefix(
+		ctx,
+		"tenants",
+		&StopReplicaPrefixArgs{Directory: directory},
+	); err != nil {
 		t.Fatal(err)
 	}
 	replicas, err := reader.Replicas(ctx)
@@ -790,7 +903,9 @@ func TestForegroundJobs(t *testing.T) {
 	defer cancel()
 	done := make(chan error, 1)
 	const exact = "Tenant/ E\u0301.sqlite "
-	go func() { done <- Backup(job, source, &BackupArgs{Name: exact, Durability: DurabilityCloud}) }()
+	go func() {
+		done <- Backup(job, source, &BackupArgs{Name: exact, Durability: DurabilityCloud})
+	}()
 	eventually(t, 3*time.Second, func() error {
 		writer, err := reader.Writer(ctx, exact)
 		if err != nil {
@@ -814,7 +929,11 @@ func TestForegroundJobs(t *testing.T) {
 	}
 	// Cancellation can land on either side of the server commit. Finish the
 	// original backup, then try the same name with a different file.
-	if err := Backup(ctx, source, &BackupArgs{Name: exact, Durability: DurabilityCloud}); err != nil {
+	if err := Backup(
+		ctx,
+		source,
+		&BackupArgs{Name: exact, Durability: DurabilityCloud},
+	); err != nil {
 		t.Fatal(err)
 	}
 	err = reader.Backup(ctx, top, &BackupArgs{Name: exact})

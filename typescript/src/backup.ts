@@ -120,7 +120,7 @@ export function sourcePath(source: BackupSource): string {
   return absolutePath(source);
 }
 
-/** Run one job and resolve after the foreground process has exited. */
+/** @internal Run one job and resolve after the foreground process has exited. */
 export async function foregroundBackup(
   source: BackupSource,
   options: BackupOptions,

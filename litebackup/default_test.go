@@ -2,48 +2,109 @@ package litebackup
 
 import (
 	"context"
+	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
 )
 
-// TestDefaultEndsWithItsContext stalls the shared client's first
-// connection on a client binary that never comes up, and checks that a
-// second caller returns as cancelled when its own context ends, instead of
-// waiting for the first.
+// TestDefaultEndsWithItsContext holds the first caller's real handshake open
+// until the second caller returns on cancellation, without releasing the first.
 func TestDefaultEndsWithItsContext(t *testing.T) {
-	directory := t.TempDir()
-	binary := filepath.Join(directory, "litebackup")
-	if err := os.WriteFile(binary, []byte("#!/bin/sh\nsleep 3\n"), 0o755); err != nil {
+	directory := shortDirectory(t)
+	t.Setenv("HOME", directory)
+	t.Setenv("XDG_RUNTIME_DIR", directory)
+	t.Setenv(SessionEnvironment, "stalled")
+	t.Setenv(APIKeyEnvironment, "")
+	previousConfiguration := SystemConfigurationPath
+	SystemConfigurationPath = filepath.Join(directory, "client.json")
+	t.Cleanup(func() { SystemConfigurationPath = previousConfiguration })
+	_, socket, err := SessionSocket("")
+	if err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
-	t.Setenv("LITEBACKUP_SESSION", "stalled")
-	t.Setenv("LITEBACKUP_PATH", binary)
-	t.Cleanup(func() {
-		defaultClient.mutex.Lock()
-		defaultClient.client = nil
-		defaultClient.mutex.Unlock()
-	})
-	first, cancelFirst := context.WithCancel(context.Background())
-	defer cancelFirst()
-	firstDone := make(chan struct{})
+	if err := os.MkdirAll(filepath.Dir(socket), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	listener, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	connecting := make(chan struct{})
+	finishHandshake := make(chan struct{})
+	server := &http.Server{
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			close(connecting)
+			<-finishHandshake
+			w.Header().Set(clientVersionHeader, SDKVersion)
+			_, _ = w.Write([]byte(`{"session":"stalled"}`))
+		})}
+	served := make(chan struct{})
 	go func() {
-		defer close(firstDone)
-		_, _ = Default(first)
+		defer close(served)
+		_ = server.Serve(listener)
 	}()
-	time.Sleep(200 * time.Millisecond)
-	second, cancelSecond := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer func() {
+		_ = server.Close()
+		<-served
+	}()
+
+	defaultClient.mutex.Lock()
+	previous := defaultClient.client
+	pending := defaultClient.connecting
+	defaultClient.client = nil
+	defaultClient.connecting = nil
+	defaultClient.mutex.Unlock()
+	first, cancelFirst := context.WithCancel(t.Context())
+	firstDone := make(chan error, 1)
+	var secondDone chan struct{}
+	go func() {
+		client, err := Default(first)
+		if client != nil {
+			_ = client.Close()
+		}
+		firstDone <- err
+	}()
+	defer func() {
+		close(finishHandshake)
+		cancelFirst()
+		<-firstDone
+		if secondDone != nil {
+			<-secondDone
+		}
+		defaultClient.mutex.Lock()
+		defaultClient.client = previous
+		defaultClient.connecting = pending
+		defaultClient.mutex.Unlock()
+	}()
+	select {
+	case <-connecting:
+	case err := <-firstDone:
+		firstDone <- err
+		t.Fatalf("first Default returned %v before reaching the handshake", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("first Default did not reach the handshake")
+	}
+
+	second, cancelSecond := context.WithCancel(t.Context())
 	defer cancelSecond()
-	started := time.Now()
-	_, err := Default(second)
-	if !IsCode(err, CodeCancelled) {
-		t.Fatalf("the second caller got %v, want cancelled", err)
+	secondDone = make(chan struct{})
+	var secondError error
+	go func() {
+		_, secondError = Default(second)
+		close(secondDone)
+	}()
+	cancelSecond()
+	// The timeout only bounds a broken implementation. The first handshake
+	// stays blocked throughout the assertion, regardless of scheduling speed.
+	select {
+	case <-secondDone:
+		if !IsCode(secondError, CodeCancelled) {
+			t.Fatalf("second Default error = %v, want cancelled", secondError)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("second Default waited for the first caller instead of its cancellation")
 	}
-	if elapsed := time.Since(started); elapsed > 2*time.Second {
-		t.Fatalf("the second caller waited %s for the first", elapsed)
-	}
-	cancelFirst()
-	<-firstDone
 }
