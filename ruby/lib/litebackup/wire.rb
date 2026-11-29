@@ -143,11 +143,11 @@ module Litebackup
       raise Error.new(
         ErrorCode::DAEMON_UNSUPPORTED,
         "the litebackup daemon #{reported}, and this SDK needs #{MINIMUM_DAEMON_VERSION} or later. " \
-        "A release before 1.9.0 is not upgraded in place: stop the daemon with `#{drain}`, " \
+        "Upgrade the server and all clients together. First stop the daemon with `#{drain}`, " \
         "or stop the service if `litebackup install service` runs it; " \
-        "set up a 1.9.0 server with a new data directory and a new, empty bucket; " \
-        "then install litebackup 1.9.0 here, delete the session's state directory, " \
-        "and join the new server with `litebackup up`"
+        "releases before 1.9.0 require a new server data directory and a new, empty bucket; " \
+        "then install litebackup 1.10.0 on the server and all clients " \
+        "and restart them"
       )
     end
 
@@ -229,6 +229,10 @@ module Litebackup
       end
 
       limit.to_s
+    end
+
+    def summary
+      Call.get("/v1/status/summary", {}, decoder: model(Models::StatusSummary))
     end
 
     def status(after: "", limit: 100)

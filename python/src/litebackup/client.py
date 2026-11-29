@@ -137,7 +137,7 @@ class Litebackup:
             raise _closed_error()
 
     def connect(self) -> None:
-        """Connects, starting the daemon when needed; fails with daemon_unsupported for a daemon older than 1.9.0."""
+        """Connects, starting the daemon when needed; fails with daemon_unsupported for a daemon older than 1.10.0."""
         self._ensure_open()
         with self._connect_lock:
             if self._connected:
@@ -520,6 +520,10 @@ class Events(_Group):
 class Session(_Group):
     """The session and its daemon."""
 
+    def summary(self) -> models.StatusSummary:
+        """Counts of all tracked databases by public state."""
+        return self._client._call(_wire.summary())
+
     def status(self, *, after: str = "", limit: int = 100) -> models.Status:
         return self._client._call(_wire.status(after=after, limit=limit))
 
@@ -625,7 +629,7 @@ class AsyncLitebackup:
             raise _closed_error()
 
     async def connect(self) -> None:
-        """Connects, starting the daemon when needed; fails with daemon_unsupported for a daemon older than 1.9.0."""
+        """Connects, starting the daemon when needed; fails with daemon_unsupported for a daemon older than 1.10.0."""
         self._ensure_open()
         if self._connect_lock is None:
             self._connect_lock = asyncio.Lock()
@@ -952,6 +956,10 @@ class AsyncEvents(_AsyncGroup):
 
 class AsyncSession(_AsyncGroup):
     """The session and its daemon."""
+
+    async def summary(self) -> models.StatusSummary:
+        """Counts of all tracked databases by public state."""
+        return await self._client._call(_wire.summary())
 
     async def status(self, *, after: str = "", limit: int = 100) -> models.Status:
         return await self._client._call(_wire.status(after=after, limit=limit))

@@ -89,7 +89,9 @@ def operation_call(operation: str, args: dict[str, Any]) -> tuple[str, str, list
 
     group, _, method = operation.partition(".")
     positional: list[Any] = []
-    if operation == "session.status":
+    if operation == "session.summary":
+        pass
+    elif operation == "session.status":
         pass_keywords("after", "limit")
     elif operation == "databases.page":
         pass_keywords("cursor", "limit")
@@ -191,7 +193,9 @@ def daemons() -> Iterator[list[ContractDaemon]]:
         daemon.close()
 
 
-def start_daemon(daemons: list[ContractDaemon], reply: Callable[[Received], Reply], client_version: str | None = "1.9.0") -> ContractDaemon:
+def start_daemon(
+    daemons: list[ContractDaemon], reply: Callable[[Received], Reply], client_version: str | None = "1.10.0"
+) -> ContractDaemon:
     daemon = ContractDaemon(reply, client_version)
     daemons.append(daemon)
     return daemon

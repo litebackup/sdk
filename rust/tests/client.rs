@@ -99,7 +99,7 @@ fn breaking_daemon(partial: &'static str) -> (tempfile::TempDir, PathBuf, Arc<At
                 let answer = format!(
                     "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\nlitebackup-client-version: {}\r\n\
                      content-length: {}\r\n\r\n{body}",
-                    litebackup::VERSION,
+                    litebackup::MINIMUM_DAEMON_VERSION,
                     body.len()
                 );
                 stream.write_all(answer.as_bytes()).await.expect("the probe's answer");

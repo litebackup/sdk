@@ -40,6 +40,7 @@ module Litebackup
   EXPORTED_MODELS = %i[
     AcquireResult ArchivedVersion BackupRule DatabaseStatus DatabaseStatusList DrainFailure Event EventList
     PrefixReplica ReleaseResult ReplicaList RestorableVersion RestoreResult RevertResult ShutdownResult Status
+    StatusSummary
     StopBackupResult SyncedState VersionList Writer
   ].freeze
   EXPORTED_MODELS.each { |model_name| const_set(model_name, Models.const_get(model_name)) }

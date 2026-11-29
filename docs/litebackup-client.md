@@ -17,6 +17,32 @@ syncing independently of the app process.
 Supported client binaries: Linux and macOS, amd64/x64 and arm64. Unix sockets
 are required; Windows is not a supported client target.
 
+## Change detection
+
+On Linux, the client uses one inotify watch per database directory. Every
+registered database in a watched directory receives file events, regardless
+of how many databases share that directory.
+
+At startup, the client allocates up to half of
+`/proc/sys/fs/inotify/max_user_watches`, capped at 65,536 directories. The
+remaining half leaves headroom for processes sharing the same OS user.
+If that kernel limit cannot be read or parsed, the client uses a limit of
+4,096 directories. A kernel limit of zero or one allocates no watches.
+
+Databases in directories beyond the allocation are checked by the periodic
+signature scan. Their changes can take longer to appear in `status` and to
+start syncing, depending on the number of databases and how long the scan
+takes. Use `litebackup sync <name>` to wait for a database's current writes
+to reach the server.
+
+When inotify is unavailable, including on macOS, the client polls database
+and WAL file signatures once a second. A native watch failure, including
+`ENOSPC` when the user's kernel watch limit is exhausted, also falls back
+to polling for that directory. A rule using `start --watch poll` polls its
+databases once a second regardless of the daemon's watch mode.
+Polling covers at most 4,096 databases at a time. Databases past that also
+rely on the periodic signature scan.
+
 ## Join and register
 
 With a join token from **Machines → Add machine**:
@@ -173,3 +199,14 @@ through the SDK. Run the job on a machine with access to the files. A
 short-lived job using temporary storage should [wait for the bucket](sqlite-backup-script.md)
 before removing that storage. Kubernetes volume access modes also constrain where a
 [CronJob](sqlite-cron-backup.md#kubernetes-cronjob) can run.
+
+## Status summary
+
+`litebackup status --summary` shows the total tracked databases and counts by
+public state without listing each database. Use `--stdout-format json` for
+a JSON object or `--stdout-format text` for one logfmt record. On a terminal,
+the default is a labeled human display. Paging flags `--after` and `--limit`
+cannot be combined with `--summary`.
+
+The summary reads changes the daemon already knows about; it does not scan
+files. Use `litebackup sync NAME` to wait for a write to reach the server.

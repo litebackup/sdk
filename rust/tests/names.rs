@@ -17,13 +17,13 @@ use litebackup::{
 use litebackup::{
     AcquireResult, Adapter, ArchivedVersion, BackupRule, DatabaseStatus, DatabaseStatusList, DrainFailure, Durability,
     Event, EventList, LeaseCleanupError, Pool, PrefixReplica, ReleaseResult, ReplicaList, RestorableVersion,
-    RestoreResult, RevertResult, ShutdownResult, Status, StopBackupResult, SyncedState, VersionList, WriteProtection,
-    Writer,
+    RestoreResult, RevertResult, ShutdownResult, Status, StatusSummary, StopBackupResult, SyncedState, VersionList,
+    WriteProtection, Writer,
 };
 use support::fixture_root;
 
 /// The types imported above, as the names file spells them.
-const SHARED_TYPES: [&str; 25] = [
+const SHARED_TYPES: [&str; 26] = [
     "AcquireResult",
     "Adapter",
     "ArchivedVersion",
@@ -44,6 +44,7 @@ const SHARED_TYPES: [&str; 25] = [
     "RevertResult",
     "ShutdownResult",
     "Status",
+    "StatusSummary",
     "StopBackupResult",
     "SyncedState",
     "VersionList",
@@ -98,6 +99,7 @@ fn rust_operations(client: &Client) -> Vec<&'static str> {
     let _ = client.events().page(EventsOptions::default());
     let _ = client.events().watch(WatchOptions::default());
     let _ = client.session().status(PageOptions::default());
+    let _ = client.session().summary();
     let _ = client.session().shutdown(ShutdownOptions::default());
     let _ = client.failovers().start("", FailoverOptions::default());
     vec![
@@ -129,6 +131,7 @@ fn rust_operations(client: &Client) -> Vec<&'static str> {
         "events.page",
         "events.watch",
         "session.status",
+        "session.summary",
         "session.shutdown",
         "failovers.start",
     ]

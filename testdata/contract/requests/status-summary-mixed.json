@@ -1,0 +1,23 @@
+{
+  "description": "Summary includes every public state and total.",
+  "operation": "session.summary",
+  "args": {},
+  "request": {
+    "method": "GET",
+    "path": "/v1/status/summary",
+    "query": {}
+  },
+  "response": {
+    "total": 55,
+    "pending_count": 1,
+    "syncing_count": 2,
+    "retrying_count": 3,
+    "synced_count": 4,
+    "waiting_count": 5,
+    "offloading_count": 6,
+    "offloaded_count": 7,
+    "stopped_count": 8,
+    "conflicted_count": 9,
+    "error_count": 10
+  }
+}

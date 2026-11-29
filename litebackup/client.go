@@ -31,11 +31,11 @@ import (
 
 // SDKVersion is the version sent with every call. Daemons refuse SDKs older
 // than their minimum with sdk_unsupported.
-const SDKVersion = "1.9.0"
+const SDKVersion = "1.10.0"
 
 // MinimumDaemonVersion is the oldest daemon this SDK talks to. Connect
 // refuses an older one with daemon_unsupported.
-const MinimumDaemonVersion = "1.9.0"
+const MinimumDaemonVersion = "1.10.0"
 
 const (
 	sdkVersionHeader    = "Litebackup-SDK-Version"
@@ -177,11 +177,12 @@ func (c *Client) checkDaemon(ctx context.Context) error {
 		Code: CodeDaemonUnsupported,
 		Message: fmt.Sprintf(
 			"the litebackup daemon %s, and this SDK needs %s or later. "+
-				"A release before 1.9.0 is not upgraded in place: stop the daemon with `%s`, "+
+				"Upgrade the server and all clients together. First stop the daemon with `%s`, "+
 				"or stop the service if `litebackup install service` runs it; "+
-				"set up a 1.9.0 server with a new data directory and a new, empty bucket; "+
-				"then install litebackup 1.9.0 here, delete the session's state directory, "+
-				"and join the new server with `litebackup up`",
+				"releases before 1.9.0 require a new server data directory "+
+				"and a new, empty bucket; "+
+				"then install litebackup 1.10.0 on the server and all clients "+
+				"and restart them",
 			reported,
 			MinimumDaemonVersion,
 			drain,
@@ -423,6 +424,20 @@ func millis(duration time.Duration, name string) (int64, error) {
 		return 0, invalidArgument(name + " must not be negative")
 	}
 	return duration.Milliseconds(), nil
+}
+
+// StatusSummary returns counts of all tracked databases by public state.
+func (c *Client) StatusSummary(ctx context.Context) (*StatusSummary, error) {
+	var summary StatusSummary
+	err := c.call(ctx, &callArgs{
+		method: http.MethodGet,
+		path:   "/v1/status/summary",
+		answer: &summary,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &summary, nil
 }
 
 // Status returns the session, its server, and the first page of databases on this machine.

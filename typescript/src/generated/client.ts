@@ -361,6 +361,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/status/summary": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Counts of all tracked databases by public state, using changes the daemon has already observed. */
+        get: operations["showStatusSummary"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -851,6 +868,31 @@ export interface components {
             released_count: number;
             /** @description every database the drain could not sync, wait for, or release, each keeping any write lock it holds, and every conflicted copy whose writes are not on the server, with conflict; empty only when the drain released every database it covers, which is the one case the daemon stops */
             failures: components["schemas"]["DrainFailure"][];
+        };
+        /** @description Counts by the same public state as paged status; this reads known changes and does not scan database files. */
+        StatusSummary: {
+            /** Format: int64 */
+            total: number;
+            /** Format: int64 */
+            pending_count: number;
+            /** Format: int64 */
+            syncing_count: number;
+            /** Format: int64 */
+            retrying_count: number;
+            /** Format: int64 */
+            synced_count: number;
+            /** Format: int64 */
+            waiting_count: number;
+            /** Format: int64 */
+            offloading_count: number;
+            /** Format: int64 */
+            offloaded_count: number;
+            /** Format: int64 */
+            stopped_count: number;
+            /** Format: int64 */
+            conflicted_count: number;
+            /** Format: int64 */
+            error_count: number;
         };
     };
     responses: never;
@@ -2509,6 +2551,64 @@ export interface operations {
             };
             /** @description sdk_unsupported, when the calling SDK is older than Litebackup-Minimum-SDK-Version; client_unsupported, when the server denies this client as older than it accepts */
             426: {
+                headers: {
+                    "Litebackup-Client-Version": components["headers"]["ClientVersion"];
+                    "Litebackup-Minimum-SDK-Version": components["headers"]["MinimumSDKVersion"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    showStatusSummary: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description the calling SDK's or command's version, optionally after its name, as in typescript/1.1.0; without it the call is denied with 400 invalid_argument, and older than Litebackup-Minimum-SDK-Version with 426 sdk_unsupported */
+                "Litebackup-SDK-Version": string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description success */
+            200: {
+                headers: {
+                    "Litebackup-Client-Version": components["headers"]["ClientVersion"];
+                    "Litebackup-Minimum-SDK-Version": components["headers"]["MinimumSDKVersion"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StatusSummary"];
+                };
+            };
+            /** @description invalid_argument, such as a call without Litebackup-SDK-Version */
+            400: {
+                headers: {
+                    "Litebackup-Client-Version": components["headers"]["ClientVersion"];
+                    "Litebackup-Minimum-SDK-Version": components["headers"]["MinimumSDKVersion"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description sdk_unsupported, when the calling SDK is older than Litebackup-Minimum-SDK-Version; client_unsupported, when the server denies this client as older than it accepts */
+            426: {
+                headers: {
+                    "Litebackup-Client-Version": components["headers"]["ClientVersion"];
+                    "Litebackup-Minimum-SDK-Version": components["headers"]["MinimumSDKVersion"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description error */
+            500: {
                 headers: {
                     "Litebackup-Client-Version": components["headers"]["ClientVersion"];
                     "Litebackup-Minimum-SDK-Version": components["headers"]["MinimumSDKVersion"];

@@ -72,8 +72,8 @@ pub use failover::{Failover, FailoverNotice, FailoverNotices, FailoverOptions, F
 pub use generated::models::{
     AcquireDecision, AcquireResult, ArchivedVersion, BackupRule, DatabaseState, DatabaseStatus, DatabaseStatusList,
     DrainFailure, Durability, Event, EventList, EventType, FailoverStatus, PrefixReplica, ReleaseResult, ReplicaList,
-    RestorableVersion, RestoreResult, RevertResult, Role, ShutdownResult, Status, StopBackupResult, SyncedState,
-    VersionList, WriteProtection, Writer,
+    RestorableVersion, RestoreResult, RevertResult, Role, ShutdownResult, Status, StatusSummary, StopBackupResult,
+    SyncedState, VersionList, WriteProtection, Writer,
 };
 pub use groups::{
     AcquireOptions, BackupOptions, Backups, DatabasePageOptions, Databases, Events, EventsOptions, OffloadOptions,
@@ -93,7 +93,7 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// The oldest daemon this SDK talks to. Connecting to an older one fails with
 /// `daemon_unsupported`.
-pub const MINIMUM_DAEMON_VERSION: &str = "1.9.0";
+pub const MINIMUM_DAEMON_VERSION: &str = "1.10.0";
 
 impl Durability {
     /// `none`: a shutdown returns without waiting for any final sync to reach

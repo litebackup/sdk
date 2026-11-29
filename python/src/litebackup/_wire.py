@@ -156,11 +156,11 @@ def check_daemon_version(client_version: str, session: str | None) -> None:
     raise LitebackupError(
         ErrorCode.DAEMON_UNSUPPORTED,
         f"the litebackup daemon {reported}, and this SDK needs {MINIMUM_DAEMON_VERSION} or later. "
-        f"A release before 1.9.0 is not upgraded in place: stop the daemon with `{drain}`, "
+        f"Upgrade the server and all clients together. First stop the daemon with `{drain}`, "
         "or stop the service if `litebackup install service` runs it; "
-        "set up a 1.9.0 server with a new data directory and a new, empty bucket; "
-        "then install litebackup 1.9.0 here, delete the session's state directory, "
-        "and join the new server with `litebackup up`",
+        "releases before 1.9.0 require a new server data directory and a new, empty bucket; "
+        "then install litebackup 1.10.0 on the server and all clients "
+        "and restart them",
     )
 
 
@@ -223,6 +223,10 @@ def _page_limit(limit: int) -> str:
     if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 1000:
         raise invalid_argument("the limit must be a whole number from 1 to 1000")
     return str(limit)
+
+
+def summary() -> Call[models.StatusSummary]:
+    return Call("GET", "/v1/status/summary", {}, decode=model(models.StatusSummary))
 
 
 def status(*, after: str = "", limit: int = 100) -> Call[models.Status]:

@@ -253,11 +253,11 @@ pub(crate) fn check_daemon_version(client_version: &str, session: Option<&str>) 
         ErrorCode::DAEMON_UNSUPPORTED,
         format!(
             "the litebackup daemon {reported}, and this SDK needs {MINIMUM_DAEMON_VERSION} or later. \
-             A release before 1.9.0 is not upgraded in place: stop the daemon with `{drain}`, \
+             Upgrade the server and all clients together. First stop the daemon with `{drain}`, \
              or stop the service if `litebackup install service` runs it; \
-             set up a 1.9.0 server with a new data directory and a new, empty bucket; \
-             then install litebackup 1.9.0 here, delete the session's state directory, \
-             and join the new server with `litebackup up`"
+             releases before 1.9.0 require a new server data directory and a new, empty bucket; \
+             then install litebackup 1.10.0 on the server and all clients \
+             and restart them"
         ),
     ))
 }

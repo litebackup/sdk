@@ -688,3 +688,18 @@ class ShutdownResult:
     """
     every database the drain could not sync, wait for, or release, each keeping any write lock it holds, and every conflicted copy whose writes are not on the server, with conflict; empty only when the drain released every database it covers, which is the one case the daemon stops
     """
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class StatusSummary:
+    total: int
+    pending_count: int
+    syncing_count: int
+    retrying_count: int
+    synced_count: int
+    waiting_count: int
+    offloading_count: int
+    offloaded_count: int
+    stopped_count: int
+    conflicted_count: int
+    error_count: int

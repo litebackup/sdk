@@ -174,15 +174,13 @@ Every call sends `Litebackup-SDK-Version: <language>/<version>`, such as
 
 Connecting sends `GET /v1/status/show?limit=1`. When the answer's
 `Litebackup-Client-Version` is missing or older than the SDK's minimum
-daemon version (1.9.0), the connect fails with `daemon_unsupported`. The
+daemon version (1.10.0), the connect fails with `daemon_unsupported`. The
 message names both versions and, in the same words in every SDK
-(`version/older.json`), the fresh install a daemon from before 1.9.0 needs,
-because 1.9.0 does not upgrade an earlier release in place: stop the daemon
-with `litebackup drain --session <session>` (or stop the service `litebackup
-install service` set up), set up a 1.9.0 server with a new data directory and
-a new, empty bucket, then install litebackup 1.9.0, delete the session's
-state directory, and join the new server with `litebackup up`. Version
-comparison is numeric per dotted part and ignores any `-suffix`.
+(`version/older.json`), requires the server and all clients to upgrade together.
+Stop the daemon with `litebackup drain --session <session>` (or stop its service),
+install Litebackup 1.10.0 on the server and all clients, and restart them.
+Releases before 1.9.0 require fresh server directories and buckets.
+Version comparison is numeric per dotted part and ignores any `-suffix`.
 
 ## Timeouts and cancellation
 
@@ -520,3 +518,16 @@ differ: Go's zero values mean defaults, so a Go `Limit` or `CleanupTimeout` of
 0 cannot mean zero. Rust's `Duration` and `u32` umask cannot be negative, so
 `requests/acquire-negative-timeout.json` and
 `requests/restore-umask-negative.json` carry `skip.rust`.
+
+## Status summary
+
+`GET /v1/status/summary` returns `total` and one count for each public database
+state: `pending_count`, `syncing_count`, `retrying_count`, `synced_count`,
+`waiting_count`, `offloading_count`, `offloaded_count`, `stopped_count`,
+`conflicted_count`, and `error_count`. Every count is present,
+including zero, and their sum is `total`. It uses the same classification as
+paged status, including local changes already observed by the daemon. It
+does not scan database files or guarantee that an unobserved write is backed
+up; use database sync for that guarantee. Counts describe one observation,
+so separately requested pages can differ while databases change. The call
+takes no paging arguments and makes one request without retries.

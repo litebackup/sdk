@@ -44,6 +44,7 @@ export type {
   ShutdownResult,
   DatabaseState,
   Status,
+  StatusSummary,
   StopBackupResult,
   SyncedState,
   RestorableVersion,

@@ -24,6 +24,7 @@ use Litebackup\Generated\RestoreResult;
 use Litebackup\Generated\RevertResult;
 use Litebackup\Generated\ShutdownResult;
 use Litebackup\Generated\Status;
+use Litebackup\Generated\StatusSummary;
 use Litebackup\Generated\StopBackupResult;
 use Litebackup\Generated\VersionList;
 use Litebackup\Generated\Writer;
@@ -193,11 +194,11 @@ final class Wire
         throw new LitebackupError(
             ErrorCode::DAEMON_UNSUPPORTED,
             'the litebackup daemon ' . $reported . ', and this SDK needs ' . Version::MINIMUM_DAEMON_VERSION
-            . ' or later. A release before 1.9.0 is not upgraded in place: stop the daemon with `' . $drain . '`, '
+            . ' or later. Upgrade the server and all clients together. First stop the daemon with `' . $drain . '`, '
             . 'or stop the service if `litebackup install service` runs it; '
-            . 'set up a 1.9.0 server with a new data directory and a new, empty bucket; '
-            . "then install litebackup 1.9.0 here, delete the session's state directory, "
-            . 'and join the new server with `litebackup up`',
+            . 'releases before 1.9.0 require a new server data directory and a new, empty bucket; '
+            . "then install litebackup 1.10.0 on the server and all clients "
+            . 'and restart them',
         );
     }
 
@@ -373,6 +374,12 @@ final class Wire
             return (string) $after;
         }
         throw LitebackupError::invalidArgument('after must be a string cursor, got ' . get_debug_type($after));
+    }
+
+    /** @return Call<StatusSummary> */
+    public static function summary(): Call
+    {
+        return Call::get('/v1/status/summary', [], StatusSummary::fromWire(...));
     }
 
     /** @return Call<Status> */

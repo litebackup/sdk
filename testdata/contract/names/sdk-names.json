@@ -115,6 +115,10 @@
       "go": "Status"
     },
     {
+      "operation": "session.summary",
+      "go": "StatusSummary"
+    },
+    {
       "operation": "session.shutdown",
       "go": "Shutdown"
     },
@@ -144,6 +148,7 @@
     "RevertResult",
     "ShutdownResult",
     "Status",
+    "StatusSummary",
     "StopBackupResult",
     "SyncedState",
     "VersionList",

@@ -6,10 +6,17 @@ namespace Litebackup;
 
 use Litebackup\Generated\ShutdownResult;
 use Litebackup\Generated\Status;
+use Litebackup\Generated\StatusSummary;
 
 /** The session and its daemon. */
 final class Session extends Group
 {
+    /** Counts of all tracked databases by public state. */
+    public function summary(): StatusSummary
+    {
+        return $this->client->call(Wire::summary());
+    }
+
     /**
      * @param string $after
      * @param int $limit

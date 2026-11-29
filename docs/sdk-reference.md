@@ -82,12 +82,11 @@ bundles, then `litebackup` on `PATH`, then `~/.local/bin/litebackup`. Go,
 PHP, and Rust bundle none.
 
 Connecting fails with `daemon_unsupported` when the daemon is older than
-1.9.0. 1.9.0 does not upgrade an earlier release in place, so the message
-says how to start afresh: stop the daemon with `litebackup drain --session
-NAME` (or stop the service `litebackup install service` set up), set up a
-1.9.0 server with a new data directory and a new, empty bucket, then install
-litebackup 1.9.0, delete the session's state directory, and join the new
-server with `litebackup up`.
+1.10.0. The message says to upgrade the server and all clients together:
+stop the daemon with `litebackup drain --session NAME` (or stop the service
+`litebackup install service` set up), then install litebackup 1.10.0 on the
+server and all clients and restart them. A release before 1.9.0 needs a new
+server data directory and a new, empty bucket.
 `close()` closes connections and stops watches; it never stops the daemon,
 its failovers, or its acquired databases.
 
@@ -134,6 +133,7 @@ a `Stream`.
 | `failovers.start(path, options?)` | `failovers.start(path, ...)` | `failovers.start(path, ...)` | `failovers->start(path, ...)` | `StartFailover(ctx, path, args)` | `failovers().start(path, options)` | This machine is the origin or holds a replica |
 | `events.watch(options?)` | `events.watch(...)` | `events.watch(...)` | `events->watch(...)` | `WatchEvents(ctx, args)` | `events().watch(options)` | Events as they happen; failed long-polls are retried, and `cursor_expired` ends the watch |
 | `events.page(options?)` | `events.page(...)` | `events.page(...)` | `events->page(...)` | `Events(ctx, args)` | `events().page(options)` | One page of events, after an event ID (`after`) or after a page (`cursor`, its `next_cursor`) |
+| `session.summary(options?)` | `session.summary()` | `session.summary` | `session->summary()` | `StatusSummary(ctx)` | `session().summary()` | Total databases and counts for every public state, including zeros |
 | `session.status(options?)` | `session.status(...)` | `session.status(...)` | `session->status(...)` | `Status(ctx)` / `StatusPage` | `session().status(options)` | The session, its server, and a page of databases |
 | `session.shutdown(options?)` | `session.shutdown(...)` | `session.shutdown(...)` | `session->shutdown(...)` | `Shutdown(ctx, args)` | `session().shutdown(options)` | Every database final-synced and released, and the daemon stopped; each one that could not be is in `failures`, as is an acquired copy whose file holds writes the server lacks or is open again (`changed`, `still_open`) unless `durability` is `none`, and the daemon then runs on |
 
@@ -281,7 +281,7 @@ try {
 | `launch_failed` | SDK | `litebackup launch` failed |
 | `drain_required` | SDK | `litebackup launch` refused another credential while the client holds write locks; shut down with the current one first |
 | `connection_failed` | SDK | The socket refused or dropped the connection |
-| `daemon_unsupported` | SDK | The daemon is older than 1.9.0 |
+| `daemon_unsupported` | SDK | The daemon is older than 1.10.0 |
 | `cancelled` | SDK | The caller cancelled; the daemon may still finish |
 | `timeout` | SDK or daemon | The operation's timeout ran out |
 | `closed` | SDK | The client was closed |
@@ -355,9 +355,9 @@ unless `discardLocal` asked for the head in its place.
 
 ## Release compatibility
 
-The SDKs and the litebackup client share one release version, 1.9.0. An SDK
-refuses a client older than 1.9.0 with `daemon_unsupported`, and the client
-answers an SDK older than 1.9.0 with 426 `sdk_unsupported`. A server that needs
+The SDKs and the litebackup client share one release version, 1.10.0. An SDK
+refuses a client older than 1.10.0 with `daemon_unsupported`, and the client
+answers an SDK older than 1.10.0 with 426 `sdk_unsupported`. A server that needs
 a newer client on the machine is refused with `client_unsupported`. Keep the
 npm package, wheel, gem, or Composer package, the Go module, the Rust
 crate's tag, and the client binary at the same version.

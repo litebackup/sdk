@@ -789,6 +789,21 @@ type Status struct {
 	Watch           string  `json:"watch"`
 }
 
+// StatusSummary Counts by the same public state as paged status; this reads known changes and does not scan database files.
+type StatusSummary struct {
+	ConflictedCount int64 `json:"conflicted_count"`
+	ErrorCount      int64 `json:"error_count"`
+	OffloadedCount  int64 `json:"offloaded_count"`
+	OffloadingCount int64 `json:"offloading_count"`
+	PendingCount    int64 `json:"pending_count"`
+	RetryingCount   int64 `json:"retrying_count"`
+	StoppedCount    int64 `json:"stopped_count"`
+	SyncedCount     int64 `json:"synced_count"`
+	SyncingCount    int64 `json:"syncing_count"`
+	Total           int64 `json:"total"`
+	WaitingCount    int64 `json:"waiting_count"`
+}
+
 // StopBackupRequest defines model for StopBackupRequest.
 type StopBackupRequest struct {
 	// Name Exact remote name of a database with its own backup rule on this machine.
@@ -851,6 +866,12 @@ type Writer struct {
 
 // RevertDatabaseParams defines parameters for RevertDatabase.
 type RevertDatabaseParams struct {
+	// SDKVersion the calling SDK's or command's version, optionally after its name, as in typescript/1.1.0; without it the call is denied with 400 invalid_argument, and older than Litebackup-Minimum-SDK-Version with 426 sdk_unsupported
+	SDKVersion string `json:"Litebackup-SDK-Version"`
+}
+
+// ShowStatusSummaryParams defines parameters for ShowStatusSummary.
+type ShowStatusSummaryParams struct {
 	// SDKVersion the calling SDK's or command's version, optionally after its name, as in typescript/1.1.0; without it the call is denied with 400 invalid_argument, and older than Litebackup-Minimum-SDK-Version with 426 sdk_unsupported
 	SDKVersion string `json:"Litebackup-SDK-Version"`
 }

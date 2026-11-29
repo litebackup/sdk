@@ -117,7 +117,7 @@ module Litebackup
     end
 
     # Connects, starting the daemon when needed; fails with daemon_unsupported
-    # for a daemon older than 1.9.0.
+    # for a daemon older than 1.10.0.
     def connect
       ensure_open
       @connect_lock.synchronize do
@@ -503,6 +503,11 @@ module Litebackup
 
   # The session and its daemon.
   class Session < Group
+    # Counts of all tracked databases by public state.
+    def summary
+      @client.call(Wire.summary)
+    end
+
     def status(after: "", limit: 100)
       @client.call(Wire.status(after: after, limit: limit))
     end

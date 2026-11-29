@@ -33,6 +33,7 @@ import {
   type RevertResult,
   type ShutdownResult,
   type Status,
+  type StatusSummary,
   type RestorableVersion,
   type StopBackupResult,
   type VersionList,
@@ -312,7 +313,11 @@ export class Litebackup {
   /** The daemon's event log. */
   readonly events = { page: this.#eventPage.bind(this), watch: this.#watchEvents.bind(this) };
   /** The session and its daemon. */
-  readonly session = { status: this.#status.bind(this), shutdown: this.#shutdown.bind(this) };
+  readonly session = {
+    status: this.#status.bind(this),
+    summary: this.#summary.bind(this),
+    shutdown: this.#shutdown.bind(this),
+  };
   /** Databases run on several identical machines. */
   readonly failovers = { start: this.#failover.bind(this) };
   /** Prefix replicas and replicas on this machine. */
@@ -415,11 +420,11 @@ export class Litebackup {
     throw new LitebackupError(
       ErrorCode.daemonUnsupported,
       `the litebackup daemon ${reported}, and this SDK needs ${minimumDaemonVersion} or later. ` +
-        `A release before 1.9.0 is not upgraded in place: stop the daemon with \`${drain}\`, ` +
+        `Upgrade the server and all clients together. First stop the daemon with \`${drain}\`, ` +
         "or stop the service if `litebackup install service` runs it; " +
-        "set up a 1.9.0 server with a new data directory and a new, empty bucket; " +
-        "then install litebackup 1.9.0 here, delete the session's state directory, " +
-        "and join the new server with `litebackup up`",
+        "releases before 1.9.0 require a new server data directory and a new, empty bucket; " +
+        "then install litebackup 1.10.0 on the server and all clients " +
+        "and restart them",
       0,
     );
   }
@@ -667,6 +672,11 @@ export class Litebackup {
   /** Which machine writes a database, when its lease runs out, and whether it ran out. */
   async #writer(name: string, options: SignalOptions = {}): Promise<Writer> {
     return this.call("GET", `/v1/databases/writer?${new URLSearchParams({ name })}`, undefined, options);
+  }
+
+  /** Counts of all tracked databases by public state. */
+  async #summary(options: SignalOptions = {}): Promise<StatusSummary> {
+    return this.call("GET", "/v1/status/summary", undefined, options);
   }
 
   /** The session, its server, and one page of databases. */

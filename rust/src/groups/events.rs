@@ -8,7 +8,7 @@ use futures_core::Stream;
 use crate::client::Client;
 use crate::error::{Error, Result};
 use crate::groups::databases::PageOptions;
-use crate::models::{Durability, Event, EventList, ShutdownResult, Status};
+use crate::models::{Durability, Event, EventList, ShutdownResult, Status, StatusSummary};
 use crate::options::option_setters;
 use crate::wire::{self, Body, Call, EVENT_WAIT, FIRST_RETRY_DELAY, MAXIMUM_RETRY_DELAY};
 
@@ -172,6 +172,15 @@ pub struct Session<'c> {
 impl<'c> Session<'c> {
     pub(crate) fn new(client: &'c Client) -> Self {
         Self { client }
+    }
+
+    /// Counts of all tracked databases by public state.
+    ///
+    /// # Errors
+    ///
+    /// The daemon's error, or a transport or decoding error.
+    pub async fn summary(&self) -> Result<StatusSummary> {
+        self.client.call(Call::get("/v1/status/summary", vec![])).await
     }
 
     /// The session, its server, and one page of the databases on this machine.

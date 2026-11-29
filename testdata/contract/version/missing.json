@@ -1,13 +1,14 @@
 {
-  "description": "A daemon that does not report its version is refused, with the fresh-install procedure in every SDK's words alike.",
+  "description": "A daemon that does not report its version is refused, with coordinated upgrade instructions.",
   "client_version": null,
   "accepted": false,
   "expect": {
     "code": "daemon_unsupported",
     "status": 0,
     "message_contains": [
-      "or later. A release before 1.9.0 is not upgraded in place: stop the daemon with `litebackup drain",
-      "`, or stop the service if `litebackup install service` runs it; set up a 1.9.0 server with a new data directory and a new, empty bucket; then install litebackup 1.9.0 here, delete the session's state directory, and join the new server with `litebackup up`"
+      "this SDK needs 1.10.0 or later.",
+      "Upgrade the server and all clients together.",
+      "stop the daemon with `litebackup drain"
     ]
   }
 }

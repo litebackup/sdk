@@ -28,7 +28,7 @@ final class ContractFixtures
         'rules.stop' => 'id',
     ];
     /** Operations without a positional argument. */
-    private const NO_POSITIONAL = ['session.status', 'session.shutdown', 'databases.page', 'events.page', 'rules.list', 'replicas.list'];
+    private const NO_POSITIONAL = ['session.summary', 'session.status', 'session.shutdown', 'databases.page', 'events.page', 'rules.list', 'replicas.list'];
     private const DURATION_KEYS = ['timeout', 'lock_timeout', 'wait', 'cleanup_timeout'];
 
     /** @return list<string> */

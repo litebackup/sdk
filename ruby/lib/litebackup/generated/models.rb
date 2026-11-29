@@ -762,5 +762,24 @@ module Litebackup
         failures: [[:list, [:model, :DrainFailure]], true]
       }.freeze
     end
+
+    # Counts by the same public state as paged status; this reads known changes and does not scan
+    # database files.
+    class StatusSummary < Data.define(:total, :pending_count, :syncing_count, :retrying_count, :synced_count, :waiting_count, :offloading_count, :offloaded_count, :stopped_count, :conflicted_count, :error_count)
+      extend WireModel
+      WIRE_FIELDS = {
+        total: [:integer, true],
+        pending_count: [:integer, true],
+        syncing_count: [:integer, true],
+        retrying_count: [:integer, true],
+        synced_count: [:integer, true],
+        waiting_count: [:integer, true],
+        offloading_count: [:integer, true],
+        offloaded_count: [:integer, true],
+        stopped_count: [:integer, true],
+        conflicted_count: [:integer, true],
+        error_count: [:integer, true]
+      }.freeze
+    end
   end
 end

@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: Litebackup socket API
-  version: 1.9.0
+  version: 1.10.0
   description: The Litebackup client's unix-socket API for SDKs and the litebackup CLI. Every call carries Litebackup-SDK-Version; responses carry Litebackup-Client-Version and Litebackup-Minimum-SDK-Version, and an SDK older than the minimum is denied with 426 sdk_unsupported.
 paths:
   /v1/status/show:
@@ -1738,6 +1738,63 @@ paths:
           schema:
             type: string
           x-go-name: SDKVersion
+  /v1/status/summary:
+    get:
+      operationId: showStatusSummary
+      description: Counts of all tracked databases by public state, using changes the daemon has already observed.
+      parameters:
+        - name: Litebackup-SDK-Version
+          in: header
+          required: true
+          description: the calling SDK's or command's version, optionally after its name, as in typescript/1.1.0; without it the call is denied with 400 invalid_argument, and older than Litebackup-Minimum-SDK-Version with 426 sdk_unsupported
+          schema:
+            type: string
+          x-go-name: SDKVersion
+      responses:
+        '200':
+          description: success
+          headers:
+            Litebackup-Client-Version:
+              $ref: '#/components/headers/ClientVersion'
+            Litebackup-Minimum-SDK-Version:
+              $ref: '#/components/headers/MinimumSDKVersion'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StatusSummary'
+        '400':
+          description: invalid_argument, such as a call without Litebackup-SDK-Version
+          headers:
+            Litebackup-Client-Version:
+              $ref: '#/components/headers/ClientVersion'
+            Litebackup-Minimum-SDK-Version:
+              $ref: '#/components/headers/MinimumSDKVersion'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '426':
+          description: sdk_unsupported, when the calling SDK is older than Litebackup-Minimum-SDK-Version; client_unsupported, when the server denies this client as older than it accepts
+          headers:
+            Litebackup-Client-Version:
+              $ref: '#/components/headers/ClientVersion'
+            Litebackup-Minimum-SDK-Version:
+              $ref: '#/components/headers/MinimumSDKVersion'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          description: error
+          headers:
+            Litebackup-Client-Version:
+              $ref: '#/components/headers/ClientVersion'
+            Litebackup-Minimum-SDK-Version:
+              $ref: '#/components/headers/MinimumSDKVersion'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
 components:
   headers:
     ClientVersion:
@@ -2788,3 +2845,63 @@ components:
       required:
         - released_count
         - failures
+    StatusSummary:
+      type: object
+      description: Counts by the same public state as paged status; this reads known changes and does not scan database files.
+      properties:
+        total:
+          type: integer
+          format: int64
+          minimum: 0
+        pending_count:
+          type: integer
+          format: int64
+          minimum: 0
+        syncing_count:
+          type: integer
+          format: int64
+          minimum: 0
+        retrying_count:
+          type: integer
+          format: int64
+          minimum: 0
+        synced_count:
+          type: integer
+          format: int64
+          minimum: 0
+        waiting_count:
+          type: integer
+          format: int64
+          minimum: 0
+        offloading_count:
+          type: integer
+          format: int64
+          minimum: 0
+        offloaded_count:
+          type: integer
+          format: int64
+          minimum: 0
+        stopped_count:
+          type: integer
+          format: int64
+          minimum: 0
+        conflicted_count:
+          type: integer
+          format: int64
+          minimum: 0
+        error_count:
+          type: integer
+          format: int64
+          minimum: 0
+      required:
+        - total
+        - pending_count
+        - syncing_count
+        - retrying_count
+        - synced_count
+        - waiting_count
+        - offloading_count
+        - offloaded_count
+        - stopped_count
+        - conflicted_count
+        - error_count

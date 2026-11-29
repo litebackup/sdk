@@ -883,3 +883,44 @@ pub struct ShutdownResult {
     #[serde(deserialize_with = "null_as_default")]
     pub failures: Vec<DrainFailure>,
 }
+
+/// Counts by the same public state as paged status; this reads known changes and does not scan
+/// database files.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct StatusSummary {
+    /// The daemon's `total`.
+    #[serde(deserialize_with = "null_as_default")]
+    pub total: i64,
+    /// The daemon's `pending_count`.
+    #[serde(deserialize_with = "null_as_default")]
+    pub pending_count: i64,
+    /// The daemon's `syncing_count`.
+    #[serde(deserialize_with = "null_as_default")]
+    pub syncing_count: i64,
+    /// The daemon's `retrying_count`.
+    #[serde(deserialize_with = "null_as_default")]
+    pub retrying_count: i64,
+    /// The daemon's `synced_count`.
+    #[serde(deserialize_with = "null_as_default")]
+    pub synced_count: i64,
+    /// The daemon's `waiting_count`.
+    #[serde(deserialize_with = "null_as_default")]
+    pub waiting_count: i64,
+    /// The daemon's `offloading_count`.
+    #[serde(deserialize_with = "null_as_default")]
+    pub offloading_count: i64,
+    /// The daemon's `offloaded_count`.
+    #[serde(deserialize_with = "null_as_default")]
+    pub offloaded_count: i64,
+    /// The daemon's `stopped_count`.
+    #[serde(deserialize_with = "null_as_default")]
+    pub stopped_count: i64,
+    /// The daemon's `conflicted_count`.
+    #[serde(deserialize_with = "null_as_default")]
+    pub conflicted_count: i64,
+    /// The daemon's `error_count`.
+    #[serde(deserialize_with = "null_as_default")]
+    pub error_count: i64,
+}

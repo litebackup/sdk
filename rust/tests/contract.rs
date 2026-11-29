@@ -156,6 +156,7 @@ async fn invoke(client: &Client, operation: &str, args: &Map<String, Value>) -> 
             options.limit = args.count("limit");
             to_json(client.events().page(options).await?)
         }
+        "session.summary" => to_json(client.session().summary().await?),
         "session.status" => to_json(client.session().status(page_options(&args)).await?),
         "session.shutdown" => {
             let mut options = ShutdownOptions::default();

@@ -18,8 +18,9 @@ export async function handler(): Promise<void> { // vocabulary:allow the name th
 Each fresh invocation joins with a temporary identity scoped by the token.
 A running job renews its 15-minute credential. Completion or cancellation
 releases the writer lease and retires the identity. After forced termination,
-lease and credential expiry allow another job to proceed. Active jobs count
-toward the machine limit until retirement or expiry. Each job consumes one token use, including jobs interrupted by a crash. Jobs writing the same name concurrently receive
+lease and credential expiry allow another job to proceed. No plan limits machines.
+Each job consumes one token use, including jobs interrupted by a crash. Jobs
+writing the same name concurrently receive
 `busy`. A worker with an existing joined session can reuse its identity.
 
 Continuous backup needs a process and local storage that survive between

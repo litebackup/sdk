@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.10.0
+
+The SDKs require litebackup client 1.10.0 and refuse an older one with
+`daemon_unsupported`; the client refuses an SDK older than 1.10.0 with
+426 `sdk_unsupported`. Upgrade the server, clients, and SDKs together, to
+protocol 6; data, buckets, and client state from 1.9.0 carry over.
+
+- `session.summary()` (`StatusSummary` in Go) returns `total` and a count
+  for every database state, including zeros, without paging through status.
+
 ## 1.9.0
 
 The SDKs require litebackup client 1.9.0 and refuse an older one with

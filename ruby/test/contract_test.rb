@@ -51,6 +51,8 @@ module ContractFixtures
     positional = []
     time = ->(text) { Time.iso8601(text) }
     case operation
+    when "session.summary"
+      # No arguments.
     when "session.status"
       pass_keywords.call("after", "limit")
     when "databases.page"
@@ -132,7 +134,7 @@ module ContractDaemons
     super
   end
 
-  def start_daemon(client_version: "1.9.0", &reply)
+  def start_daemon(client_version: "1.10.0", &reply)
     daemon = ContractDaemon.new(client_version: client_version, &reply)
     @daemons << daemon
     daemon

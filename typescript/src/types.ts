@@ -36,6 +36,7 @@ export type SyncedState = Camelize<Schemas["SyncedState"]>;
 export type ArchivedVersion = Camelize<Schemas["ArchivedVersion"]>;
 export type DatabaseStatus = Camelize<Schemas["DatabaseStatus"]>;
 export type DatabaseStatusList = Camelize<Schemas["DatabaseStatusList"]>;
+export type StatusSummary = Camelize<Schemas["StatusSummary"]>;
 export type Status = Camelize<Schemas["Status"]>;
 export type StopBackupResult = Camelize<Schemas["StopBackupResult"]>;
 export type RestorableVersion = Camelize<Schemas["RestorableVersion"]>;
@@ -59,10 +60,10 @@ export type DrainFailure = Camelize<Schemas["DrainFailure"]>;
 export type ShutdownResult = Camelize<Schemas["ShutdownResult"]>;
 
 /** The SDK version sent with every call. */
-export const sdkVersion = "1.9.0";
+export const sdkVersion = "1.10.0";
 
 /** The oldest daemon this SDK talks to; connecting to an older one fails with daemon_unsupported. */
-export const minimumDaemonVersion = "1.9.0";
+export const minimumDaemonVersion = "1.10.0";
 
 /** Codes the SDK raises itself, with status 0, and the daemon codes worth matching. Other daemon codes are kept verbatim. */
 export const ErrorCode = {

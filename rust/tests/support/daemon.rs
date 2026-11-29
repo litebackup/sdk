@@ -161,7 +161,7 @@ impl FakeDaemon {
             answers: answers.into_iter().map(|answer| (answer, 0)).collect(),
             received: Vec::new(),
             connections: 0,
-            client_version: Some(litebackup::VERSION.to_owned()),
+            client_version: Some(litebackup::MINIMUM_DAEMON_VERSION.to_owned()),
         }));
         let server_state = Arc::clone(&state);
         let server = tokio::spawn(async move {

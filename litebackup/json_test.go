@@ -20,7 +20,7 @@ func TestResponseJSONNames(t *testing.T) {
 		{name: "duplicate", document: `{"name":"main","name":"second"}`, invalid: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			version := SDKVersion
+			version := MinimumDaemonVersion
 			daemon := newMemoryContractDaemon(
 				t, &version,
 				func(receivedRequest) (int, string, []byte) {
