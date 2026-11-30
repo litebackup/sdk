@@ -74,7 +74,7 @@ machine** and copy the join token.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/console-dark.png">
-  <img src="docs/assets/console.png" alt="Litebackup console showing that backups are healthy, the number of databases, and their count over the last day">
+  <img src="docs/assets/console.png" alt="Litebackup console listing customer databases, each synced and backed up, with its version, size, writer, and last change">
 </picture>
 
 <sub>[Server setup and sizing](docs/litebackup-server.md) · [Bucket providers](docs/sqlite-cloud-backup.md) · <a href="https://cloud.digitalocean.com/droplets/new?image=debian-13-x64&amp;refcode=13cb93d1ec16">Create a Debian 13 Droplet on DigitalOcean</a> (referral link)</sub>
