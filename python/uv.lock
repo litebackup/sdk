@@ -381,7 +381,7 @@ wheels = [
 
 [[package]]
 name = "litebackup"
-version = "1.11.1"
+version = "1.12.0"
 source = { editable = "." }
 dependencies = [
     { name = "h11" },

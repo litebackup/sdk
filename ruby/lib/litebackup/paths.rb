@@ -12,7 +12,7 @@ module Litebackup
   module Paths
     DEFAULT_SESSION = "default"
     SESSION_PATTERN = /\A[a-z0-9][a-z0-9._-]*\z/
-    SERVICE_FORMAT = "1.11.0"
+    SERVICE_FORMAT = "1.12.0"
 
     module_function
 

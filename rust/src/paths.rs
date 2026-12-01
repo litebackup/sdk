@@ -17,7 +17,7 @@ pub(crate) fn user_id() -> u32 {
 }
 
 /// The only format of a service install this SDK reads.
-const SERVICE_FORMAT: &str = "1.11.0";
+const SERVICE_FORMAT: &str = "1.12.0";
 
 /// The runtime directory and user ID a service configuration file names, or
 /// `None` when there is none. A file of any other format is refused, so a
@@ -153,11 +153,11 @@ mod tests {
     fn service_files_hold_the_session_socket() {
         let (directory, system, service) = service_files();
         let environment = Environment::from_variables([("HOME", directory.path())]);
-        std::fs::write(&service, r#"{"format":"1.11.0","runtime_directory":"/var/run/litebackup-user"}"#)
+        std::fs::write(&service, r#"{"format":"1.12.0","runtime_directory":"/var/run/litebackup-user"}"#)
             .expect("write");
         let resolved = session_socket_with(Some("web"), &environment, &system).expect("user service");
         assert_eq!(resolved.1, PathBuf::from("/var/run/litebackup-user/web/client.sock"));
-        let content = format!(r#"{{"format":"1.11.0","uid":{},"runtime_directory":"/run/litebackup"}}"#, user_id());
+        let content = format!(r#"{{"format":"1.12.0","uid":{},"runtime_directory":"/run/litebackup"}}"#, user_id());
         std::fs::write(&system, content).expect("write");
         let resolved = session_socket_with(Some("web"), &environment, &system).expect("system service");
         assert_eq!(resolved.1, PathBuf::from("/run/litebackup/web/client.sock"));
@@ -172,13 +172,13 @@ mod tests {
             for content in [
                 r#"{"runtime_directory":"/run/litebackup"}"#,
                 r#"{"format":"1.10.0","uid":0,"runtime_directory":"/run/litebackup"}"#,
-                r#"{"format":"1.11.0"}"#,
+                r#"{"format":"1.12.0"}"#,
                 "not JSON",
             ] {
                 std::fs::write(path, content).expect("write");
                 let error = session_socket_with(None, &environment, &system).expect_err(content);
                 assert_eq!(error.code(), "invalid_argument");
-                assert!(error.message().contains("start a fresh installation of 1.11.0"), "{error}");
+                assert!(error.message().contains("start a fresh installation of 1.12.0"), "{error}");
             }
             std::fs::remove_file(path).expect("remove");
         }

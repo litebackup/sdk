@@ -174,7 +174,7 @@ Every call sends `Litebackup-SDK-Version: <language>/<version>`, such as
 
 Connecting sends `GET /v1/status/show?limit=1`. When the answer's
 `Litebackup-Client-Version` is missing or older than the SDK's minimum
-daemon version (1.11.0), the connect fails with `daemon_unsupported`. The
+daemon version (1.12.0), the connect fails with `daemon_unsupported`. The
 message names both versions and, in the same words in every SDK
 (`version/older.json`), requires a fresh installation on the server and all
 clients, with new state directories and an empty prefix for each bucket.

@@ -14,7 +14,7 @@ from .errors import invalid_argument
 DEFAULT_SESSION = "default"
 SYSTEM_CONFIGURATION_PATH = "/etc/litebackup/client.json"
 """Records a ``litebackup install service`` install; root and the service's user use its socket."""
-_SERVICE_FORMAT = "1.11.0"
+_SERVICE_FORMAT = "1.12.0"
 _SESSION_PATTERN = re.compile(r"[a-z0-9][a-z0-9._-]*")
 
 

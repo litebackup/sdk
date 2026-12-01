@@ -1,5 +1,5 @@
 {
   "description": "The minimum daemon version is accepted.",
-  "client_version": "1.11.0",
+  "client_version": "1.12.0",
   "accepted": true
 }

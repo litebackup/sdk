@@ -68,7 +68,7 @@ end
 STATUS_ANSWER = ContractDaemon::STATUS_BODY
 
 def write_answer(connection, body, headers = {})
-  head = ["HTTP/1.1 200 OK", "Litebackup-Client-Version: 1.11.0", "Content-Type: application/json"]
+  head = ["HTTP/1.1 200 OK", "Litebackup-Client-Version: 1.12.0", "Content-Type: application/json"]
   head += headers.map { |name, value| "#{name}: #{value}" }
   head << "Content-Length: #{body.bytesize}" unless headers.key?("Transfer-Encoding")
   connection.write("#{head.join("\r\n")}\r\n\r\n#{body}")
@@ -525,12 +525,12 @@ class LaunchTest < Minitest::Test
     service = File.join(@working_directory, ".config", "litebackup")
     FileUtils.mkdir_p(service)
     File.write(File.join(service, "service.json"),
-               JSON.generate("format" => "1.11.0", "runtime_directory" => "/var/run/litebackup-user"))
+               JSON.generate("format" => "1.12.0", "runtime_directory" => "/var/run/litebackup-user"))
     assert_equal("/var/run/litebackup-user/web/client.sock",
                  Litebackup::Paths.session_socket("web", { "HOME" => @working_directory }, missing).last)
     system = File.join(@working_directory, "system.json")
     File.write(system,
-               JSON.generate("format" => "1.11.0", "uid" => Process.uid, "runtime_directory" => "/run/litebackup"))
+               JSON.generate("format" => "1.12.0", "uid" => Process.uid, "runtime_directory" => "/run/litebackup"))
     assert_equal("/run/litebackup/web/client.sock",
                  Litebackup::Paths.session_socket("web", { "HOME" => @working_directory }, system).last)
     assert_raises(Litebackup::Error) { Litebackup::Paths.session_socket("Bad Name", {}, missing) }
@@ -543,11 +543,11 @@ class LaunchTest < Minitest::Test
     environment = { "HOME" => @working_directory, "XDG_RUNTIME_DIR" => @working_directory }
     [system, service].each do |path|
       ['{"runtime_directory":"/run/litebackup"}', '{"format":"1.10.0","uid":0,"runtime_directory":"/run/litebackup"}',
-       '{"format":"1.11.0"}', "not JSON"].each do |content|
+       '{"format":"1.12.0"}', "not JSON"].each do |content|
         File.write(path, content)
         error = assert_raises(Litebackup::Error) { Litebackup::Paths.session_socket(nil, environment, system) }
         assert_equal("invalid_argument", error.code)
-        assert_includes(error.message, "start a fresh installation of 1.11.0")
+        assert_includes(error.message, "start a fresh installation of 1.12.0")
       end
       File.delete(path)
     end

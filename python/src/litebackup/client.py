@@ -137,7 +137,7 @@ class Litebackup:
             raise _closed_error()
 
     def connect(self) -> None:
-        """Connects, starting the daemon when needed; fails with daemon_unsupported for a daemon older than 1.11.0."""
+        """Connects, starting the daemon when needed; fails with daemon_unsupported for a daemon older than 1.12.0."""
         self._ensure_open()
         with self._connect_lock:
             if self._connected:
@@ -629,7 +629,7 @@ class AsyncLitebackup:
             raise _closed_error()
 
     async def connect(self) -> None:
-        """Connects, starting the daemon when needed; fails with daemon_unsupported for a daemon older than 1.11.0."""
+        """Connects, starting the daemon when needed; fails with daemon_unsupported for a daemon older than 1.12.0."""
         self._ensure_open()
         if self._connect_lock is None:
             self._connect_lock = asyncio.Lock()

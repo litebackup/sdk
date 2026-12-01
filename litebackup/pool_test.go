@@ -34,7 +34,7 @@ type leaseDaemon struct {
 func newLeaseDaemon(t *testing.T, status map[string]any) *leaseDaemon {
 	t.Helper()
 	daemon := &leaseDaemon{steps: &scopeSteps{}, status: status}
-	version := "1.11.0"
+	version := "1.12.0"
 	daemon.contractDaemon = newMemoryContractDaemon(t, &version, daemon.answer)
 	return daemon
 }

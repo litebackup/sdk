@@ -319,7 +319,7 @@ final class ClientTest extends DaemonTestCase
                 [
                     '{"runtime_directory":"/run/litebackup"}',
                     '{"format":"1.10.0","uid":0,"runtime_directory":"/run/litebackup"}',
-                    '{"format":"1.11.0"}',
+                    '{"format":"1.12.0"}',
                     'not JSON',
                 ] as $content
             ) {
@@ -329,7 +329,7 @@ final class ClientTest extends DaemonTestCase
                     self::fail($path . ' holding ' . $content . ' was accepted');
                 } catch (LitebackupError $error) {
                     self::assertSame(ErrorCode::INVALID_ARGUMENT, $error->errorCode);
-                    self::assertStringContainsString('start a fresh installation of 1.11.0', $error->getMessage());
+                    self::assertStringContainsString('start a fresh installation of 1.12.0', $error->getMessage());
                 }
             }
             unlink($path);
@@ -353,11 +353,11 @@ final class ClientTest extends DaemonTestCase
         }
         $service = $this->workingDirectory . '/.config/litebackup/service.json';
         mkdir(dirname($service), 0o700, true);
-        file_put_contents($service, '{"format":"1.11.0","runtime_directory":"/var/run/litebackup-user"}');
+        file_put_contents($service, '{"format":"1.12.0","runtime_directory":"/var/run/litebackup-user"}');
         $environment = ['HOME' => $this->workingDirectory];
         $system = $this->workingDirectory . '/client.json';
         self::assertSame('/var/run/litebackup-user/web/client.sock', Paths::sessionSocket('web', $environment, $system)[1]);
-        file_put_contents($system, json_encode(['format' => '1.11.0', 'uid' => Paths::userID(), 'runtime_directory' => '/run/litebackup']));
+        file_put_contents($system, json_encode(['format' => '1.12.0', 'uid' => Paths::userID(), 'runtime_directory' => '/run/litebackup']));
         self::assertSame('/run/litebackup/web/client.sock', Paths::sessionSocket('web', $environment, $system)[1]);
         unlink($system);
         unlink($service);

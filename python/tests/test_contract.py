@@ -194,7 +194,7 @@ def daemons() -> Iterator[list[ContractDaemon]]:
 
 
 def start_daemon(
-    daemons: list[ContractDaemon], reply: Callable[[Received], Reply], client_version: str | None = "1.11.0"
+    daemons: list[ContractDaemon], reply: Callable[[Received], Reply], client_version: str | None = "1.12.0"
 ) -> ContractDaemon:
     daemon = ContractDaemon(reply, client_version)
     daemons.append(daemon)

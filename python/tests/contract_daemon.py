@@ -31,7 +31,7 @@ class Received:
 
 Reply = tuple[int, str, bytes] | tuple[int, str, bytes, dict[str, str]]
 STATUS_BODY = (
-    b'{"session":"contract","server":"http://example","client_version":"1.11.0","session_id":"s","watch":"inotify","databases":[]}'
+    b'{"session":"contract","server":"http://example","client_version":"1.12.0","session_id":"s","watch":"inotify","databases":[]}'
 )
 
 
@@ -43,7 +43,7 @@ class _Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
 class ContractDaemon:
     """Answers the connect probe itself and hands every other request to reply."""
 
-    def __init__(self, reply: Callable[[Received], Reply], client_version: str | None = "1.11.0") -> None:
+    def __init__(self, reply: Callable[[Received], Reply], client_version: str | None = "1.12.0") -> None:
         self.directory = tempfile.mkdtemp(prefix="lbp-")
         self.socket_path = os.path.join(self.directory, "client.sock")
         self.received: list[Received] = []

@@ -155,7 +155,7 @@ func (d *contractDaemon) ServeHTTP(writer http.ResponseWriter, request *http.Req
 		_, _ = writer.Write(
 			[]byte(
 				"{\"session\":\"contract\",\"server\":\"http://example\",\"" +
-					"client_version\":\"1.11.0\",\"session_id\":\"s\",\"watch\":" +
+					"client_version\":\"1.12.0\",\"session_id\":\"s\",\"watch\":" +
 					"\"inotify\",\"databases\":[]}",
 			),
 		)
@@ -566,7 +566,7 @@ func TestContractRequests(t *testing.T) {
 			cwd := contractDirectory(t)
 			t.Chdir(cwd)
 			fixture := contractFixtures[requestFixture](t, "requests", cwd)[name]
-			version := "1.11.0"
+			version := "1.12.0"
 			daemon := newContractDaemon(t, &version, func(receivedRequest) (int, string, []byte) {
 				return http.StatusOK, "application/json", fixture.Response
 			})
@@ -622,7 +622,7 @@ func TestContractErrors(t *testing.T) {
 	}
 	for name, fixture := range contractFixtures[errorFixture](t, "errors", "/") {
 		t.Run(name, func(t *testing.T) {
-			version := "1.11.0"
+			version := "1.12.0"
 			daemon := newContractDaemon(t, &version, func(receivedRequest) (int, string, []byte) {
 				return fixture.Response.Status, fixture.Response.ContentType, []byte(
 					fixture.Response.Body,
@@ -709,7 +709,7 @@ func exchangeDaemon(t *testing.T, exchanges []contractExchange) *contractDaemon 
 	t.Helper()
 	var mutex sync.Mutex
 	next := 0
-	version := "1.11.0"
+	version := "1.12.0"
 	return newContractDaemon(t, &version, func(received receivedRequest) (int, string, []byte) {
 		mutex.Lock()
 		defer mutex.Unlock()
@@ -945,7 +945,7 @@ func TestContractLifecycle(t *testing.T) {
 					failing[step] = true
 				}
 				steps := &scopeSteps{}
-				version := "1.11.0"
+				version := "1.12.0"
 				daemon := newMemoryContractDaemon(
 					t,
 					&version,

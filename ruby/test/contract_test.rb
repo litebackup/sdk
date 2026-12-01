@@ -134,7 +134,7 @@ module ContractDaemons
     super
   end
 
-  def start_daemon(client_version: "1.11.0", &reply)
+  def start_daemon(client_version: "1.12.0", &reply)
     daemon = ContractDaemon.new(client_version: client_version, &reply)
     @daemons << daemon
     daemon

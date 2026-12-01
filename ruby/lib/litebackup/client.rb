@@ -117,7 +117,7 @@ module Litebackup
     end
 
     # Connects, starting the daemon when needed; fails with daemon_unsupported
-    # for a daemon older than 1.11.0.
+    # for a daemon older than 1.12.0.
     def connect
       ensure_open
       @connect_lock.synchronize do

@@ -4,11 +4,11 @@
   "response": {
     "status": 426,
     "content_type": "application/json",
-    "body": "{\"code\":\"sdk_unsupported\",\"message\":\"SDK version 1.10.2 is older than the minimum 1.11.0 this client supports; upgrade the SDK\"}"
+    "body": "{\"code\":\"sdk_unsupported\",\"message\":\"SDK version 1.11.1 is older than the minimum 1.12.0 this client supports; upgrade the SDK\"}"
   },
   "expect": {
     "code": "sdk_unsupported",
-    "message": "SDK version 1.10.2 is older than the minimum 1.11.0 this client supports; upgrade the SDK",
+    "message": "SDK version 1.11.1 is older than the minimum 1.12.0 this client supports; upgrade the SDK",
     "status": 426,
     "request_id": null,
     "field": null,

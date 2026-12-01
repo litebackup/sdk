@@ -24,7 +24,7 @@ test("sends the SDK version, converts answers to camelCase, and maps errors", as
   daemon.route("POST /v1/databases/offload", () => [426, "not json"]);
   const litebackup = new Litebackup({ socketPath: daemon.socketPath });
   await litebackup.connect();
-  assert.equal(litebackup.clientVersion, "1.11.0");
+  assert.equal(litebackup.clientVersion, "1.12.0");
 
   const status = await litebackup.databases.get("app/main.db");
   assert.equal(status.syncedServer.version, 3);
@@ -44,7 +44,7 @@ test("sends the SDK version, converts answers to camelCase, and maps errors", as
   for (const request of daemon.requests) {
     assert.equal(request.headers["litebackup-sdk-version"], `typescript/${sdkVersion}`);
   }
-  assert.equal(sdkVersion, "1.11.1");
+  assert.equal(sdkVersion, "1.12.0");
 });
 
 test("a GET that finds its connection closed is sent once more on a new one", async (t) => {
@@ -834,7 +834,7 @@ test("resolves the service socket where litebackup install service ran", async (
   const configurationPath = join(directory, "client.json");
   const environment = { XDG_RUNTIME_DIR: join(directory, "home"), HOME: join(directory, "user") };
   assert.equal(sessionSocket(undefined, environment, configurationPath).socketPath, join(directory, "home", "litebackup", "default", "client.sock"));
-  await writeFile(configurationPath, JSON.stringify({ format: "1.11.0", user: "app", uid: userInfo().uid, state_directory: "/var/lib/litebackup-client", runtime_directory: join(directory, "run") }));
+  await writeFile(configurationPath, JSON.stringify({ format: "1.12.0", user: "app", uid: userInfo().uid, state_directory: "/var/lib/litebackup-client", runtime_directory: join(directory, "run") }));
   assert.equal(sessionSocket("reports", environment, configurationPath).socketPath, join(directory, "run", "reports", "client.sock"));
   assert.throws(() => sessionSocket("Bad Name", environment, configurationPath));
 });
@@ -844,7 +844,7 @@ test("resolves a user service socket from its service file, whatever the environ
   t.after(() => rm(directory, { recursive: true, force: true }));
   const serviceFile = join(directory, ".config", "litebackup", "service.json");
   await mkdir(dirname(serviceFile), { recursive: true });
-  await writeFile(serviceFile, JSON.stringify({ format: "1.11.0", session: "default", state_directory: "/var/lib/app/state/litebackup", runtime_directory: "/run/user/1000/litebackup" }));
+  await writeFile(serviceFile, JSON.stringify({ format: "1.12.0", session: "default", state_directory: "/var/lib/app/state/litebackup", runtime_directory: "/run/user/1000/litebackup" }));
   const environment = { HOME: directory };
   const configurationPath = join(directory, "client.json");
   assert.equal(sessionSocket(undefined, environment, configurationPath).socketPath, "/run/user/1000/litebackup/default/client.sock");
@@ -861,10 +861,10 @@ test("refuses a service file of another format before choosing a socket", async 
   await mkdir(dirname(serviceFile), { recursive: true });
   const environment = { HOME: directory, XDG_RUNTIME_DIR: directory };
   for (const path of [configurationPath, serviceFile]) {
-    for (const content of ['{"runtime_directory":"/run/litebackup"}', '{"format":"1.10.0","uid":0,"runtime_directory":"/run/litebackup"}', '{"format":"1.11.0"}', "null", "not JSON"]) {
+    for (const content of ['{"runtime_directory":"/run/litebackup"}', '{"format":"1.10.0","uid":0,"runtime_directory":"/run/litebackup"}', '{"format":"1.12.0"}', "null", "not JSON"]) {
       await writeFile(path, content);
       assert.throws(() => sessionSocket(undefined, environment, configurationPath), (error: unknown) => {
-        return error instanceof LitebackupError && error.code === "invalid_argument" && error.message.includes("start a fresh installation of 1.11.0");
+        return error instanceof LitebackupError && error.code === "invalid_argument" && error.message.includes("start a fresh installation of 1.12.0");
       });
     }
     await rm(path);

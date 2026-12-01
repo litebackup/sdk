@@ -42,7 +42,7 @@ const (
 var SystemConfigurationPath = "/etc/litebackup/client.json"
 
 // serviceFormat is the only format of a service install this SDK reads.
-const serviceFormat = "1.11.0"
+const serviceFormat = "1.12.0"
 
 // serviceConfiguration is the part of a service install the SDK reads: the
 // system's, or this user's ~/.config/litebackup/service.json.

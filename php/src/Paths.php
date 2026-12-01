@@ -11,7 +11,7 @@ final class Paths
     public const SYSTEM_CONFIGURATION_PATH = '/etc/litebackup/client.json';
     public const DEFAULT_SESSION = 'default';
     private const SESSION_PATTERN = '/\A[a-z0-9][a-z0-9._-]*\z/';
-    private const SERVICE_FORMAT = '1.11.0';
+    private const SERVICE_FORMAT = '1.12.0';
 
     /**
      * The runtime directory and uid a service configuration file names, or

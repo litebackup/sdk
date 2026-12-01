@@ -159,7 +159,7 @@ def check_daemon_version(client_version: str, session: str | None) -> None:
         f"Upgrade the server and all clients together. First stop the daemon with `{drain}`, "
         "or stop the service if `litebackup install service` runs it; "
         "use fresh client state, a new server data directory and a new, empty bucket; "
-        "then install litebackup 1.11.0 on the server and all clients "
+        "then install litebackup 1.12.0 on the server and all clients "
         "and restart them",
     )
 

@@ -256,7 +256,7 @@ pub(crate) fn check_daemon_version(client_version: &str, session: Option<&str>) 
              Upgrade the server and all clients together. First stop the daemon with `{drain}`, \
              or stop the service if `litebackup install service` runs it; \
              use fresh client state, a new server data directory and a new, empty bucket; \
-             then install litebackup 1.11.0 on the server and all clients \
+             then install litebackup 1.12.0 on the server and all clients \
              and restart them"
         ),
     ))
@@ -348,7 +348,7 @@ mod tests {
 
     #[test]
     fn versions_compare_numbers_and_ignore_suffixes() {
-        assert_eq!(compare_versions("1.11.0", "1.9.9"), Ordering::Greater);
+        assert_eq!(compare_versions("1.12.0", "1.9.9"), Ordering::Greater);
         assert_eq!(compare_versions("1.1.0-rc.1", "1.1.0"), Ordering::Equal);
         assert_eq!(compare_versions("1.1", "1.1.0"), Ordering::Equal);
         assert_eq!(compare_versions("1.x.0", "1.0.0"), Ordering::Equal);

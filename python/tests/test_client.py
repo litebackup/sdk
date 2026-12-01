@@ -62,7 +62,7 @@ def test_requests_reuse_one_connection() -> None:
         with Litebackup(socket_path=daemon.socket_path) as client:
             for _ in range(5):
                 assert client.rules.list() == []
-            assert client.client_version == "1.11.0"
+            assert client.client_version == "1.12.0"
         assert len(connections) == 1
     finally:
         daemon.close()
@@ -190,10 +190,10 @@ def test_session_sockets(tmp_path: Path) -> None:
     assert session_socket(None, {"LITEBACKUP_SESSION": "jobs", "XDG_RUNTIME_DIR": "/r", "HOME": str(tmp_path)}, missing)[0] == "jobs"
     service = tmp_path / ".config" / "litebackup"
     service.mkdir(parents=True)
-    (service / "service.json").write_text(json.dumps({"format": "1.11.0", "runtime_directory": "/var/run/litebackup-user"}))
+    (service / "service.json").write_text(json.dumps({"format": "1.12.0", "runtime_directory": "/var/run/litebackup-user"}))
     assert session_socket("web", {"HOME": str(tmp_path)}, missing)[1] == "/var/run/litebackup-user/web/client.sock"
     system = tmp_path / "client.json"
-    system.write_text(json.dumps({"format": "1.11.0", "uid": os.getuid(), "runtime_directory": "/run/litebackup"}))
+    system.write_text(json.dumps({"format": "1.12.0", "uid": os.getuid(), "runtime_directory": "/run/litebackup"}))
     assert session_socket("web", {"HOME": str(tmp_path)}, str(system))[1] == "/run/litebackup/web/client.sock"
     with pytest.raises(LitebackupError):
         session_socket("Bad Name", {}, missing)
@@ -204,7 +204,7 @@ def test_session_sockets(tmp_path: Path) -> None:
     [
         '{"runtime_directory": "/run/litebackup"}',
         '{"format": "1.10.0", "uid": 0, "runtime_directory": "/run/litebackup"}',
-        '{"format": "1.11.0"}',
+        '{"format": "1.12.0"}',
         "not JSON",
     ],
 )
@@ -215,7 +215,7 @@ def test_unsupported_service_format(tmp_path: Path, content: str, system: bool) 
     path = tmp_path / "client.json" if system else service
     path.write_text(content)
     environment = {"HOME": str(tmp_path), "XDG_RUNTIME_DIR": str(tmp_path)}
-    with pytest.raises(LitebackupError, match=r"start a fresh installation of 1\.11\.0") as raised:
+    with pytest.raises(LitebackupError, match=r"start a fresh installation of 1\.12\.0") as raised:
         session_socket(None, environment, str(tmp_path / "client.json"))
     assert raised.value.code == "invalid_argument"
 

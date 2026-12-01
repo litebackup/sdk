@@ -13,7 +13,7 @@ export const systemConfigurationPath = "/etc/litebackup/client.json";
 const sessionPattern = /^[a-z0-9][a-z0-9._-]*$/;
 
 /** The only format of a service install this SDK reads. */
-const serviceFormat = "1.11.0";
+const serviceFormat = "1.12.0";
 
 /** A service install: who runs it, if the system's, and where its sessions live. */
 interface ServiceConfiguration {
