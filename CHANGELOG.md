@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.14.0
+
+- **Bundled CLI.** Includes Litebackup 1.14.0 with the optional machine-wide Live SQL setting.
+
 ## 1.13.0
 
 - **Bundled CLI.** The SDK packages include Litebackup 1.13.0 on supported platforms.

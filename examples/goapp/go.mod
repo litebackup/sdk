@@ -5,7 +5,7 @@ go 1.27
 toolchain go1.27.4
 
 require (
-	github.com/litebackup/sdk v1.13.0
+	github.com/litebackup/sdk v1.14.0
 	modernc.org/sqlite v1.62.0
 )
 
