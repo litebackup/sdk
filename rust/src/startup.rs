@@ -60,7 +60,7 @@ fn memory_database(path: &Path) -> bool {
 /// # Errors
 ///
 /// `rule_exists` for a path saved with other settings, with the saved rule in
-/// `details()["rule"]`, and `invalid_argument` for a memory database or a
+/// `attributes()["rule"]`, and `invalid_argument` for a memory database or a
 /// missing directory; each names the database.
 pub async fn register_backups(client: &Client, backups: &[DatabaseBackup]) -> Result<Vec<BackupRule>> {
     let mut rules = Vec::with_capacity(backups.len());
@@ -78,7 +78,7 @@ pub async fn register_backups(client: &Client, backups: &[DatabaseBackup]) -> Re
                 .with_status(error.status())
                 .with_request_id(error.request_id().map(str::to_owned))
                 .with_field(error.field().map(str::to_owned))
-                .with_details(error.details().clone())
+                .with_attributes(error.attributes().clone())
                 .with_source(error)
         })?;
         rules.push(rule);

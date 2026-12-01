@@ -192,5 +192,5 @@ async fn startup_denies_memory_databases_missing_directories_and_changed_rules()
     let changed = register_backups(&client, &[DatabaseBackup::new(&path)]).await.expect_err("changed settings");
     assert_eq!((changed.code(), changed.status()), (ErrorCode::RULE_EXISTS, 409));
     assert!(changed.message().contains(&path.display().to_string()), "{changed}");
-    assert_eq!(changed.details()["rule"]["id"], "01a1-rule");
+    assert_eq!(changed.attributes()["rule"]["id"], "01a1-rule");
 }

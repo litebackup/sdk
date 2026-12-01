@@ -135,7 +135,7 @@ final class IntegrationsTest extends DaemonTestCase
             self::fail('the pool closed');
         } catch (LeaseCleanupError $error) {
             self::assertSame(LeaseCleanupError::STEP_CLOSE, $error->step);
-            self::assertSame(['step' => 'close', 'name' => 'agents/42.sqlite', 'path' => $path, 'acquired' => true], $error->details);
+            self::assertSame(['step' => 'close', 'name' => 'agents/42.sqlite', 'path' => $path, 'acquired' => true], $error->attributes);
             self::assertInstanceOf(LitebackupError::class, $error->getPrevious());
         }
         self::assertSame(['/v1/databases/acquire'], array_column($daemon->requests(), 'path'));

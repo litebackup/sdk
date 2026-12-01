@@ -18,7 +18,7 @@ use Symfony\Component\HttpFoundation\Request;
 final class WorkerBackupsTest extends BundleTestCase
 {
     #[RunInSeparateProcess]
-    public function testAWorkerRegistersOnceWhenItStarts(): void
+    public function testWorkerStartupRegistersOnce(): void
     {
         $daemon = $this->startDaemon([
             FakeDaemon::json(['path' => '/v1/backup-rules/start'], self::savedRule($this->databasePath()), 200, ['uses' => 0]),
@@ -36,7 +36,7 @@ final class WorkerBackupsTest extends BundleTestCase
     }
 
     #[RunInSeparateProcess]
-    public function testAWorkerStopsWhenRegistrationFails(): void
+    public function testRegistrationFailureStopsWorker(): void
     {
         $daemon = $this->startDaemon([]);
         $kernel = $this->bootApp(['socket_path' => $daemon->socketPath, 'connections' => ['missing' => null]]);

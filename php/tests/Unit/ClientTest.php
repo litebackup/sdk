@@ -308,6 +308,34 @@ final class ClientTest extends DaemonTestCase
         }
     }
 
+    public function testUnsupportedServiceFormat(): void
+    {
+        $system = $this->workingDirectory . '/client.json';
+        $service = $this->workingDirectory . '/.config/litebackup/service.json';
+        mkdir(dirname($service), 0o700, true);
+        $environment = ['HOME' => $this->workingDirectory, 'XDG_RUNTIME_DIR' => $this->workingDirectory];
+        foreach ([$system, $service] as $path) {
+            foreach (
+                [
+                    '{"runtime_directory":"/run/litebackup"}',
+                    '{"format":"1.10.0","uid":0,"runtime_directory":"/run/litebackup"}',
+                    '{"format":"1.11.0"}',
+                    'not JSON',
+                ] as $content
+            ) {
+                file_put_contents($path, $content);
+                try {
+                    Paths::sessionSocket(null, $environment, $system);
+                    self::fail($path . ' holding ' . $content . ' was accepted');
+                } catch (LitebackupError $error) {
+                    self::assertSame(ErrorCode::INVALID_ARGUMENT, $error->errorCode);
+                    self::assertStringContainsString('start a fresh installation of 1.11.0', $error->getMessage());
+                }
+            }
+            unlink($path);
+        }
+    }
+
     public function testSessionSocketsAndTheirChecks(): void
     {
         [$session, $socket] = Paths::sessionSocket(null, ['XDG_RUNTIME_DIR' => '/run/user/7', 'HOME' => $this->workingDirectory]);
@@ -323,6 +351,16 @@ final class ClientTest extends DaemonTestCase
         } catch (LitebackupError $error) {
             self::assertSame(ErrorCode::INVALID_ARGUMENT, $error->errorCode);
         }
+        $service = $this->workingDirectory . '/.config/litebackup/service.json';
+        mkdir(dirname($service), 0o700, true);
+        file_put_contents($service, '{"format":"1.11.0","runtime_directory":"/var/run/litebackup-user"}');
+        $environment = ['HOME' => $this->workingDirectory];
+        $system = $this->workingDirectory . '/client.json';
+        self::assertSame('/var/run/litebackup-user/web/client.sock', Paths::sessionSocket('web', $environment, $system)[1]);
+        file_put_contents($system, json_encode(['format' => '1.11.0', 'uid' => Paths::userID(), 'runtime_directory' => '/run/litebackup']));
+        self::assertSame('/run/litebackup/web/client.sock', Paths::sessionSocket('web', $environment, $system)[1]);
+        unlink($system);
+        unlink($service);
         $shared = $this->workingDirectory . '/shared';
         mkdir($shared, 0o777);
         chmod($shared, 0o777);

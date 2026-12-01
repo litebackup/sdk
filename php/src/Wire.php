@@ -104,7 +104,7 @@ final class Wire
      * or http_<status> with the text. For any JSON object, with a code or
      * without one, the request ID is the object's request_id, or else the
      * header's, and the field is the object's field; an empty one is none.
-     * Members whose value is null stay out of details.
+     * Members whose value is null stay out of attributes.
      */
     public static function responseError(int $status, string $body, ?string $headerRequestId = null): LitebackupError
     {
@@ -137,13 +137,13 @@ final class Wire
                 $field,
             );
         }
-        $details = [];
-        foreach ($decoded as $detail => $value) {
+        $attributes = [];
+        foreach ($decoded as $name => $value) {
             if ($value !== null) {
-                $details[(string) $detail] = $value;
+                $attributes[(string) $name] = $value;
             }
         }
-        return new LitebackupError($code, is_string($message) ? $message : '', $status, $details, null, $requestId, $field);
+        return new LitebackupError($code, is_string($message) ? $message : '', $status, $attributes, null, $requestId, $field);
     }
 
     /** The text with invalid UTF-8 replaced, so it can go into an error message. */
@@ -196,8 +196,8 @@ final class Wire
             'the litebackup daemon ' . $reported . ', and this SDK needs ' . Version::MINIMUM_DAEMON_VERSION
             . ' or later. Upgrade the server and all clients together. First stop the daemon with `' . $drain . '`, '
             . 'or stop the service if `litebackup install service` runs it; '
-            . 'releases before 1.9.0 require a new server data directory and a new, empty bucket; '
-            . "then install litebackup 1.10.0 on the server and all clients "
+            . 'use fresh client state, a new server data directory and a new, empty bucket; '
+            . "then install litebackup 1.11.0 on the server and all clients "
             . 'and restart them',
         );
     }

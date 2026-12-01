@@ -329,7 +329,7 @@ async fn error_fixtures_decode_the_daemons_answer() {
         assert_eq!(u64::from(error.status()), expected["status"].as_u64().expect("a status"), "errors/{name}");
         assert_eq!(error.request_id(), expected["request_id"].as_str(), "errors/{name}");
         assert_eq!(error.field(), expected["field"].as_str(), "errors/{name}");
-        assert_eq!(&Value::Object(error.details().clone()), &expected["details"], "errors/{name}");
+        assert_eq!(&Value::Object(error.attributes().clone()), &expected["attributes"], "errors/{name}");
     }
 }
 
@@ -446,7 +446,7 @@ fn state_times_decode() {
 }
 
 #[test]
-fn release_offloaded_says_when_it_removed_the_file() {
+fn release_reports_file_removal_time() {
     let offloaded: ReleaseResult = answer("release-all");
     assert_eq!(offloaded.offloaded, Some(fixture_time("2026-11-15T09:32:00Z")));
     let no_offload: ReleaseResult = answer("release-no-offload");

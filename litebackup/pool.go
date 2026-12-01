@@ -599,7 +599,7 @@ func (p *Pool[DB]) releaseLease(ctx context.Context, entry *poolEntry[DB]) error
 						err,
 						entry.path,
 					),
-					Details: map[string]any{
+					Attributes: map[string]any{
 						"step":     string(LeaseCleanupStepClose),
 						"name":     entry.name,
 						"path":     entry.path,
@@ -638,7 +638,7 @@ func (p *Pool[DB]) releaseLease(ctx context.Context, entry *poolEntry[DB]) error
 					err,
 					entry.path,
 				),
-				Details: map[string]any{
+				Attributes: map[string]any{
 					"step":       string(LeaseCleanupStepRelease),
 					"name":       entry.name,
 					"path":       entry.path,

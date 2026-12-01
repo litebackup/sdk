@@ -45,7 +45,7 @@
         "code": "lease_cleanup_failed",
         "step": "close",
         "cause": "close",
-        "details": {
+        "attributes": {
           "step": "close",
           "name": "agents/42.sqlite",
           "path": "{cwd}/agents/42.sqlite",

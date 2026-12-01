@@ -1,0 +1,30 @@
+# CPU limit for a test command and the Docker containers it starts.
+# Source from a Bash script. Runs on Linux and macOS.
+if [[ -r /proc/self/status ]]; then
+    # Read the inherited affinity. CPU numbers can start above zero and have gaps.
+    # Leave one quarter free. Nested runners share their parent’s CPU set.
+    LITEBACKUP_TEST_CPUS="$(awk -v inherited="${LITEBACKUP_TEST_CPUS:-}" '
+        /^Cpus_allowed_list:/ {
+            count = split($2, ranges, ",")
+            for (i = 1; i <= count; i++) {
+                ends = split(ranges[i], cpu, "-")
+                for (id = cpu[1]; id <= cpu[ends]; id++) ids[++total] = id
+            }
+            limit = ($2 == inherited ? total : int(total * 3 / 4))
+            if (limit < 1) limit = 1
+            for (i = 1; i <= limit; i++)
+                printf "%s%d", (i == 1 ? "" : ","), ids[i]
+        }' /proc/self/status)"
+    taskset --pid --cpu-list "${LITEBACKUP_TEST_CPUS}" "${BASHPID}" > /dev/null
+    LITEBACKUP_TEST_CPUS="$(awk '/^Cpus_allowed_list:/ {print $2}' /proc/self/status)"
+    export LITEBACKUP_TEST_CPUS
+    TEST_DOCKER_CPUS=(--cpuset-cpus "${LITEBACKUP_TEST_CPUS}")
+    TEST_BUILD_CPUS=(--resource "cpuset-cpus=${LITEBACKUP_TEST_CPUS}")
+else
+    # Docker Desktop schedules builds and tests inside its Linux VM.
+    TEST_CPU_COUNT="$(docker info --format '{{.NCPU}}')"
+    TEST_CPU_COUNT=$((TEST_CPU_COUNT * 3 / 4))
+    if [[ "${TEST_CPU_COUNT}" -lt 1 ]]; then TEST_CPU_COUNT=1; fi
+    TEST_DOCKER_CPUS=(--cpus "${TEST_CPU_COUNT}")
+    TEST_BUILD_CPUS=(--resource "cpu-quota=$((TEST_CPU_COUNT * 100000))")
+fi

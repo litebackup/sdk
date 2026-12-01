@@ -4,7 +4,7 @@
         "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
         "This file is @generated automatically"
     ],
-    "content-hash": "9dc4b5858902b96f5a36a32b8eef4bcc",
+    "content-hash": "14270f21fc91dbc16e535542df428774",
     "packages": [
         {
             "name": "brick/math",
@@ -2405,11 +2405,11 @@
         },
         {
             "name": "litebackup/sdk",
-            "version": "1.10.2",
+            "version": "1.11.0",
             "dist": {
                 "type": "path",
                 "url": "../../..",
-                "reference": "ff864cf424b60a54a1e651d88914d68729dce96a"
+                "reference": "8490dffea862d284e40b53db32c9348f010d75a0"
             },
             "require": {
                 "ext-json": "*",
@@ -2474,7 +2474,7 @@
                     "homepage": "https://litebackup.com"
                 }
             ],
-            "description": "Back up, replicate, and restore SQLite databases with Litebackup",
+            "description": "Continuous backups, live read replicas, and automatic failover for SQLite",
             "homepage": "https://litebackup.com/sdk",
             "keywords": [
                 "backup",

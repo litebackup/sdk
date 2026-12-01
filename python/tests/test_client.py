@@ -62,7 +62,7 @@ def test_requests_reuse_one_connection() -> None:
         with Litebackup(socket_path=daemon.socket_path) as client:
             for _ in range(5):
                 assert client.rules.list() == []
-            assert client.client_version == "1.10.0"
+            assert client.client_version == "1.11.0"
         assert len(connections) == 1
     finally:
         daemon.close()
@@ -190,13 +190,34 @@ def test_session_sockets(tmp_path: Path) -> None:
     assert session_socket(None, {"LITEBACKUP_SESSION": "jobs", "XDG_RUNTIME_DIR": "/r", "HOME": str(tmp_path)}, missing)[0] == "jobs"
     service = tmp_path / ".config" / "litebackup"
     service.mkdir(parents=True)
-    (service / "service.json").write_text(json.dumps({"runtime_directory": "/var/run/litebackup-user"}))
+    (service / "service.json").write_text(json.dumps({"format": "1.11.0", "runtime_directory": "/var/run/litebackup-user"}))
     assert session_socket("web", {"HOME": str(tmp_path)}, missing)[1] == "/var/run/litebackup-user/web/client.sock"
     system = tmp_path / "client.json"
-    system.write_text(json.dumps({"uid": os.getuid(), "runtime_directory": "/run/litebackup"}))
+    system.write_text(json.dumps({"format": "1.11.0", "uid": os.getuid(), "runtime_directory": "/run/litebackup"}))
     assert session_socket("web", {"HOME": str(tmp_path)}, str(system))[1] == "/run/litebackup/web/client.sock"
     with pytest.raises(LitebackupError):
         session_socket("Bad Name", {}, missing)
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        '{"runtime_directory": "/run/litebackup"}',
+        '{"format": "1.10.0", "uid": 0, "runtime_directory": "/run/litebackup"}',
+        '{"format": "1.11.0"}',
+        "not JSON",
+    ],
+)
+@pytest.mark.parametrize("system", [True, False])
+def test_unsupported_service_format(tmp_path: Path, content: str, system: bool) -> None:
+    service = tmp_path / ".config" / "litebackup" / "service.json"
+    service.parent.mkdir(parents=True)
+    path = tmp_path / "client.json" if system else service
+    path.write_text(content)
+    environment = {"HOME": str(tmp_path), "XDG_RUNTIME_DIR": str(tmp_path)}
+    with pytest.raises(LitebackupError, match=r"start a fresh installation of 1\.11\.0") as raised:
+        session_socket(None, environment, str(tmp_path / "client.json"))
+    assert raised.value.code == "invalid_argument"
 
 
 CREDENTIAL_ID = "019f6391-ab47-7a60-980f-7027b891bdc7"
@@ -665,7 +686,7 @@ class FailoverDaemon:
 
     def __init__(self) -> None:
         self.page = 0
-        self.stopped_when_stop_arrived: list[bool] = []
+        self.stopped_before_stop_request: list[bool] = []
         self.failover: Any = None
         self.daemon = ContractDaemon(self.reply)
 
@@ -675,7 +696,7 @@ class FailoverDaemon:
             writer = {"name": "app.sqlite", "active": True, "this_machine": True, "writer_machine_label": "a"}
             body: object = {"name": "app.sqlite", "path": "/data/app.sqlite", "role": "origin", "database": database, "writer": writer}
         elif received.path == "/v1/backup-rules/stop":
-            self.stopped_when_stop_arrived.append(bool(self.failover and self.failover.stopped))
+            self.stopped_before_stop_request.append(bool(self.failover and self.failover.stopped))
             body = {"lease_pending": False}
         elif received.query.get("after") == "-1":
             body = {"events": [], "next": 0}
@@ -729,12 +750,12 @@ async def test_failover_stop_turns_off_callbacks_before_the_stop_request() -> No
         async with AsyncLitebackup(socket_path=fake.daemon.socket_path) as async_client:
             fake.failover = await async_client.failovers.start("/data/app.sqlite")
             await fake.failover.stop()
-        assert fake.stopped_when_stop_arrived == [True, True]
+        assert fake.stopped_before_stop_request == [True, True]
     finally:
         fake.daemon.close()
 
 
-async def test_failover_sends_discard_local_only_when_asked() -> None:
+async def test_failover_requires_explicit_discard_local() -> None:
     starts: list[object] = []
 
     class FailoverStartDaemon(FailoverDaemon):
@@ -1136,7 +1157,7 @@ async def test_async_failover_role_the_daemon_does_not_answer_is_unknown_after_t
         fake.close()
 
 
-def test_failover_reads_its_role_again_when_the_log_shows_a_role_change_after_the_role_read() -> None:
+def test_failover_refreshes_role_after_logged_change() -> None:
     fake = RoleDaemon()
     fake.role_read = "replica"
     raced = [
@@ -1163,7 +1184,7 @@ def test_failover_reads_its_role_again_when_the_log_shows_a_role_change_after_th
         fake.close()
 
 
-def test_failover_reads_its_role_again_when_the_log_shows_a_denial_after_the_role_read() -> None:
+def test_failover_refreshes_role_after_logged_denial() -> None:
     fake = RoleDaemon()
     fake.conflicted_from_read = 2
     denial = {"id": 10, "time": "2026-01-01T00:02:00Z", "type": "denied", "message": DENIED_MESSAGE, "name": "app.sqlite"}
@@ -1372,7 +1393,7 @@ async def test_async_once_stops_a_job_past_its_deadline(tmp_path: Path, monkeypa
     assert time.monotonic() - started < 5
 
 
-async def test_once_returns_when_a_child_the_job_started_holds_its_output_open(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_once_returns_with_open_child_output(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(_foreground, "DRAIN_SECONDS", 0.2)
     child_file = tmp_path / "child.pid"
     binary = executable(tmp_path / "litebackup", f'sleep 30 >&2 &\necho $! > "{child_file}"\nexit 0')
@@ -1388,9 +1409,7 @@ async def test_once_returns_when_a_child_the_job_started_holds_its_output_open(t
         _kill_saved_pid(child_file)
 
 
-async def test_cancelling_once_returns_when_a_child_the_job_started_holds_its_output_open(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_once_cancellation_with_open_child_output(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(_foreground, "STOP_GRACE_SECONDS", 0.2)
     monkeypatch.setattr(_foreground, "DRAIN_SECONDS", 0.2)
     pid_file = tmp_path / "job.pid"
@@ -1410,7 +1429,7 @@ async def test_cancelling_once_returns_when_a_child_the_job_started_holds_its_ou
         _kill_saved_pid(child_file)
 
 
-async def test_async_job_reports_no_timeout_when_it_exited_before_the_deadline(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_async_job_exit_before_deadline(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     # The exit check polls; a job that exits between two checks finished before the deadline.
     monkeypatch.setattr(_foreground, "_POLL_SECONDS", 1.0)
     monkeypatch.setattr(_foreground, "DRAIN_SECONDS", 0.1)

@@ -1,6 +1,9 @@
 # Litebackup for TypeScript
 
-Back up SQLite to your Litebackup server and bucket. Install the SDK and a
+Use SQLite in production with TypeScript. Litebackup adds continuous backups,
+live read replicas, and automatic failover while your app keeps its SQLite driver.
+
+Install the SDK and a
 driver with `npm install @litebackup/sdk better-sqlite3` on Linux or macOS
 with Node.js 22 or later.
 In **Machines → Add machine**, copy the value for `LITEBACKUP_API_KEY` and set
@@ -105,6 +108,6 @@ await litebackup.backups.once(path);
 
 Every operation takes a `signal`; aborting stops the local wait, and the
 daemon may still finish. Errors are `LitebackupError` with `code`, `message`,
-`status`, `requestId`, `field`, and `details`. See the [SDK reference](https://github.com/litebackup/sdk/blob/main/docs/sdk-reference.md),
+`status`, `requestId`, `field`, and `attributes`. See the [SDK reference](https://github.com/litebackup/sdk/blob/main/docs/sdk-reference.md),
 [integrations](https://github.com/litebackup/sdk/blob/main/docs/sqlite-integrations.md), and
 [changelog](https://github.com/litebackup/sdk/blob/main/CHANGELOG.md).

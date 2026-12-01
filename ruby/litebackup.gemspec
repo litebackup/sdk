@@ -6,7 +6,7 @@ version = File.read(File.join(__dir__, "lib", "litebackup", "version.rb"))[/^  V
 Gem::Specification.new do |spec|
   spec.name = "litebackup"
   spec.version = version
-  spec.summary = "Back up, replicate, and restore SQLite databases with Litebackup"
+  spec.summary = "Continuous backups, live read replicas, and automatic failover for SQLite"
   spec.description = "A client of the litebackup daemon on this machine: continuous backups, " \
                      "restores, replicas, leases of databases that move between machines, " \
                      "failovers, and a Rails integration."

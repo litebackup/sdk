@@ -12,7 +12,7 @@
 # also runs tests/Integration/IntegrationTest.php against LITEBACKUP_PATH, a static
 # litebackup binary from scripts/build, mounted at the same path. Each
 # framework lane in tests/frameworks runs on the PHP versions it supports
-# (tests/frameworks/LANE/php-versions), through tests/frameworks/test-lane.
+# (tests/frameworks/FRAMEWORK/php-versions), through tests/frameworks/test-framework.
 set -o errexit
 set -o nounset
 set -o pipefail
@@ -20,6 +20,7 @@ set -o pipefail
 PHP_VERSIONS=(8.2.36 8.3.37 8.4.28 8.5.13)
 PACKAGE_DIRECTORY="$(cd "$(dirname "${0}")/.." && pwd)"
 SDK_DIRECTORY="$(dirname "${PACKAGE_DIRECTORY}")"
+source "${PACKAGE_DIRECTORY}/scripts/test-cpus"
 CACHE_ROOT="${HOME}/.cache/litebackup-php"
 PACKAGE_VERSION="$(sed --quiet "s/^    public const VERSION = '\(.*\)';$/\1/p" \
     "${PACKAGE_DIRECTORY}/src/Version.php")"
@@ -62,6 +63,7 @@ done
 build_test_image() {
     local tag="litebackup-php-test:${1}"
     docker build --quiet \
+        "${TEST_BUILD_CPUS[@]}" \
         --build-arg "PHP_IMAGE=php:${1}-cli" \
         --tag "${tag}" \
         --file "${PACKAGE_DIRECTORY}/tests/Dockerfile" \
@@ -69,9 +71,9 @@ build_test_image() {
     echo "${tag}"
 }
 
-# lane_runs reports whether the framework lane ${1} supports PHP ${2}: its
+# supports_php reports whether the framework lane ${1} supports PHP ${2}: its
 # php-versions file lists the version's minor, such as 8.3.
-lane_runs() {
+supports_php() {
     local minor="${2%.*}"
     grep --quiet --line-regexp --fixed-strings "${minor}" "${1}/php-versions"
 }
@@ -107,17 +109,18 @@ for PHP_VERSION in "${SELECTED_PHP_VERSIONS[@]}"; do
         CONTAINER_STEPS="${INSTALL_STEP} && vendor/bin/phpunit"
         CONTAINER_STEPS+=" && vendor/bin/phpstan analyse --no-progress --memory-limit=1G"
         CONTAINER_STEPS+=" && vendor/bin/php-cs-fixer check --diff --show-progress=none"
-        for LANE in "${PACKAGE_DIRECTORY}"/tests/frameworks/*/; do
-            LANE="${LANE%/}"
-            if [[ -f "${LANE}/php-versions" ]]; then
-                if lane_runs "${LANE}" "${PHP_VERSION}"; then
-                    CONTAINER_STEPS+=" && tests/frameworks/test-lane $(basename "${LANE}")"
+        for FRAMEWORK in "${PACKAGE_DIRECTORY}"/tests/frameworks/*/; do
+            FRAMEWORK="${FRAMEWORK%/}"
+            if [[ -f "${FRAMEWORK}/php-versions" ]]; then
+                if supports_php "${FRAMEWORK}" "${PHP_VERSION}"; then
+                    CONTAINER_STEPS+=" && tests/frameworks/test-framework $(basename "${FRAMEWORK}")"
                 fi
             fi
         done
     fi
     echo "PHP ${PHP_VERSION}"
     docker run --rm \
+        "${TEST_DOCKER_CPUS[@]}" \
         --user "$(id --user):$(id --group)" \
         "${DOCKER_MOUNTS[@]}" \
         "${DOCKER_ENVIRONMENT[@]}" \

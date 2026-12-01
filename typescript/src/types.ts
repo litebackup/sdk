@@ -60,10 +60,10 @@ export type DrainFailure = Camelize<Schemas["DrainFailure"]>;
 export type ShutdownResult = Camelize<Schemas["ShutdownResult"]>;
 
 /** The SDK version sent with every call. */
-export const sdkVersion = "1.10.2";
+export const sdkVersion = "1.11.0";
 
 /** The oldest daemon this SDK talks to; connecting to an older one fails with daemon_unsupported. */
-export const minimumDaemonVersion = "1.10.0";
+export const minimumDaemonVersion = "1.11.0";
 
 /** Codes the SDK raises itself, with status 0, and the daemon codes worth matching. Other daemon codes are kept verbatim. */
 export const ErrorCode = {
@@ -93,7 +93,7 @@ export const ErrorCode = {
   fileExists: specErrorCodes.fileExists,
   /** A backup rule on this machine keeps the database and its write lock, so it cannot be released; stop its backup instead. */
   ruleDatabase: specErrorCodes.ruleDatabase,
-  /** The path already has a backup rule with other settings; details.rule is the saved rule. */
+  /** The path already has a backup rule with other settings; attributes.rule is the saved rule. */
   ruleExists: specErrorCodes.ruleExists,
   /** Another machine holds the database's write lock. */
   lockUnavailable: specErrorCodes.lockUnavailable,
@@ -113,7 +113,7 @@ export const ErrorCode = {
 /** Options for a LitebackupError beyond its code, message, and status. */
 export interface LitebackupErrorOptions {
   /** The answer's fields besides code, message, request_id, and field whose values are not null, under their wire names. */
-  details?: Record<string, unknown>;
+  attributes?: Record<string, unknown>;
   /** The underlying error. */
   cause?: unknown;
   /** The ID of the failed request, to quote when reporting a problem. */
@@ -138,7 +138,7 @@ export class LitebackupError extends Error {
    * rule_exists from backups.start(). For lease_cleanup_failed: step, name,
    * path, and acquired or durability.
    */
-  readonly details: Record<string, unknown>;
+  readonly attributes: Record<string, unknown>;
 
   constructor(code: string, message: string, status: number, options: LitebackupErrorOptions = {}) {
     super(`${code}: ${message}`, options.cause === undefined ? undefined : { cause: options.cause });
@@ -147,7 +147,7 @@ export class LitebackupError extends Error {
     this.status = status;
     this.requestId = options.requestId ?? null;
     this.field = options.field ?? null;
-    this.details = options.details ?? {};
+    this.attributes = options.attributes ?? {};
   }
 }
 
@@ -164,7 +164,7 @@ export function responseError(status: number, body: string, headerRequestId?: st
   if (decoded === null || typeof decoded !== "object" || Array.isArray(decoded)) {
     return fallback;
   }
-  const { code, message, request_id: bodyRequestId, field, ...details } = decoded as Record<string, unknown>;
+  const { code, message, request_id: bodyRequestId, field, ...attributes } = decoded as Record<string, unknown>;
   const options = {
     requestId: typeof bodyRequestId === "string" && bodyRequestId ? bodyRequestId : requestId,
     field: typeof field === "string" ? field : null,
@@ -172,8 +172,8 @@ export function responseError(status: number, body: string, headerRequestId?: st
   if (typeof code !== "string" || !code) {
     return typeof message === "string" ? new LitebackupError(`http_${status}`, message, status, options) : new LitebackupError(`http_${status}`, body.trim(), status, options);
   }
-  const present = Object.fromEntries(Object.entries(details).filter(([, value]) => value !== null));
-  return new LitebackupError(code, typeof message === "string" ? message : "", status, { ...options, details: present });
+  const present = Object.fromEntries(Object.entries(attributes).filter(([, value]) => value !== null));
+  return new LitebackupError(code, typeof message === "string" ? message : "", status, { ...options, attributes: present });
 }
 
 /** Orders dotted numeric versions, ignoring any -suffix; unparsable parts count as zero. */

@@ -79,9 +79,9 @@ func TestIntegrationRegistrationAndManaged(t *testing.T) {
 	if !errors.As(err, &denied) || denied.Code != CodeRuleExists || denied.Status != 409 {
 		t.Fatalf("other settings: %v", err)
 	}
-	rule, _ := denied.Details["rule"].(map[string]any)
+	rule, _ := denied.Attributes["rule"].(map[string]any)
 	if rule["id"] != first.ID || rule["name"] != "main.sqlite" {
-		t.Fatalf("the refusal carries %v, want the saved rule %s", denied.Details, first.ID)
+		t.Fatalf("the refusal carries %v, want the saved rule %s", denied.Attributes, first.ID)
 	}
 
 	// A lease with cloud durability returns once the bucket holds its work,
@@ -200,7 +200,8 @@ func TestIntegrationRegistrationAndManaged(t *testing.T) {
 	err = pool.Close(ctx)
 	cleanup = nil
 	if !errors.As(err, &cleanup) || cleanup.Step != LeaseCleanupStepRelease ||
-		cleanup.Err.Details["durability"] != "server" || !IsCode(cleanup.Err.Err, CodeStillOpen) {
+		cleanup.Err.Attributes["durability"] != "server" ||
+		!IsCode(cleanup.Err.Err, CodeStillOpen) {
 		t.Fatalf("release with a handle open returned %v", err)
 	}
 

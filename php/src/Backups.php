@@ -16,7 +16,7 @@ final class Backups extends Group
      * once the daemon saved it. Starting the same path again with the same
      * settings returns the saved rule, so call it on every start. Different
      * settings for a saved path throw rule_exists with the saved rule in
-     * details['rule'].
+     * attributes['rule'].
      *
      * @param string|\Stringable|\SplFileInfo $source
      * @param string|null $name

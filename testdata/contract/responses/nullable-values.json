@@ -365,7 +365,7 @@
       "name": "credentials",
       "status": "passed",
       "problem": null,
-      "detail": null
+      "message": null
     },
     "server_retention_policy_list": {
       "policies": [],
@@ -858,7 +858,7 @@
       "name": "credentials",
       "status": "passed",
       "problem": "bad_credentials",
-      "detail": ""
+      "message": ""
     },
     "server_retention_policy_list": {
       "policies": [],

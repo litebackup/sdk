@@ -16,13 +16,34 @@ pub(crate) fn user_id() -> u32 {
     rustix::process::getuid().as_raw()
 }
 
-/// The runtime directory and user ID a service configuration file names.
-fn runtime_directory(path: &Path) -> Option<(PathBuf, Option<u32>)> {
-    let text = std::fs::read_to_string(path).ok()?;
-    let configuration: serde_json::Value = serde_json::from_str(&text).ok()?;
-    let directory = configuration.get("runtime_directory")?.as_str().filter(|directory| !directory.is_empty())?;
+/// The only format of a service install this SDK reads.
+const SERVICE_FORMAT: &str = "1.11.0";
+
+/// The runtime directory and user ID a service configuration file names, or
+/// `None` when there is none. A file of any other format is refused, so a
+/// caller never reaches another socket.
+fn runtime_directory(path: &Path) -> Result<Option<(PathBuf, Option<u32>)>> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(error) if matches!(error.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => {
+            return Ok(None);
+        }
+        Err(error) => {
+            return Err(Error::invalid_argument(format!("reading {} failed: {error}", path.display())));
+        }
+    };
+    let configuration: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+    let field = |name| configuration.get(name).and_then(serde_json::Value::as_str);
+    let (Some(SERVICE_FORMAT), Some(directory)) =
+        (field("format"), field("runtime_directory").filter(|directory| !directory.is_empty()))
+    else {
+        return Err(Error::invalid_argument(format!(
+            "{} is not a {SERVICE_FORMAT} service configuration; start a fresh installation of {SERVICE_FORMAT}",
+            path.display()
+        )));
+    };
     let uid = configuration.get("uid").and_then(serde_json::Value::as_u64).and_then(|uid| u32::try_from(uid).ok());
-    Some((PathBuf::from(directory), uid))
+    Ok(Some((PathBuf::from(directory), uid)))
 }
 
 /// Whether a session name is one the command accepts: `[a-z0-9._-]`,
@@ -61,13 +82,13 @@ pub(crate) fn session_socket_with(
     }
     let socket = |directory: &Path| directory.join(&name).join("client.sock");
     let uid = user_id();
-    if let Some((directory, service_uid)) = runtime_directory(system_configuration)
+    if let Some((directory, service_uid)) = runtime_directory(system_configuration)?
         && (uid == 0 || service_uid == Some(uid))
     {
         return Ok((name.clone(), socket(&directory)));
     }
     let home = environment.home();
-    if let Some((directory, _)) = runtime_directory(&home.join(".config/litebackup/service.json")) {
+    if let Some((directory, _)) = runtime_directory(&home.join(".config/litebackup/service.json"))? {
         return Ok((name.clone(), socket(&directory)));
     }
     let runtime_root = if let Some(runtime) = environment.non_empty("XDG_RUNTIME_DIR") {
@@ -117,6 +138,50 @@ mod tests {
         assert!(!valid_session("Default"));
         assert!(!valid_session("-a"));
         assert!(!valid_session(""));
+    }
+
+    /// A temporary HOME holding a user service file, and a system service file beside it.
+    fn service_files() -> (tempfile::TempDir, PathBuf, PathBuf) {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let service = directory.path().join(".config/litebackup/service.json");
+        std::fs::create_dir_all(service.parent().expect("service directory")).expect("service directory");
+        let system = directory.path().join("client.json");
+        (directory, system, service)
+    }
+
+    #[test]
+    fn service_files_hold_the_session_socket() {
+        let (directory, system, service) = service_files();
+        let environment = Environment::from_variables([("HOME", directory.path())]);
+        std::fs::write(&service, r#"{"format":"1.11.0","runtime_directory":"/var/run/litebackup-user"}"#)
+            .expect("write");
+        let resolved = session_socket_with(Some("web"), &environment, &system).expect("user service");
+        assert_eq!(resolved.1, PathBuf::from("/var/run/litebackup-user/web/client.sock"));
+        let content = format!(r#"{{"format":"1.11.0","uid":{},"runtime_directory":"/run/litebackup"}}"#, user_id());
+        std::fs::write(&system, content).expect("write");
+        let resolved = session_socket_with(Some("web"), &environment, &system).expect("system service");
+        assert_eq!(resolved.1, PathBuf::from("/run/litebackup/web/client.sock"));
+    }
+
+    #[test]
+    fn unsupported_service_format() {
+        let (directory, system, service) = service_files();
+        let environment =
+            Environment::from_variables([("HOME", directory.path()), ("XDG_RUNTIME_DIR", directory.path())]);
+        for path in [&system, &service] {
+            for content in [
+                r#"{"runtime_directory":"/run/litebackup"}"#,
+                r#"{"format":"1.10.0","uid":0,"runtime_directory":"/run/litebackup"}"#,
+                r#"{"format":"1.11.0"}"#,
+                "not JSON",
+            ] {
+                std::fs::write(path, content).expect("write");
+                let error = session_socket_with(None, &environment, &system).expect_err(content);
+                assert_eq!(error.code(), "invalid_argument");
+                assert!(error.message().contains("start a fresh installation of 1.11.0"), "{error}");
+            }
+            std::fs::remove_file(path).expect("remove");
+        }
     }
 
     #[test]

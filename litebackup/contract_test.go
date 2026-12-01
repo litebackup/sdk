@@ -155,7 +155,7 @@ func (d *contractDaemon) ServeHTTP(writer http.ResponseWriter, request *http.Req
 		_, _ = writer.Write(
 			[]byte(
 				"{\"session\":\"contract\",\"server\":\"http://example\",\"" +
-					"client_version\":\"1.10.0\",\"session_id\":\"s\",\"watch\":" +
+					"client_version\":\"1.11.0\",\"session_id\":\"s\",\"watch\":" +
 					"\"inotify\",\"databases\":[]}",
 			),
 		)
@@ -566,7 +566,7 @@ func TestContractRequests(t *testing.T) {
 			cwd := contractDirectory(t)
 			t.Chdir(cwd)
 			fixture := contractFixtures[requestFixture](t, "requests", cwd)[name]
-			version := "1.10.0"
+			version := "1.11.0"
 			daemon := newContractDaemon(t, &version, func(receivedRequest) (int, string, []byte) {
 				return http.StatusOK, "application/json", fixture.Response
 			})
@@ -612,17 +612,17 @@ func TestContractErrors(t *testing.T) {
 			Body        string            `json:"body"`
 		} `json:"response"`
 		Expect struct {
-			Code      string         `json:"code"`
-			Message   string         `json:"message"`
-			Status    int            `json:"status"`
-			RequestID *string        `json:"request_id"`
-			Field     *string        `json:"field"`
-			Details   map[string]any `json:"details"`
+			Code       string         `json:"code"`
+			Message    string         `json:"message"`
+			Status     int            `json:"status"`
+			RequestID  *string        `json:"request_id"`
+			Field      *string        `json:"field"`
+			Attributes map[string]any `json:"attributes"`
 		} `json:"expect"`
 	}
 	for name, fixture := range contractFixtures[errorFixture](t, "errors", "/") {
 		t.Run(name, func(t *testing.T) {
-			version := "1.10.0"
+			version := "1.11.0"
 			daemon := newContractDaemon(t, &version, func(receivedRequest) (int, string, []byte) {
 				return fixture.Response.Status, fixture.Response.ContentType, []byte(
 					fixture.Response.Body,
@@ -658,8 +658,8 @@ func TestContractErrors(t *testing.T) {
 					fixture.Expect.Field,
 				)
 			}
-			if !reflect.DeepEqual(answered.Details, fixture.Expect.Details) {
-				t.Fatalf("details %v, want %v", answered.Details, fixture.Expect.Details)
+			if !reflect.DeepEqual(answered.Attributes, fixture.Expect.Attributes) {
+				t.Fatalf("attributes %v, want %v", answered.Attributes, fixture.Expect.Attributes)
 			}
 		})
 	}
@@ -709,7 +709,7 @@ func exchangeDaemon(t *testing.T, exchanges []contractExchange) *contractDaemon 
 	t.Helper()
 	var mutex sync.Mutex
 	next := 0
-	version := "1.10.0"
+	version := "1.11.0"
 	return newContractDaemon(t, &version, func(received receivedRequest) (int, string, []byte) {
 		mutex.Lock()
 		defer mutex.Unlock()
@@ -903,11 +903,11 @@ func (a *stepLoggingAdapter) Close(context.Context, string) error {
 
 func TestContractLifecycle(t *testing.T) {
 	type raisedError struct {
-		Source  string         `json:"source"`
-		Code    string         `json:"code"`
-		Step    string         `json:"step"`
-		Cause   string         `json:"cause"`
-		Details map[string]any `json:"details"`
+		Source     string         `json:"source"`
+		Code       string         `json:"code"`
+		Step       string         `json:"step"`
+		Cause      string         `json:"cause"`
+		Attributes map[string]any `json:"attributes"`
 	}
 	type lifecycleFixture struct {
 		Lease struct {
@@ -945,7 +945,7 @@ func TestContractLifecycle(t *testing.T) {
 					failing[step] = true
 				}
 				steps := &scopeSteps{}
-				version := "1.10.0"
+				version := "1.11.0"
 				daemon := newMemoryContractDaemon(
 					t,
 					&version,
@@ -1107,9 +1107,12 @@ func TestContractLifecycle(t *testing.T) {
 									expected.Code,
 								)
 							}
-							if expected.Details != nil &&
-								!reflect.DeepEqual(answered.Details, expected.Details) {
-								t.Fatalf("details %v, want %v", answered.Details, expected.Details)
+							if expected.Attributes != nil &&
+								!reflect.DeepEqual(answered.Attributes, expected.Attributes) {
+								t.Fatalf(
+									"attributes %v, want %v",
+									answered.Attributes, expected.Attributes,
+								)
 							}
 							if expected.Step != "" {
 								var cleanup *LeaseCleanupError

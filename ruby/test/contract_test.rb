@@ -134,7 +134,7 @@ module ContractDaemons
     super
   end
 
-  def start_daemon(client_version: "1.10.0", &reply)
+  def start_daemon(client_version: "1.11.0", &reply)
     daemon = ContractDaemon.new(client_version: client_version, &reply)
     @daemons << daemon
     daemon
@@ -196,8 +196,8 @@ class ErrorsContractTest < Minitest::Test
         expected = fixture["expect"]
         assert_equal(
           [expected["code"], expected["message"], expected["status"], expected["request_id"], expected["field"],
-           expected["details"]],
-          [error.code, error.message, error.status, error.request_id, error.field, error.details]
+           expected["attributes"]],
+          [error.code, error.message, error.status, error.request_id, error.field, error.attributes]
         )
         assert_equal("#{expected["code"]}: #{expected["message"]}", error.detailed_message)
       ensure
@@ -387,7 +387,7 @@ class LifecycleContractTest < Minitest::Test
       else
         assert(actual.is_a?(Litebackup::Error), actual.inspect)
         assert_equal(expected["code"], actual.code, actual.inspect)
-        assert_equal(expected["details"], actual.details) if expected.key?("details")
+        assert_equal(expected["attributes"], actual.attributes) if expected.key?("attributes")
         if expected.key?("step")
           assert(actual.is_a?(Litebackup::LeaseCleanupError), actual.inspect)
           assert_equal(expected["step"], actual.step)

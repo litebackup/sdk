@@ -39,7 +39,7 @@ export type LeaseCleanupStep = "close" | "release";
  * file as it is; close every connection, then call pool.release() again.
  * step release means the release itself failed, as with still_open or an
  * unreachable server; the file is intact, so call pool.release() again
- * before another machine needs the database. details holds step, name,
+ * before another machine needs the database. attributes holds step, name,
  * path, and acquired (close) or durability (release).
  */
 export class LeaseCleanupError extends LitebackupError {
@@ -349,7 +349,7 @@ export class Pool<DB> {
           new LeaseCleanupError(
             "close",
             `closing ${entry.name} after its last use failed: ${errorText(error)}. Its rule may offload it while it is open; the pool tries again at its next idle check`,
-            { details: { step: "close", name: entry.name, path: entry.path, acquired: false }, cause: error },
+            { attributes: { step: "close", name: entry.name, path: entry.path, acquired: false }, cause: error },
           ),
         );
         return;
@@ -500,7 +500,7 @@ export class Pool<DB> {
       ErrorCode.lockLost,
       `this machine lost the write lock of ${entry.name} (state ${status.state}); the next lease acquires it again`,
       0,
-      { details: { name: entry.name, path: entry.path, state: status.state } },
+      { attributes: { name: entry.name, path: entry.path, state: status.state } },
     );
   }
 
@@ -594,7 +594,7 @@ export class Pool<DB> {
         throw new LeaseCleanupError(
           "close",
           `closing ${entry.name} failed, so it was not released and stays acquired by this machine: ${errorText(error)}. Close every connection to ${entry.path}, then call release(${JSON.stringify(entry.name)}) again`,
-          { details: { step: "close", name: entry.name, path: entry.path, acquired: true }, cause: error },
+          { attributes: { step: "close", name: entry.name, path: entry.path, acquired: true }, cause: error },
         );
       }
       entry.db = undefined;
@@ -613,7 +613,7 @@ export class Pool<DB> {
       throw new LeaseCleanupError(
         "release",
         `releasing ${entry.name} failed: ${errorText(error)}. Its file at ${entry.path} is intact and this machine may still hold its write lock; call release(${JSON.stringify(entry.name)}) again`,
-        { details: { step: "release", name: entry.name, path: entry.path, durability }, cause: error },
+        { attributes: { step: "release", name: entry.name, path: entry.path, durability }, cause: error },
       );
     }
     entry.leased = false;

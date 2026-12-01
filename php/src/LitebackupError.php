@@ -12,7 +12,7 @@ use Throwable;
  * raised itself with status 0.
  *
  * The wire code is errorCode, a string such as lock_unavailable, because
- * Exception::getCode() is final and an integer. details holds the answer's
+ * Exception::getCode() is final and an integer. attributes holds the answer's
  * fields besides code, message, request_id, and field, except those whose
  * value is null, under their wire names, such as rule for rule_exists from
  * backups->start. For lease_cleanup_failed it holds step,
@@ -24,13 +24,13 @@ use Throwable;
 class LitebackupError extends RuntimeException
 {
     /**
-     * @param array<string, mixed> $details
+     * @param array<string, mixed> $attributes
      */
     public function __construct(
         public readonly string $errorCode,
         string $message,
         public readonly int $status = 0,
-        public readonly array $details = [],
+        public readonly array $attributes = [],
         ?Throwable $previous = null,
         public readonly ?string $requestId = null,
         public readonly ?string $field = null,

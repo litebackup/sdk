@@ -1,6 +1,6 @@
 {
   "name": "litebackup/sdk",
-  "description": "Back up, replicate, and restore SQLite databases with Litebackup",
+  "description": "Continuous backups, live read replicas, and automatic failover for SQLite",
   "type": "library",
   "license": "MIT",
   "homepage": "https://litebackup.com/sdk",

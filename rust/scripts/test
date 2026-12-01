@@ -24,6 +24,7 @@ CARGO_DENY_VERSION=0.22.1
 FEATURES=(release rusqlite sqlx tracing)
 CRATE_DIRECTORY="$(cd "$(dirname "${0}")/.." && pwd)"
 SDK_DIRECTORY="$(dirname "${CRATE_DIRECTORY}")"
+source "${SDK_DIRECTORY}/tools/test-cpus"
 CACHE_ROOT="${HOME}/.cache/litebackup-rust"
 # Test binaries embed fixture paths, so build artifacts belong to one source tree.
 CRATE_PATH_HASH="$(printf '%s' "${CRATE_DIRECTORY}" | sha256sum | cut --delimiter=' ' --fields=1)"
@@ -71,6 +72,7 @@ build_test_image() {
     fi
     local tag="litebackup-rust-test:${1}"
     docker build --quiet \
+        "${TEST_BUILD_CPUS[@]}" \
         --build-arg "RUST_IMAGE=rust:${1}-bookworm" \
         --build-arg "CARGO_DENY_VERSION=${deny_version}" \
         --tag "${tag}" \
@@ -129,6 +131,7 @@ for RUST_VERSION in "${SELECTED_VERSIONS[@]}"; do
     fi
     echo "Rust ${RUST_VERSION}"
     docker run --rm \
+        "${TEST_DOCKER_CPUS[@]}" \
         --user "$(id --user):$(id --group)" \
         --volume "${SDK_DIRECTORY}:${SDK_DIRECTORY}" \
         --volume "${RUST_CACHE}/cargo:/tmp/cargo" \

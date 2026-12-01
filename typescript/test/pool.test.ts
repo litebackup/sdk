@@ -268,7 +268,7 @@ test("idleRelease releases an unused lease, and a failed release goes to onRelea
   await pool.lease("agents/7.sqlite", { path }, () => {});
   await eventually(5000, () => reported.length > 0, () => "no failed release was reported");
   assert.equal(reported[0]!.step, "release");
-  assert.equal(reported[0]!.details.durability, "server");
+  assert.equal(reported[0]!.attributes.durability, "server");
   lease.daemon.route("POST /v1/databases/release", () => [200, { database: lease.status, checkpointed: false, vacuumed: false }]);
   await pool.close();
 });
@@ -429,7 +429,7 @@ test("a failed close after the last use goes to onReleaseError and holds the han
   await pool.use("tenants/42.sqlite", () => {});
   await eventually(2000, () => reported.length > 0, () => "the failed close was not reported");
   assert.equal(reported[0]!.step, "close");
-  assert.equal(reported[0]!.details.acquired, false);
+  assert.equal(reported[0]!.attributes.acquired, false);
   closeFails = false;
   await pool.close();
   assert.deepEqual(lease.steps.filter((step) => step === "open" || step === "close"), ["open", "close", "close"]);

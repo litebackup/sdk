@@ -109,7 +109,7 @@ class DevelopmentServer:
             [self.binary, "server", "join-token", "create", "--name", name, "--data-directory", self.data, "--stdout-format", "json"],
             check=True, capture_output=True, text=True, env=self.environment,
         ).stdout  # fmt: skip
-        return f"{json.loads(output)['token']}@http://{self.address}"
+        return f"{json.loads(output)['join_token']}@http://{self.address}"
 
     def session(self, name: str) -> tuple[str, str]:
         """A session of this run and its join token."""
@@ -166,7 +166,7 @@ def test_backup_restore_and_idempotent_registration(server: DevelopmentServer) -
         assert litebackup.backups.start(path).id == rule.id
         with pytest.raises(LitebackupError) as denied:
             litebackup.backups.start(path, maximum_local_databases=4)
-        assert denied.value.code == ErrorCode.RULE_EXISTS and denied.value.details["rule"]["id"] == rule.id
+        assert denied.value.code == ErrorCode.RULE_EXISTS and denied.value.attributes["rule"]["id"] == rule.id
         status = litebackup.databases.sync(rule.name)
         assert status.synced_server.version > 0
         versions = litebackup.databases.versions(rule.name)
@@ -323,7 +323,7 @@ def test_close_failure_leaves_the_database_acquired(server: DevelopmentServer) -
         with pytest.raises(LeaseCleanupError) as raised:
             pool.close()
         assert raised.value.code == ErrorCode.LEASE_CLEANUP_FAILED and raised.value.step == "close"
-        assert raised.value.details == {"step": "close", "name": "agents/9.sqlite", "path": path, "acquired": True}
+        assert raised.value.attributes == {"step": "close", "name": "agents/9.sqlite", "path": path, "acquired": True}
         assert litebackup.databases.writer("agents/9.sqlite").this_machine
         leaked.close()
         litebackup.databases.release("agents/9.sqlite", durability="server")

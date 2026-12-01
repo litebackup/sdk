@@ -82,11 +82,8 @@ bundles, then `litebackup` on `PATH`, then `~/.local/bin/litebackup`. Go,
 PHP, and Rust bundle none.
 
 Connecting fails with `daemon_unsupported` when the daemon is older than
-1.10.0. The message says to upgrade the server and all clients together:
-stop the daemon with `litebackup drain --session NAME` (or stop the service
-`litebackup install service` set up), then install litebackup 1.10.0 on the
-server and all clients and restart them. A release before 1.9.0 needs a new
-server data directory and a new, empty bucket.
+1.11.0. For a fresh installation, use 1.11.0 on the server and all clients,
+new state directories on both, and an empty prefix for each bucket.
 `close()` closes connections and stops watches; it never stops the daemon,
 its failovers, or its acquired databases.
 
@@ -226,11 +223,11 @@ server and bucket hold (`syncedServer`, with the `time` the server took it,
 and `syncedCloud`, with the time it was `archived`), `localChanged`,
 `acquired`, and diagnostics such as `error`. States are `pending`,
 `syncing`, `retrying`, `synced`, `waiting`, `offloading`, `offloaded`, `stopped`,
-`conflicted`, and `error`. A backup or failover origin is `pending` while it
+`conflicted`, and `error`. A backup or failover origin is `pending` while its changes await a worker or it
 holds no write lock, as after a start or a drain, until a sync takes it. A
 `retrying` origin's `error` says why and `nextRetry` when the next attempt
 runs. A backup or failover origin is `synced` while the
-server holds every change seen, and `syncing` again from its next change; an
+server holds every change seen, and `syncing` while a worker processes its next change; an
 acquired database is `syncing` until it is released, then `synced`.
 `offloading` means removal or its recovery is unfinished; the local file is
 not claimed present. Status remains available for every database while an
@@ -247,16 +244,16 @@ has every change seen, and may be earlier than the real first change, never
 later. `released` is when this machine last released the database.
 
 Every failure is one error type with `code`, `message`, `status` (the HTTP
-status, or 0 for errors the SDK raised), and `details`: `LitebackupError` in
+status, or 0 for errors the SDK raised), and `attributes`: `LitebackupError` in
 TypeScript and Python, `Litebackup::Error` in Ruby, whose `message` is the
 message alone, `Litebackup\LitebackupError` in PHP, whose code is
 `$error->errorCode` because `getCode()` is PHP's integer, and
 `*litebackup.Error` in Go (`IsCode(err, code)`), and `litebackup::Error` in
 Rust, whose fields are the methods `code()`, `message()`, `status()`, and
-`details()`; compare `error.code()` with the `litebackup::ErrorCode`
+`attributes()`; compare `error.code()` with the `litebackup::ErrorCode`
 constants, such as `ErrorCode::LOCK_UNAVAILABLE`.
-Codes the daemon answers with are kept verbatim; `details` holds the answer's
-other fields under their wire names, such as `details.rule` for `rule_exists`.
+Codes the daemon answers with are kept verbatim; `attributes` holds the answer's
+other fields under their wire names, such as `attributes.rule` for `rule_exists`.
 
 ```ts
 import { ErrorCode, Litebackup, LitebackupError } from "@litebackup/sdk";
@@ -281,7 +278,7 @@ try {
 | `launch_failed` | SDK | `litebackup launch` failed |
 | `drain_required` | SDK | `litebackup launch` refused another credential while the client holds write locks; shut down with the current one first |
 | `connection_failed` | SDK | The socket refused or dropped the connection |
-| `daemon_unsupported` | SDK | The daemon is older than 1.10.0 |
+| `daemon_unsupported` | SDK | The daemon is older than 1.11.0 |
 | `cancelled` | SDK | The caller cancelled; the daemon may still finish |
 | `timeout` | SDK or daemon | The operation's timeout ran out |
 | `closed` | SDK | The client was closed |
@@ -355,9 +352,9 @@ unless `discardLocal` asked for the head in its place.
 
 ## Release compatibility
 
-The SDKs and the litebackup client share one release version, 1.10.2. An SDK
-refuses a client older than 1.10.0 with `daemon_unsupported`, and the client
-answers an SDK older than 1.10.0 with 426 `sdk_unsupported`. A server that needs
+The SDKs and the litebackup client share one release version, 1.11.0. An SDK
+refuses a client older than 1.11.0 with `daemon_unsupported`, and the client
+answers an SDK older than 1.11.0 with 426 `sdk_unsupported`. A server that needs
 a newer client on the machine is refused with `client_unsupported`. Keep the
 npm package, wheel, gem, or Composer package, the Go module, the Rust
 crate's tag, and the client binary at the same version.

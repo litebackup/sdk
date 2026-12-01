@@ -51,7 +51,7 @@ type BackupArgs struct {
 // and returns once the daemon saved it; listing and uploads run in the
 // background. Starting the same path again with the same settings returns
 // the saved rule, so call it on every start. Other settings for a saved path
-// fail with rule_exists, and the error's Details["rule"] is the saved rule.
+// fail with rule_exists, and the error's Attributes["rule"] is the saved rule.
 func (c *Client) StartBackup(
 	ctx context.Context,
 	path string,

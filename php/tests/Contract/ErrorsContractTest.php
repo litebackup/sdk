@@ -39,7 +39,7 @@ final class ErrorsContractTest extends DaemonTestCase
             $client->rules->list();
             self::fail('the call did not fail');
         } catch (LitebackupError $error) {
-            /** @var array{code: string, message: string, status: int, request_id: ?string, field: ?string, details: array<string, mixed>} $expected */
+            /** @var array{code: string, message: string, status: int, request_id: ?string, field: ?string, attributes: array<string, mixed>} $expected */
             $expected = $fixture['expect'];
             self::assertSame(
                 [
@@ -48,7 +48,7 @@ final class ErrorsContractTest extends DaemonTestCase
                     $expected['status'],
                     $expected['request_id'],
                     $expected['field'],
-                    $expected['details'],
+                    $expected['attributes'],
                 ],
                 [
                     $error->errorCode,
@@ -56,7 +56,7 @@ final class ErrorsContractTest extends DaemonTestCase
                     $error->status,
                     $error->requestId,
                     $error->field,
-                    $error->details,
+                    $error->attributes,
                 ],
             );
             self::assertSame($expected['code'] . ': ' . $expected['message'], $error->describe());

@@ -56,7 +56,7 @@ const (
 	// and its write lock, so it cannot be released; stop its backup instead.
 	CodeRuleDatabase = specCodeRuleDatabase
 	// CodeRuleExists means the path already has a backup rule with other
-	// settings; Details["rule"] is the saved rule.
+	// settings; Attributes["rule"] is the saved rule.
 	CodeRuleExists = specCodeRuleExists
 	// CodeStillOpen means a process still has the database open, so it cannot be released.
 	CodeStillOpen = specCodeStillOpen
@@ -82,11 +82,11 @@ type Error struct {
 	RequestID string
 	// Field is the request field at fault, or "" for none.
 	Field string
-	// Details holds the answer's fields besides code, message, request_id, and
+	// Attributes holds the answer's fields besides code, message, request_id, and
 	// field that are not null, under their wire names, such as "rule" for
 	// rule_exists from StartBackup. For lease_cleanup_failed it holds step,
 	// name, path, and acquired or durability.
-	Details map[string]any
+	Attributes map[string]any
 	// Err is the underlying error, such as the context's error for cancelled.
 	Err error
 }
@@ -148,11 +148,11 @@ func invalidArgument(message string) *Error {
 // body has no request_id or an empty one; an empty ID is none.
 func responseError(httpStatus int, requestIDHeader string, content []byte) *Error {
 	answered := &Error{
-		Code:      "http_" + strconv.Itoa(httpStatus),
-		Message:   strings.TrimSpace(string(content)),
-		Status:    httpStatus,
-		RequestID: requestIDHeader,
-		Details:   map[string]any{},
+		Code:       "http_" + strconv.Itoa(httpStatus),
+		Message:    strings.TrimSpace(string(content)),
+		Status:     httpStatus,
+		RequestID:  requestIDHeader,
+		Attributes: map[string]any{},
 	}
 	var fields map[string]jsontext.Value
 	if json.Unmarshal(content, &fields) != nil || fields == nil {
@@ -180,9 +180,9 @@ func responseError(httpStatus int, requestIDHeader string, content []byte) *Erro
 		if key == "code" || key == "message" || key == "request_id" || key == "field" {
 			continue
 		}
-		var detail any
-		if json.Unmarshal(raw, &detail) == nil && detail != nil {
-			answered.Details[key] = detail
+		var decoded any
+		if json.Unmarshal(raw, &decoded) == nil && decoded != nil {
+			answered.Attributes[key] = decoded
 		}
 	}
 	return answered

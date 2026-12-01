@@ -41,54 +41,37 @@ const (
 // While it exists, root and the service's user reach the service's socket.
 var SystemConfigurationPath = "/etc/litebackup/client.json"
 
-// systemConfiguration is the part of the service install the SDK reads.
-type systemConfiguration struct {
+// serviceFormat is the only format of a service install this SDK reads.
+const serviceFormat = "1.11.0"
+
+// serviceConfiguration is the part of a service install the SDK reads: the
+// system's, or this user's ~/.config/litebackup/service.json.
+type serviceConfiguration struct {
+	Format           string `json:"format"`
 	UID              int    `json:"uid"`
 	RuntimeDirectory string `json:"runtime_directory"`
 }
 
-// loadSystemConfiguration reads the service install, or returns nil when
-// there is none or this SDK cannot read it.
-func loadSystemConfiguration(path string) *systemConfiguration {
+// loadServiceConfiguration reads a service install, or returns nil when
+// there is none. It refuses one of any other format, so a caller never
+// reaches another socket.
+func loadServiceConfiguration(path string) (*serviceConfiguration, error) {
 	content, err := os.ReadFile(path)
+	if missingPath(err) {
+		return nil, nil
+	}
 	if err != nil {
-		return nil
+		return nil, err
 	}
-	var configuration systemConfiguration
-	if err := json.Unmarshal(content, &configuration); err != nil {
-		return nil
+	var configuration serviceConfiguration
+	if json.Unmarshal(content, &configuration) != nil ||
+		configuration.Format != serviceFormat || configuration.RuntimeDirectory == "" {
+		return nil, fmt.Errorf(
+			"%s is not a %s service configuration; start a fresh installation of %s",
+			path, serviceFormat, serviceFormat,
+		)
 	}
-	if configuration.RuntimeDirectory == "" {
-		return nil
-	}
-	return &configuration
-}
-
-// userConfiguration is the part of a user service install the SDK reads:
-// ~/.config/litebackup/service.json, found from HOME alone.
-type userConfiguration struct {
-	RuntimeDirectory string `json:"runtime_directory"`
-}
-
-// loadUserConfiguration reads this user's service install, or returns nil
-// when there is none or this SDK cannot read it.
-func loadUserConfiguration() *userConfiguration {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return nil
-	}
-	content, err := os.ReadFile(filepath.Join(home, ".config", "litebackup", "service.json"))
-	if err != nil {
-		return nil
-	}
-	var configuration userConfiguration
-	if err := json.Unmarshal(content, &configuration); err != nil {
-		return nil
-	}
-	if configuration.RuntimeDirectory == "" {
-		return nil
-	}
-	return &configuration
+	return &configuration, nil
 }
 
 // SessionSocket resolves a session's name and socket exactly as the
@@ -118,13 +101,23 @@ func SessionSocket(session string) (string, string, error) {
 		}
 	}
 	uid := os.Getuid()
-	system := loadSystemConfiguration(SystemConfigurationPath)
+	system, err := loadServiceConfiguration(SystemConfigurationPath)
+	if err != nil {
+		return "", "", err
+	}
 	if system != nil && (uid == 0 || uid == system.UID) {
 		return name, filepath.Join(system.RuntimeDirectory, name, socketName), nil
 	}
-	user := loadUserConfiguration()
-	if user != nil {
-		return name, filepath.Join(user.RuntimeDirectory, name, socketName), nil
+	home, err := os.UserHomeDir()
+	if err == nil {
+		path := filepath.Join(home, ".config", "litebackup", "service.json")
+		user, err := loadServiceConfiguration(path)
+		if err != nil {
+			return "", "", err
+		}
+		if user != nil {
+			return name, filepath.Join(user.RuntimeDirectory, name, socketName), nil
+		}
 	}
 	runtimeRoot := os.Getenv("XDG_RUNTIME_DIR")
 	if runtimeRoot == "" {

@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.11.0
+
+- **Fresh installs only.** Use the 1.11.0 SDK with a fresh Litebackup 1.11.0 server and client.
+- **Changed.** SDK errors expose additional server response fields as `attributes` (`Attributes` in Go).
+
 ## 1.10.2
 
 - **No changes.** Published with litebackup client 1.10.2; works with client 1.10.0 or later.

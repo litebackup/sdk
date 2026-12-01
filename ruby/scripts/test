@@ -17,6 +17,7 @@ set -o pipefail
 RUBY_VERSIONS=(3.2.11 3.3.14 3.4.13)
 GEM_DIRECTORY="$(cd "$(dirname "${0}")/.." && pwd)"
 SDK_DIRECTORY="$(dirname "${GEM_DIRECTORY}")"
+source "${SDK_DIRECTORY}/tools/test-cpus"
 CACHE_ROOT="${HOME}/.cache/litebackup-ruby"
 
 SELECTED_RUBY_VERSIONS=("${RUBY_VERSIONS[@]}")
@@ -57,6 +58,7 @@ done
 build_test_image() {
     local tag="litebackup-ruby-test:${1}"
     docker build --quiet \
+        "${TEST_BUILD_CPUS[@]}" \
         --build-arg "RUBY_IMAGE=ruby:${1}-slim" \
         --tag "${tag}" \
         --file "${GEM_DIRECTORY}/test/Dockerfile" \
@@ -103,6 +105,7 @@ for RUBY_VERSION in "${SELECTED_RUBY_VERSIONS[@]}"; do
     echo "Ruby ${RUBY_VERSION}"
     # The bundler the lockfile names is installed first, so every image uses it.
     docker run --rm \
+        "${TEST_DOCKER_CPUS[@]}" \
         --user "$(id --user):$(id --group)" \
         "${DOCKER_MOUNTS[@]}" \
         "${DOCKER_ENVIRONMENT[@]}" \

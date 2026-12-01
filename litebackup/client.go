@@ -31,11 +31,11 @@ import (
 
 // SDKVersion is the version sent with every call. Daemons refuse SDKs older
 // than their minimum with sdk_unsupported.
-const SDKVersion = "1.10.2"
+const SDKVersion = "1.11.0"
 
 // MinimumDaemonVersion is the oldest daemon this SDK talks to. Connect
 // refuses an older one with daemon_unsupported.
-const MinimumDaemonVersion = "1.10.0"
+const MinimumDaemonVersion = "1.11.0"
 
 const (
 	sdkVersionHeader    = "Litebackup-SDK-Version"
@@ -179,9 +179,9 @@ func (c *Client) checkDaemon(ctx context.Context) error {
 			"the litebackup daemon %s, and this SDK needs %s or later. "+
 				"Upgrade the server and all clients together. First stop the daemon with `%s`, "+
 				"or stop the service if `litebackup install service` runs it; "+
-				"releases before 1.9.0 require a new server data directory "+
+				"use fresh client state, a new server data directory "+
 				"and a new, empty bucket; "+
-				"then install litebackup 1.10.0 on the server and all clients "+
+				"then install litebackup 1.11.0 on the server and all clients "+
 				"and restart them",
 			reported,
 			MinimumDaemonVersion,

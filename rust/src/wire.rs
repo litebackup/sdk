@@ -255,8 +255,8 @@ pub(crate) fn check_daemon_version(client_version: &str, session: Option<&str>) 
             "the litebackup daemon {reported}, and this SDK needs {MINIMUM_DAEMON_VERSION} or later. \
              Upgrade the server and all clients together. First stop the daemon with `{drain}`, \
              or stop the service if `litebackup install service` runs it; \
-             releases before 1.9.0 require a new server data directory and a new, empty bucket; \
-             then install litebackup 1.10.0 on the server and all clients \
+             use fresh client state, a new server data directory and a new, empty bucket; \
+             then install litebackup 1.11.0 on the server and all clients \
              and restart them"
         ),
     ))
@@ -265,7 +265,7 @@ pub(crate) fn check_daemon_version(client_version: &str, session: Option<&str>) 
 /// The error of a non-200 answer. A JSON object gives its `request_id` (else
 /// the response header's) and its `field`, with or without a code; with a
 /// string code it gives that code verbatim, its message, and its other
-/// fields that are not null as details. Anything else is `http_<status>`
+/// fields that are not null as attributes. Anything else is `http_<status>`
 /// with the trimmed text, or a code-less object's message.
 pub(crate) fn response_error(status: u16, header_request_id: Option<&str>, body: &[u8]) -> Error {
     let text = String::from_utf8_lossy(body);
@@ -290,7 +290,7 @@ pub(crate) fn response_error(status: u16, header_request_id: Option<&str>, body:
     let error = match code {
         Some(Value::String(code)) if !code.is_empty() => {
             fields.retain(|_, value| !value.is_null());
-            Error::new(code, message.unwrap_or_default()).with_status(status).with_details(fields)
+            Error::new(code, message.unwrap_or_default()).with_status(status).with_attributes(fields)
         }
         _ => match message {
             Some(message) => Error::new(format!("http_{status}"), message).with_status(status),
@@ -348,7 +348,7 @@ mod tests {
 
     #[test]
     fn versions_compare_numbers_and_ignore_suffixes() {
-        assert_eq!(compare_versions("1.10.0", "1.9.9"), Ordering::Greater);
+        assert_eq!(compare_versions("1.11.0", "1.9.9"), Ordering::Greater);
         assert_eq!(compare_versions("1.1.0-rc.1", "1.1.0"), Ordering::Equal);
         assert_eq!(compare_versions("1.1", "1.1.0"), Ordering::Equal);
         assert_eq!(compare_versions("1.x.0", "1.0.0"), Ordering::Equal);
@@ -374,9 +374,9 @@ mod tests {
             br#"{"code":"bucket_unreachable","message":"m","request_id":"r1","field":"x","extra":1}"#,
         );
         assert_eq!((error.code(), error.message(), error.status()), ("bucket_unreachable", "m", 503));
-        assert_eq!(error.details().get("extra"), Some(&Value::from(1)));
+        assert_eq!(error.attributes().get("extra"), Some(&Value::from(1)));
         assert_eq!((error.request_id(), error.field()), (Some("r1"), Some("x")));
-        assert!(error.details().get("request_id").is_none() && error.details().get("field").is_none());
+        assert!(error.attributes().get("request_id").is_none() && error.attributes().get("field").is_none());
         let error = response_error(502, Some("req-1"), b"  <html>bad gateway</html>\n");
         assert_eq!((error.code(), error.message()), ("http_502", "<html>bad gateway</html>"));
         assert_eq!((error.request_id(), error.field()), (Some("req-1"), None));
@@ -389,7 +389,7 @@ mod tests {
         let error = response_error(500, Some("header-id"), br#"{"code":7,"request_id":"r1","field":"path"}"#);
         assert_eq!(error.code(), "http_500");
         assert_eq!((error.request_id(), error.field()), (Some("r1"), Some("path")));
-        assert!(error.details().is_empty());
+        assert!(error.attributes().is_empty());
         let error = response_error(500, Some("header-id"), br#"{"message":"m","request_id":""}"#);
         assert_eq!(error.request_id(), Some("header-id"));
         let error = response_error(500, None, br#"{"message":"m","request_id":""}"#);
@@ -397,9 +397,9 @@ mod tests {
     }
 
     #[test]
-    fn details_leave_null_fields_out() {
+    fn attributes_leave_null_fields_out() {
         let error = response_error(404, None, br#"{"code":"not_found","message":"m","rule":null,"other":0}"#);
-        assert_eq!(error.details().get("rule"), None);
-        assert_eq!(error.details().get("other"), Some(&Value::from(0)));
+        assert_eq!(error.attributes().get("rule"), None);
+        assert_eq!(error.attributes().get("other"), Some(&Value::from(0)));
     }
 }

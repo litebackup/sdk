@@ -117,7 +117,7 @@ module Litebackup
     end
 
     # Connects, starting the daemon when needed; fails with daemon_unsupported
-    # for a daemon older than 1.10.0.
+    # for a daemon older than 1.11.0.
     def connect
       ensure_open
       @connect_lock.synchronize do
@@ -217,7 +217,7 @@ module Litebackup
     # once the daemon saved it. Starting the same path again with the same
     # settings returns the saved rule, so call it on every start. Different
     # settings for a saved path raise rule_exists with the saved rule in
-    # details["rule"].
+    # attributes["rule"].
     def start(source, name: nil, prefix: nil, maximum_local_databases: nil,
               offload_durability: Durability::SERVER, offload_rollback_journal: false)
       @client.call(Wire.start_backup(source, name: name, prefix: prefix,

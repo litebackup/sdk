@@ -277,7 +277,7 @@ async fn a_close_that_holds_the_connection_is_tried_again_on_release() {
     adapter.close_as(Closing::FailsWithTheConnection);
     let error = pool.release(NAME).await.expect_err("the close failed");
     assert_eq!(error.lease_cleanup().map(|cleanup| cleanup.step.as_str()), Some("close"));
-    assert_eq!(error.details().get("acquired"), Some(&Value::Bool(true)));
+    assert_eq!(error.attributes().get("acquired"), Some(&Value::Bool(true)));
     assert_eq!(release_bodies(&daemon).len(), 0);
     adapter.close_as(Closing::Succeeds);
     pool.release(NAME).await.unwrap();

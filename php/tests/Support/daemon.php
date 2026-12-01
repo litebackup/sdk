@@ -49,7 +49,7 @@ declare(strict_types=1);
  *   {"command": "exit"}                      stop and exit
  */
 
-const STATUS_BODY = '{"session":"contract","server":"http://example","client_version":"1.10.0",'
+const STATUS_BODY = '{"session":"contract","server":"http://example","client_version":"1.11.0",'
     . '"session_id":"s","watch":"inotify","databases":[]}';
 const READ_SIZE = 65536;
 
@@ -360,19 +360,19 @@ final class Daemon
             }
             touch($path);
         }
-        $when = $this->now() + (float) ($answer['delay_seconds'] ?? 0);
+        $sendTime = $this->now() + (float) ($answer['delay_seconds'] ?? 0);
         if (($answer['close'] ?? false) && !isset($answer['raw'])) {
-            $connection->writes[] = [$when, '', true];
+            $connection->writes[] = [$sendTime, '', true];
         } elseif (isset($answer['trickle'])) {
-            $connection->trickle = [$when, (string) $answer['trickle']['bytes']];
+            $connection->trickle = [$sendTime, (string) $answer['trickle']['bytes']];
             $connection->trickleSeconds = (float) $answer['trickle']['seconds'];
         } elseif (isset($answer['raw'])) {
             // raw with close writes the bytes and then closes, ending a body that runs to the end of the stream.
-            $connection->writes[] = [$when, (string) $answer['raw'], (bool) ($answer['close'] ?? false)];
+            $connection->writes[] = [$sendTime, (string) $answer['raw'], (bool) ($answer['close'] ?? false)];
         } else {
             $body = array_key_exists('json', $answer) ? json_encode($answer['json']) : (string) ($answer['body'] ?? '');
             $head = ['HTTP/1.1 ' . (int) ($answer['status'] ?? 200) . ' Answer'];
-            $clientVersion = array_key_exists('client_version', $this->plan) ? $this->plan['client_version'] : '1.10.0';
+            $clientVersion = array_key_exists('client_version', $this->plan) ? $this->plan['client_version'] : '1.11.0';
             if ($clientVersion !== null) {
                 $head[] = 'Litebackup-Client-Version: ' . $clientVersion;
             }
@@ -381,10 +381,10 @@ final class Daemon
             foreach ($answer['headers'] ?? [] as $line) {
                 $head[] = $line;
             }
-            $connection->writes[] = [$when, implode("\r\n", $head) . "\r\n\r\n" . $body, false];
+            $connection->writes[] = [$sendTime, implode("\r\n", $head) . "\r\n\r\n" . $body, false];
         }
         if ($answer['stop'] ?? false) {
-            $connection->writes[] = [$when, '', 'stop:' . ($answer['serve_after_seconds'] ?? '')];
+            $connection->writes[] = [$sendTime, '', 'stop:' . ($answer['serve_after_seconds'] ?? '')];
         }
     }
 

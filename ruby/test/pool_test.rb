@@ -244,7 +244,7 @@ class PoolTest < Minitest::Test
   # A rule database without a local limit stays open while idle; idle_close,
   # or a rule that offloads, closes it.
   [[0, nil, false], [0, 0.05, true], [5, nil, true]].each do |maximum_local_databases, idle_close, closed|
-    define_method("test_use_closes_idle_only_when_rule_offloads_#{maximum_local_databases}_#{idle_close.inspect}") do
+    define_method("test_idle_close_with_offload_rules_#{maximum_local_databases}_#{idle_close.inspect}") do
       Litebackup::Pool.check_seconds = 0.01
       Litebackup::Pool.offload_idle_close_seconds = 0.05
       rule_path = File.join(@working_directory, "42.sqlite")
@@ -460,7 +460,7 @@ class PoolTest < Minitest::Test
       pool.use(RULE_NAME) { nil }
       error = reported.pop(timeout: 10)
       assert_equal("close", error.step)
-      assert_equal(false, error.details["acquired"])
+      assert_equal(false, error.attributes["acquired"])
       await_reported(10) { daemon.steps.count("close") == 2 }
       await_reported(10) { !entries(pool).key?(RULE_NAME) }
       pool.close

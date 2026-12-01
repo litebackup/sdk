@@ -12,21 +12,33 @@ module Litebackup
   module Paths
     DEFAULT_SESSION = "default"
     SESSION_PATTERN = /\A[a-z0-9][a-z0-9._-]*\z/
+    SERVICE_FORMAT = "1.11.0"
 
     module_function
 
-    # The runtime directory and uid a service configuration file names, or nil.
+    # The runtime directory and uid a service configuration file names, or
+    # nil when there is none. A file of any other format is refused, so a
+    # caller never reaches another socket.
     def runtime_directory(path)
-      configuration = JSON.parse(File.read(path))
-      return nil unless configuration.is_a?(Hash)
-
+      configuration = begin
+        JSON.parse(File.read(path))
+      rescue JSON::ParserError
+        nil
+      end
+      configuration = {} unless configuration.is_a?(Hash)
       directory = configuration["runtime_directory"]
-      return nil unless directory.is_a?(String) && !directory.empty?
+      unless configuration["format"] == SERVICE_FORMAT && directory.is_a?(String) && !directory.empty?
+        raise Litebackup.invalid_argument(
+          "#{path} is not a #{SERVICE_FORMAT} service configuration; start a fresh installation of #{SERVICE_FORMAT}"
+        )
+      end
 
       uid = configuration["uid"]
       [directory, uid.is_a?(Integer) ? uid : nil]
-    rescue SystemCallError, IOError, JSON::ParserError
+    rescue Errno::ENOENT, Errno::ENOTDIR
       nil
+    rescue SystemCallError, IOError => e
+      raise Litebackup.invalid_argument("reading #{path} failed: #{e.message}")
     end
 
     # The session name and its socket path.

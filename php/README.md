@@ -1,7 +1,9 @@
 # Litebackup for PHP
 
-Back up, replicate, and restore SQLite databases with your Litebackup server
-and bucket, from PHP, Laravel, and Symfony. PHP 8.2 or later on Linux or
+Use SQLite in production with PHP, Laravel, and Symfony. Litebackup adds continuous backups,
+live read replicas, and automatic failover while your app keeps its SQLite driver.
+
+PHP 8.2 or later on Linux or
 macOS. The package needs only `ext-json`; the PDO adapter needs
 `ext-pdo_sqlite`, the SQLite3 adapter `ext-sqlite3`, and release
 verification `ext-sodium`.
@@ -46,7 +48,7 @@ try {
 `backups->start()` returns the saved rule when the same path was registered
 with the same settings, so call it on every start. Different settings for a
 saved path raise `rule_exists`, with the saved rule in
-`$error->details['rule']`.
+`$error->attributes['rule']`.
 
 ## Laravel and Symfony
 
@@ -105,7 +107,7 @@ is called again or closed; the guide covers PHP-FPM and workers.
 
 Every failure is a `Litebackup\LitebackupError` with `errorCode`, the
 message, `status`, `requestId` (quote it when reporting a problem), `field`
-(the request field at fault), and `details`. `Litebackup\ErrorCode` names the codes
+(the request field at fault), and `attributes`. `Litebackup\ErrorCode` names the codes
 worth matching:
 
 ```php

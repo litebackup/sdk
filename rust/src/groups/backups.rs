@@ -84,7 +84,7 @@ impl<'c> Backups<'c> {
     ///
     /// # Errors
     ///
-    /// `rule_exists`, with the saved rule in `details()["rule"]`, for a path
+    /// `rule_exists`, with the saved rule in `attributes()["rule"]`, for a path
     /// saved with different settings, and `invalid_argument` for an empty
     /// source or a name and a prefix together.
     pub async fn start(&self, source: impl AsRef<Path>, options: BackupOptions) -> Result<BackupRule> {

@@ -145,8 +145,8 @@ module Litebackup
         "the litebackup daemon #{reported}, and this SDK needs #{MINIMUM_DAEMON_VERSION} or later. " \
         "Upgrade the server and all clients together. First stop the daemon with `#{drain}`, " \
         "or stop the service if `litebackup install service` runs it; " \
-        "releases before 1.9.0 require a new server data directory and a new, empty bucket; " \
-        "then install litebackup 1.10.0 on the server and all clients " \
+        "use fresh client state, a new server data directory and a new, empty bucket; " \
+        "then install litebackup 1.11.0 on the server and all clients " \
         "and restart them"
       )
     end

@@ -44,7 +44,7 @@ so make one there.
 `backups->start()` returns the saved rule when the same path was registered
 with the same settings, so call it on every start. Different settings for a
 saved path raise `rule_exists`, with the saved rule in
-`$error->details['rule']`.
+`$error->attributes['rule']`.
 
 Durations are seconds, so `timeout: 90` and `timeout: 1.5` are both
 accepted. Times are `DateTimeImmutable`, and paths are a string, an
@@ -263,7 +263,7 @@ commands never call the daemon.
 ## Errors
 
 Every failure is a `Litebackup\LitebackupError` with `errorCode`, the
-message, `status`, and `details`. The code is `errorCode` because PHP's
+message, `status`, and `attributes`. The code is `errorCode` because PHP's
 `getCode()` is an integer; `describe()` gives the code and the message as one
 line, and `getPrevious()` the underlying error. `Litebackup\ErrorCode` names
 the codes worth matching:

@@ -3,14 +3,14 @@
 # its own vendor directory and run its PHPUnit suite. scripts/test runs each
 # lane on the PHP versions its php-versions file lists.
 #
-# Usage: tests/frameworks/test-lane LANE
+# Usage: tests/frameworks/test-framework FRAMEWORK
 set -o errexit
 set -o nounset
 set -o pipefail
 
-LANE="${1:?name a lane, such as laravel-12}"
-LANE_DIRECTORY="$(cd "$(dirname "${0}")/${LANE}" && pwd)"
-cd "${LANE_DIRECTORY}"
-echo "lane ${LANE}"
+FRAMEWORK="${1:?name a lane, such as laravel-12}"
+FRAMEWORK_DIRECTORY="$(cd "$(dirname "${0}")/${FRAMEWORK}" && pwd)"
+cd "${FRAMEWORK_DIRECTORY}"
+echo "lane ${FRAMEWORK}"
 composer install --no-interaction --no-progress --quiet
 vendor/bin/phpunit

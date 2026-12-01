@@ -1,7 +1,9 @@
 # Litebackup for Ruby
 
-Back up, replicate, and restore SQLite databases with your Litebackup server
-and bucket, from Ruby and Rails. Ruby 3.2 or later on Linux or macOS. The gem
+Use SQLite in production with Ruby and Rails. Litebackup adds continuous backups,
+live read replicas, and automatic failover while your app keeps its SQLite driver.
+
+Ruby 3.2 or later on Linux or macOS. The gem
 has no runtime dependencies; the sqlite3 adapter and the Rails integration
 load those gems when you require them.
 
@@ -36,7 +38,7 @@ end
 
 `backups.start` returns the saved rule when the same path was registered
 with the same settings, so call it on every start. Different settings for a
-saved path raise `rule_exists`, with the saved rule in `error.details["rule"]`.
+saved path raise `rule_exists`, with the saved rule in `error.attributes["rule"]`.
 
 ## Rails
 
@@ -88,7 +90,7 @@ pool closes the database. A block that raises, or that it leaves with
 ## Errors
 
 Every failure is a `Litebackup::Error` with `code`, `message`, `status`,
-`request_id`, `field`, and `details`. `request_id` is the ID to quote when
+`request_id`, `field`, and `attributes`. `request_id` is the ID to quote when
 reporting a problem, and `field` is the request field at fault; each is `nil`
 when there is none. `Litebackup::ErrorCode` names the codes worth matching:
 

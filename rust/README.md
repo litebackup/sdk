@@ -1,7 +1,9 @@
 # Litebackup for Rust
 
-Back up, replicate, and restore SQLite databases with your Litebackup server
-and bucket, from Rust. Rust 1.94 or later and a tokio runtime, on Linux or
+Use SQLite in production with Rust. Litebackup adds continuous backups,
+live read replicas, and automatic failover while your app keeps its SQLite driver.
+
+Rust 1.94 or later and a tokio runtime, on Linux or
 macOS.
 
 Add the crate `litebackup` from crates.io, at the version of the
@@ -9,7 +11,7 @@ Add the crate `litebackup` from crates.io, at the version of the
 
 ```toml
 [dependencies]
-litebackup = "1.10.2"
+litebackup = "1.11.0"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ```
 
@@ -43,7 +45,7 @@ async fn main() -> litebackup::Result<()> {
 `backups().start()` returns the saved rule when the same path was registered
 with the same settings, so call it on every start. Different settings for a
 saved path fail with `rule_exists`, with the saved rule in
-`error.details()["rule"]`. `litebackup::startup::register_backups` registers
+`error.attributes()["rule"]`. `litebackup::startup::register_backups` registers
 a list of databases at once, creating a missing file empty.
 
 Every call is async on tokio, and dropping a call's future stops waiting for
@@ -60,7 +62,7 @@ this machine, so no other machine writes it, and keeps the lock until the
 pool releases it. With the `rusqlite` feature:
 
 ```toml
-litebackup = { version = "1.10.2", features = ["rusqlite"] }
+litebackup = { version = "1.11.0", features = ["rusqlite"] }
 ```
 
 ```rust
@@ -137,7 +139,7 @@ links one bundled SQLite.
 ## Errors
 
 Every failure is a `litebackup::Error` with `code()`, `message()`,
-`status()`, `request_id()`, `field()`, and `details()`; quote `request_id()` when
+`status()`, `request_id()`, `field()`, and `attributes()`; quote `request_id()` when
 reporting a problem. `litebackup::ErrorCode` names the codes worth matching:
 
 ```rust

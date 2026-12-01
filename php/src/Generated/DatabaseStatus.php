@@ -33,19 +33,19 @@ final readonly class DatabaseStatus
          */
         public string $role,
         /**
-         * pending while a backup or failover origin holds no write lock, as after a start or a
-         * drain, until a sync takes it (a start takes back the lock of each backup a drain left
-         * pending while the head is still the version it last synced); syncing while changes
-         * stream; retrying while an origin's syncs fail, with error saying why and next_retry when
-         * the next attempt runs; synced when the server holds every change: a backup or failover
-         * origin whose last sync landed with no change seen after it, until its next change, or a
-         * released database whose last version is on the server; waiting while another machine is
-         * the origin; offloading while being removed locally after its last sync, or finishing a
-         * removal a stop interrupted; acquire brings it back; offloaded when the local file was
-         * removed because the server, or the bucket when the offload asked for it, holds its last
-         * version; stopped for a stopped replica; conflicted when this copy was refused and left as
-         * it is, because its file differs from the server head or its write lock was lost or
-         * broken; error, with error saying why
+         * pending while a backup or failover origin awaits a worker or holds no write lock, as
+         * after a start or a drain, until a sync takes it (a start takes back the lock of each
+         * backup a drain left pending while the head is still the version it last synced); syncing
+         * while changes stream; retrying while an origin's syncs fail, with error saying why and
+         * next_retry when the next attempt runs; synced when the server holds every change: a
+         * backup or failover origin whose last sync landed with no change seen after it, until its
+         * next change, or a released database whose last version is on the server; waiting while
+         * another machine is the origin; offloading while being removed locally after its last
+         * sync, or finishing a removal a stop interrupted; acquire brings it back; offloaded when
+         * the local file was removed because the server, or the bucket when the offload asked for
+         * it, holds its last version; stopped for a stopped replica; conflicted when this copy was
+         * refused and left as it is, because its file differs from the server head or its write
+         * lock was lost or broken; error, with error saying why
          */
         public string $state,
         /** the database is acquired and released by a worker rather than backed up continuously */

@@ -318,7 +318,7 @@ async def test_async_use_brings_back_and_holds_open(database_state: str, tmp_pat
     ("maximum_local_databases", "idle_close", "closed"),
     [(0, None, False), (0, 0.05, True), (5, None, True)],
 )
-def test_use_closes_idle_only_when_rule_offloads(
+def test_idle_close_with_offload_rules(
     maximum_local_databases: int,
     idle_close: float | None,
     closed: bool,
@@ -345,7 +345,7 @@ def test_use_closes_idle_only_when_rule_offloads(
         assert ("close" in daemon.steps) == closed, daemon.steps
 
 
-async def test_async_use_closes_idle_when_rule_offloads(
+async def test_async_idle_close_with_offload_rules(
     tmp_path: Path, lease_daemons: Callable[..., LeaseDaemon], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(_pool, "POOL_CHECK_SECONDS", 0.01)
@@ -723,7 +723,7 @@ def test_failed_close_after_use_is_reported_and_retried(
         with pool.use(RULE_NAME):
             pass
         wait_until(lambda: bool(reported))
-        assert reported[0].step == "close" and reported[0].details["acquired"] is False
+        assert reported[0].step == "close" and reported[0].attributes["acquired"] is False
         wait_until(lambda: daemon.steps.count("close") == 2)
         wait_until(lambda: RULE_NAME not in pool._entries)
         pool.close()

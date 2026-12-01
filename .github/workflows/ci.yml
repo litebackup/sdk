@@ -152,10 +152,10 @@ jobs:
         run: vendor/bin/php-cs-fixer check --diff --show-progress=none
       - name: Framework lanes
         run: |
-          for lane in tests/frameworks/*/; do
-            lane="${lane%/}"
-            if [ -f "${lane}/php-versions" ] && grep --quiet --line-regexp --fixed-strings "${PHP_MINOR}" "${lane}/php-versions"; then
-              tests/frameworks/test-lane "$(basename "${lane}")"
+          for framework in tests/frameworks/*/; do
+            framework="${framework%/}"
+            if [ -f "${framework}/php-versions" ] && grep --quiet --line-regexp --fixed-strings "${PHP_MINOR}" "${framework}/php-versions"; then
+              tests/frameworks/test-framework "$(basename "${framework}")"
             fi
           done
         env:

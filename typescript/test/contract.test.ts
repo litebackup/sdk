@@ -45,7 +45,7 @@ function readFixture<T>(fixtureDirectory: string, name: string, cwd = "/"): T {
 }
 
 /** A daemon on a unix socket that answers the connect probe itself and hands every other request to reply. */
-async function contractDaemon(t: TestContext, reply: (request: Received) => Reply | Promise<Reply>, clientVersion: string | null = "1.10.0") {
+async function contractDaemon(t: TestContext, reply: (request: Received) => Reply | Promise<Reply>, clientVersion: string | null = "1.11.0") {
   const directory = await mkdtemp(join(tmpdir(), "lbc-"));
   const socketPath = join(directory, "client.sock");
   const received: Received[] = [];
@@ -59,7 +59,7 @@ async function contractDaemon(t: TestContext, reply: (request: Received) => Repl
       if (clientVersion !== null) res.setHeader("litebackup-client-version", clientVersion);
       if (request.method === "GET" && request.path === "/v1/status/show" && JSON.stringify(request.query) === JSON.stringify({ limit: "1" })) {
         res.setHeader("content-type", "application/json");
-        res.end(JSON.stringify({ session: "contract", server: "http://example", client_version: "1.10.0", session_id: "s", watch: "inotify", databases: [] }));
+        res.end(JSON.stringify({ session: "contract", server: "http://example", client_version: "1.11.0", session_id: "s", watch: "inotify", databases: [] }));
         return;
       }
       received.push(request);
@@ -205,7 +205,7 @@ for (const name of fixtureNames("requests")) {
 
 interface ErrorFixture {
   response: { status: number; content_type: string; body: string; headers?: Record<string, string> };
-  expect: { code: string; message: string; status: number; request_id: string | null; field: string | null; details: Record<string, unknown> };
+  expect: { code: string; message: string; status: number; request_id: string | null; field: string | null; attributes: Record<string, unknown> };
 }
 
 for (const name of fixtureNames("errors")) {
@@ -219,7 +219,7 @@ for (const name of fixtureNames("errors")) {
       assert.equal(error.status, fixture.expect.status);
       assert.equal(error.requestId, fixture.expect.request_id);
       assert.equal(error.field, fixture.expect.field);
-      assert.deepEqual(error.details, fixture.expect.details);
+      assert.deepEqual(error.attributes, fixture.expect.attributes);
       return true;
     });
   });
@@ -339,7 +339,7 @@ interface RaisedError {
   code?: string;
   step?: string;
   cause?: string;
-  details?: Record<string, unknown>;
+  attributes?: Record<string, unknown>;
 }
 
 interface LifecycleFixture {
@@ -464,7 +464,7 @@ for (const name of fixtureNames("lifecycle")) {
           if (expected.source === "open") return assert.equal(actual, openError, call);
           if (expected.code === "cancelled" && fixture.cancel === "work-returns") assert.equal((actual as Error).cause, controller.signal.reason);
           assert.ok(actual instanceof LitebackupError && actual.code === expected.code, `${call} error ${index} is ${String(actual)}, want ${expected.code}`);
-          if (expected.details) assert.deepEqual(actual.details, expected.details);
+          if (expected.attributes) assert.deepEqual(actual.attributes, expected.attributes);
           if (expected.step) assert.ok(actual instanceof LeaseCleanupError && actual.step === expected.step, `${call} error ${index} is ${String(actual)}, want a ${expected.step} LeaseCleanupError`);
           if (expected.cause === "close") assert.equal(actual.cause, closeError);
           if (expected.cause === "release") assert.ok(actual.cause instanceof LitebackupError && actual.cause.code === "unavailable");

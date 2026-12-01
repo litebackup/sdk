@@ -6,7 +6,7 @@ Add the crate `litebackup` from crates.io, with the features you need:
 
 ```toml
 [dependencies]
-litebackup = { version = "1.10.2", features = ["rusqlite"] }
+litebackup = { version = "1.11.0", features = ["rusqlite"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ```
 
@@ -46,7 +46,7 @@ with `fork`, its calls fail with `invalid_argument`, so connect one there.
 `backups().start()` returns the saved rule when the same path was registered
 with the same settings, so call it on every start. Different settings for a
 saved path fail with `rule_exists`, with the saved rule in
-`error.details()["rule"]`.
+`error.attributes()["rule"]`.
 
 Every call is async. Optional settings are options structs built from
 `Default` with setters, such as
@@ -297,7 +297,7 @@ such as a watch's retried long-poll or a pool dropped without `close()`.
 ## Errors
 
 Every call fails with a `litebackup::Error`, which has `code()`, `message()`,
-`status()`, and `details()`; it displays as the code and the message.
+`status()`, and `attributes()`; it displays as the code and the message.
 `litebackup::ErrorCode` names the codes worth matching, and a code the
 daemon answers with that it does not list is kept verbatim:
 

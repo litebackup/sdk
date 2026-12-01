@@ -47,9 +47,9 @@ func createTenant(ctx context.Context, id string) error {
 	return err
 }
 
-// awaitTracked waits until the rule's background listing tracks a new tenant
+// waitUntilTracked waits until the rule's background listing tracks a new tenant
 // file, which pool.Use needs; a tenant that existed before is tracked at once.
-func awaitTracked(ctx context.Context, client *litebackup.Client, name string) error {
+func waitUntilTracked(ctx context.Context, client *litebackup.Client, name string) error {
 	deadline := time.Now().Add(2 * time.Minute)
 	for {
 		_, err := client.Database(ctx, name)
@@ -83,7 +83,7 @@ func main() {
 	if err := createTenant(ctx, tenantID); err != nil {
 		log.Fatal(err)
 	}
-	if err := awaitTracked(ctx, client, "tenants/"+tenantID+".sqlite"); err != nil {
+	if err := waitUntilTracked(ctx, client, "tenants/"+tenantID+".sqlite"); err != nil {
 		log.Fatal(err)
 	}
 	pool, err := litebackup.NewPool(client, &litebackup.PoolArgs[*sql.DB]{

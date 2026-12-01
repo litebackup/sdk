@@ -12,10 +12,10 @@ import (
 	"time"
 )
 
-// TestConnectStopsLaunchingWhenCancelled checks that Connect returns
+// TestCancelledConnectStopsLaunch checks that Connect returns
 // cancelled soon after its context ends while litebackup launch stalls, even
 // when a process the launch started keeps its output open.
-func TestConnectStopsLaunchingWhenCancelled(t *testing.T) {
+func TestCancelledConnectStopsLaunch(t *testing.T) {
 	directory := t.TempDir()
 	binary := filepath.Join(directory, "litebackup")
 	// The shell's child sleep keeps the output pipe open after the shell is killed.

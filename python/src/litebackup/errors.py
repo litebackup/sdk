@@ -44,7 +44,7 @@ class ErrorCode:
     RULE_DATABASE = _spec_codes.RULE_DATABASE
     """A backup rule on this machine keeps the database and its write lock, so it cannot be released; stop its backup instead."""
     RULE_EXISTS = _spec_codes.RULE_EXISTS
-    """The path already has a backup rule with other settings; ``details["rule"]`` is the saved rule."""
+    """The path already has a backup rule with other settings; ``attributes["rule"]`` is the saved rule."""
     LOCK_UNAVAILABLE = _spec_codes.LOCK_UNAVAILABLE
     """Another machine writes the database."""
     LOCK_LOST = _spec_codes.LOCK_LOST
@@ -68,7 +68,7 @@ class LitebackupError(Exception):
     ``request_id`` is the ID to quote when reporting a problem: the answer's
     ``request_id``, or else its ``Litebackup-Request-ID`` header, or ``None``.
     ``field`` is the request field at fault, or ``None``.
-    ``details`` holds the answer's fields besides code, message, request_id, and field, except those
+    ``attributes`` holds the answer's fields besides code, message, request_id, and field, except those
     whose value is null, under their wire names, such as ``rule`` for ``rule_exists`` from ``backups.start()``. For
     ``lease_cleanup_failed`` it holds step, name, path, and acquired or durability.
     The underlying error, when there is one, is ``__cause__``.
@@ -79,14 +79,14 @@ class LitebackupError(Exception):
     status: int
     request_id: str | None
     field: str | None
-    details: dict[str, Any]
+    attributes: dict[str, Any]
 
     def __init__(
         self,
         code: str,
         message: str,
         status: int = 0,
-        details: dict[str, Any] | None = None,
+        attributes: dict[str, Any] | None = None,
         request_id: str | None = None,
         field: str | None = None,
     ) -> None:
@@ -96,12 +96,12 @@ class LitebackupError(Exception):
         self.status = status
         self.request_id = request_id
         self.field = field
-        self.details = details if details is not None else {}
+        self.attributes = attributes if attributes is not None else {}
 
     def __repr__(self) -> str:
         return (
             f"LitebackupError(code={self.code!r}, message={self.message!r}, status={self.status!r}, "
-            f"request_id={self.request_id!r}, field={self.field!r}, details={self.details!r})"
+            f"request_id={self.request_id!r}, field={self.field!r}, attributes={self.attributes!r})"
         )
 
 
@@ -125,8 +125,8 @@ class LeaseCleanupError(LitebackupError):
     step: LeaseCleanupStep
     name: str
 
-    def __init__(self, step: LeaseCleanupStep, name: str, message: str, details: dict[str, Any]) -> None:
-        super().__init__(ErrorCode.LEASE_CLEANUP_FAILED, message, details=details)
+    def __init__(self, step: LeaseCleanupStep, name: str, message: str, attributes: dict[str, Any]) -> None:
+        super().__init__(ErrorCode.LEASE_CLEANUP_FAILED, message, attributes=attributes)
         self.step = step
         self.name = name
 

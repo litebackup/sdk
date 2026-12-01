@@ -151,7 +151,7 @@ impl Server {
             .output()
             .map_err(|error| error.to_string())?;
         let created: serde_json::Value = serde_json::from_slice(&output.stdout).map_err(|error| error.to_string())?;
-        let token = created["token"].as_str().ok_or("no token yet")?;
+        let token = created["join_token"].as_str().ok_or("no token yet")?;
         Ok(format!("{token}@http://{}", self.address))
     }
 
@@ -290,7 +290,7 @@ async fn backs_up_registers_again_restores_replicates_acquires_and_releases() {
     let changed = web1.backups().start(&main_path, BackupOptions::default().maximum_local_databases(4)).await;
     let changed = changed.expect_err("changed settings were saved");
     assert_eq!(changed.code(), ErrorCode::RULE_EXISTS);
-    assert_eq!(changed.details()["rule"]["id"], rule.id.as_str());
+    assert_eq!(changed.attributes()["rule"]["id"], rule.id.as_str());
     web1.databases().sync(&rule.name).await.unwrap();
     add_items(&main_path, 5);
     let synced = web1.databases().sync(&rule.name).await.unwrap();
@@ -431,8 +431,8 @@ async fn a_failed_close_leaves_the_database_acquired_until_release() {
     let cleanup = &error.errors[0];
     assert_eq!(cleanup.code(), ErrorCode::LEASE_CLEANUP_FAILED);
     assert_eq!(cleanup.lease_cleanup().map(|cleanup| cleanup.step.as_str()), Some("close"));
-    let details = serde_json::json!({"step": "close", "name": "agents/9.sqlite", "path": path, "acquired": true});
-    assert_eq!(serde_json::Value::Object(cleanup.details().clone()), details);
+    let attributes = serde_json::json!({"step": "close", "name": "agents/9.sqlite", "path": path, "acquired": true});
+    assert_eq!(serde_json::Value::Object(cleanup.attributes().clone()), attributes);
     assert!(worker.databases().writer("agents/9.sqlite").await.unwrap().this_machine);
     pool.release("agents/9.sqlite").await.unwrap();
     assert!(!worker.databases().writer("agents/9.sqlite").await.unwrap().this_machine);

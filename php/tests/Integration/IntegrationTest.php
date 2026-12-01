@@ -115,8 +115,8 @@ final class IntegrationTest extends TestCase
     {
         $created = json_decode($this->admin('join-token', 'create', '--name', $name, '--stdout-format', 'json'), true);
         self::assertIsArray($created);
-        self::assertIsString($created['token'] ?? null);
-        return $created['token'] . '@http://' . $this->address;
+        self::assertIsString($created['join_token'] ?? null);
+        return $created['join_token'] . '@http://' . $this->address;
     }
 
     /** A session of this run; its name carries the tag, so stray daemons are found. */
@@ -231,8 +231,8 @@ final class IntegrationTest extends TestCase
             self::fail('changed settings were saved');
         } catch (LitebackupError $error) {
             self::assertSame('rule_exists', $error->errorCode);
-            self::assertIsArray($error->details['rule']);
-            self::assertSame($rule->id, $error->details['rule']['id']);
+            self::assertIsArray($error->attributes['rule']);
+            self::assertSame($rule->id, $error->attributes['rule']['id']);
         }
         $web1->databases->sync($rule->name);
         self::addItems($mainPath, 5);
@@ -338,7 +338,7 @@ final class IntegrationTest extends TestCase
             self::fail('the pool closed');
         } catch (LeaseCleanupError $error) {
             self::assertSame(['lease_cleanup_failed', 'close'], [$error->errorCode, $error->step]);
-            self::assertSame(['step' => 'close', 'name' => 'agents/9.sqlite', 'path' => $path, 'acquired' => true], $error->details);
+            self::assertSame(['step' => 'close', 'name' => 'agents/9.sqlite', 'path' => $path, 'acquired' => true], $error->attributes);
         }
         self::assertTrue($worker->databases->writer('agents/9.sqlite')->thisMachine);
         $retainedStatement = null;

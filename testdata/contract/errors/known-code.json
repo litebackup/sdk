@@ -1,5 +1,5 @@
 {
-  "description": "A code and message are kept; details are empty. A null field, such as the rule a rule_exists answer carries, stays out of details.",
+  "description": "A code and message are kept; attributes are empty. A null field, such as the rule a rule_exists answer carries, stays out of attributes.",
   "operation": "rules.list",
   "response": {
     "status": 404,
@@ -12,6 +12,6 @@
     "status": 404,
     "request_id": null,
     "field": null,
-    "details": {}
+    "attributes": {}
   }
 }

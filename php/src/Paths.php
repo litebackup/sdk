@@ -11,9 +11,12 @@ final class Paths
     public const SYSTEM_CONFIGURATION_PATH = '/etc/litebackup/client.json';
     public const DEFAULT_SESSION = 'default';
     private const SESSION_PATTERN = '/\A[a-z0-9][a-z0-9._-]*\z/';
+    private const SERVICE_FORMAT = '1.11.0';
 
     /**
-     * The runtime directory and uid a service configuration file names, or null.
+     * The runtime directory and uid a service configuration file names, or
+     * null when there is none. A file of any other format is refused, so a
+     * caller never reaches another socket.
      *
      * @return array{string, ?int}|null
      */
@@ -21,15 +24,22 @@ final class Paths
     {
         $text = @file_get_contents($path);
         if ($text === false) {
-            return null;
+            $failure = error_get_last()['message'] ?? 'unknown error';
+            if (str_ends_with($failure, 'No such file or directory') || str_ends_with($failure, 'Not a directory')) {
+                return null;
+            }
+            throw LitebackupError::invalidArgument('reading ' . $path . ' failed: ' . $failure);
         }
         $configuration = json_decode($text, true);
         if (!is_array($configuration)) {
-            return null;
+            $configuration = [];
         }
         $directory = $configuration['runtime_directory'] ?? null;
-        if (!is_string($directory) || $directory === '') {
-            return null;
+        if (($configuration['format'] ?? null) !== self::SERVICE_FORMAT || !is_string($directory) || $directory === '') {
+            throw LitebackupError::invalidArgument(
+                $path . ' is not a ' . self::SERVICE_FORMAT . ' service configuration; start a fresh installation of '
+                . self::SERVICE_FORMAT,
+            );
         }
         $uid = $configuration['uid'] ?? null;
         return [$directory, is_int($uid) ? $uid : null];

@@ -105,7 +105,7 @@ def response_error(status: int, body: bytes, header_request_id: str = "") -> Lit
     """A non-200 answer: a JSON object's code, message, request_id, field, and other fields, or http_<status> with the text.
 
     For any JSON object, the request ID is the object's, or else the Litebackup-Request-ID header's, and the
-    field is the object's; an empty one is none. Fields whose value is null stay out of details.
+    field is the object's; an empty one is none. Fields whose value is null stay out of attributes.
     """
     text = body.decode("utf-8", "replace")
     try:
@@ -124,8 +124,8 @@ def response_error(status: int, body: bytes, header_request_id: str = "") -> Lit
         return LitebackupError(
             f"http_{status}", message if isinstance(message, str) else text.strip(), status, request_id=request_id, field=field
         )
-    details = {name: value for name, value in decoded.items() if value is not None}
-    return LitebackupError(code, message if isinstance(message, str) else "", status, details, request_id, field)
+    attributes = {name: value for name, value in decoded.items() if value is not None}
+    return LitebackupError(code, message if isinstance(message, str) else "", status, attributes, request_id, field)
 
 
 def compare_versions(left: str, right: str) -> int:
@@ -158,8 +158,8 @@ def check_daemon_version(client_version: str, session: str | None) -> None:
         f"the litebackup daemon {reported}, and this SDK needs {MINIMUM_DAEMON_VERSION} or later. "
         f"Upgrade the server and all clients together. First stop the daemon with `{drain}`, "
         "or stop the service if `litebackup install service` runs it; "
-        "releases before 1.9.0 require a new server data directory and a new, empty bucket; "
-        "then install litebackup 1.10.0 on the server and all clients "
+        "use fresh client state, a new server data directory and a new, empty bucket; "
+        "then install litebackup 1.11.0 on the server and all clients "
         "and restart them",
     )
 

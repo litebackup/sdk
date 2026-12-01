@@ -204,8 +204,8 @@ final class LifecycleContractTest extends DaemonTestCase
             }
             self::assertInstanceOf(LitebackupError::class, $actual, $actual->getMessage());
             self::assertSame($expected['code'], $actual->errorCode, $actual->getMessage());
-            if (array_key_exists('details', $expected)) {
-                self::assertEquals($expected['details'], $actual->details);
+            if (array_key_exists('attributes', $expected)) {
+                self::assertEquals($expected['attributes'], $actual->attributes);
             }
             if (array_key_exists('step', $expected)) {
                 self::assertInstanceOf(LeaseCleanupError::class, $actual);

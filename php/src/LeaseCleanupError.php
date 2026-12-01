@@ -25,15 +25,15 @@ final class LeaseCleanupError extends LitebackupError
     public const STEP_RELEASE = 'release';
 
     /**
-     * @param array<string, mixed> $details
+     * @param array<string, mixed> $attributes
      */
     public function __construct(
         public readonly string $step,
         public readonly string $name,
         string $message,
-        array $details,
+        array $attributes,
         Throwable $previous,
     ) {
-        parent::__construct(ErrorCode::LEASE_CLEANUP_FAILED, $message, 0, $details, $previous);
+        parent::__construct(ErrorCode::LEASE_CLEANUP_FAILED, $message, 0, $attributes, $previous);
     }
 }

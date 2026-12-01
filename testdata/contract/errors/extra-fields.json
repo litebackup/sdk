@@ -1,5 +1,5 @@
 {
-  "description": "Fields besides code and message go to details under their wire names.",
+  "description": "Fields besides code and message go to attributes under their wire names.",
   "operation": "rules.list",
   "response": {
     "status": 409,
@@ -12,7 +12,7 @@
     "status": 409,
     "request_id": null,
     "field": null,
-    "details": {
+    "attributes": {
       "rule": {
         "id": "01a1-rule",
         "path": "/var/lib/app/main.sqlite",

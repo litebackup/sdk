@@ -24,7 +24,7 @@ use Symfony\Component\Console\Output\NullOutput;
  * litebackup:start registers the configured connections, workers register
  * once when they start, and nothing else calls the daemon.
  */
-final class LaravelLaneTest extends TestCase
+final class LaravelIntegrationTest extends TestCase
 {
     private FakeDaemon $daemon;
     private string $directory = '';
@@ -159,7 +159,7 @@ final class LaravelLaneTest extends TestCase
         }
     }
 
-    public function testWorkersRegisterOnceWhenTheyStart(): void
+    public function testWorkerStartupRegistersOnce(): void
     {
         $this->command('queue:work', ['--once' => true, '--stop-when-empty' => true])->assertSuccessful();
         $this->command('queue:work', ['--once' => true, '--stop-when-empty' => true])->assertSuccessful();
@@ -168,7 +168,7 @@ final class LaravelLaneTest extends TestCase
         self::assertCount(1, $this->startRequests());
     }
 
-    public function testOctaneWorkerRegistersWhenItBoots(): void
+    public function testOctaneWorkerRegistersDuringBoot(): void
     {
         $this->events()->dispatch(LitebackupServiceProvider::OCTANE_WORKER_STARTING);
         self::assertCount(1, $this->startRequests());

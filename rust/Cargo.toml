@@ -1,9 +1,9 @@
 [package]
 name = "litebackup"
-version = "1.10.2"
+version = "1.11.0"
 edition = "2024"
 rust-version = "1.94"
-description = "Back up, replicate, and restore SQLite databases with Litebackup"
+description = "Continuous backups, live read replicas, and automatic failover for SQLite"
 license = "MIT"
 homepage = "https://litebackup.com/sdk"
 repository = "https://github.com/litebackup/sdk"

@@ -117,14 +117,14 @@ through the internal Go API models; the public SDKs speak only to the socket.
 ## Errors
 
 Every failure is one error type with six fields: `code`, `message`,
-`status`, `request_id`, `field`, and `details`, and it keeps the cause of a
+`status`, `request_id`, `field`, and `attributes`, and it keeps the cause of a
 failure the SDK raised itself (a connection error, a failed launch) in
 that language's way of chaining errors. Go has `*litebackup.Error`, TypeScript has
 `LitebackupError`, Python has `litebackup.LitebackupError`, Ruby has
 `Litebackup::Error`, PHP has `Litebackup\LitebackupError`, whose code is
 `$error->errorCode` because PHP's `Exception::getCode()` is final and an
 integer, and Rust has `litebackup::Error`, whose fields are the methods
-`error.code()`, `message()`, `status()`, `request_id()`, `field()`, and `details()`.
+`error.code()`, `message()`, `status()`, `request_id()`, `field()`, and `attributes()`.
 
 Decoding a non-200 answer:
 
@@ -137,8 +137,8 @@ Decoding a non-200 answer:
    or failed the call. `field` is the object's `field`, the request field at
    fault, or none when it is absent or null.
 3. Every other field of that object whose value is not null goes into
-   `details` under its wire name, unchanged. `backup-rules/start` answers `rule_exists` with the saved rule in
-   `details.rule`.
+   `attributes` under its wire name, unchanged. `backup-rules/start` answers `rule_exists` with the saved rule in
+   `attributes.rule`.
 4. Anything else, such as a proxy's HTML or an empty body, becomes
    `http_<status>` with the trimmed body text as the message. A JSON object
    without `code` keeps its `message`, if any.
@@ -174,12 +174,10 @@ Every call sends `Litebackup-SDK-Version: <language>/<version>`, such as
 
 Connecting sends `GET /v1/status/show?limit=1`. When the answer's
 `Litebackup-Client-Version` is missing or older than the SDK's minimum
-daemon version (1.10.0), the connect fails with `daemon_unsupported`. The
+daemon version (1.11.0), the connect fails with `daemon_unsupported`. The
 message names both versions and, in the same words in every SDK
-(`version/older.json`), requires the server and all clients to upgrade together.
-Stop the daemon with `litebackup drain --session <session>` (or stop its service),
-install Litebackup 1.10.0 on the server and all clients, and restart them.
-Releases before 1.9.0 require fresh server directories and buckets.
+(`version/older.json`), requires a fresh installation on the server and all
+clients, with new state directories and an empty prefix for each bucket.
 Version comparison is numeric per dotted part and ignores any `-suffix`.
 
 ## Timeouts and cancellation
@@ -498,10 +496,10 @@ Failures:
 
 A close failure never releases or offloads: a connection may still be open, and
 releasing would let another machine write while this one still can. The local
-file is left as it is, still acquired. The error's details are
+file is left as it is, still acquired. The error's attributes are
 `{step: "close", name, path, acquired: true}`, and its message gives the
 recovery: close every connection, then call `release`. A release failure's
-details are `{step: "release", name, path, durability}`. Each
+attributes are `{step: "release", name, path, durability}`. Each
 `LeaseCleanupError` carries the underlying error as its cause.
 
 When more than one error is raised, the first is the one that ended the work

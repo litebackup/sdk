@@ -194,7 +194,7 @@ def daemons() -> Iterator[list[ContractDaemon]]:
 
 
 def start_daemon(
-    daemons: list[ContractDaemon], reply: Callable[[Received], Reply], client_version: str | None = "1.10.0"
+    daemons: list[ContractDaemon], reply: Callable[[Received], Reply], client_version: str | None = "1.11.0"
 ) -> ContractDaemon:
     daemon = ContractDaemon(reply, client_version)
     daemons.append(daemon)
@@ -237,13 +237,13 @@ async def test_errors(name: str, client_mode: str, daemons: list[ContractDaemon]
             await invoke(client, "rules.list", {})
         expected = fixture["expect"]
         error = raised.value
-        assert (error.code, error.message, error.status, error.request_id, error.field, error.details) == (
+        assert (error.code, error.message, error.status, error.request_id, error.field, error.attributes) == (
             expected["code"],
             expected["message"],
             expected["status"],
             expected["request_id"],
             expected["field"],
-            expected["details"],
+            expected["attributes"],
         )
         assert str(error) == f"{expected['code']}: {expected['message']}"
     finally:
@@ -468,8 +468,8 @@ def check_raised(call: str, raised: BaseException | None, expected_errors: list[
             assert isinstance(actual, asyncio.CancelledError), call
         else:
             assert isinstance(actual, LitebackupError) and actual.code == expected["code"], actual
-            if "details" in expected:
-                assert actual.details == expected["details"]
+            if "attributes" in expected:
+                assert actual.attributes == expected["attributes"]
             if "step" in expected:
                 assert isinstance(actual, LeaseCleanupError) and actual.step == expected["step"], actual
             if expected.get("cause") == "close":

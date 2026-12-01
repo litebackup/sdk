@@ -165,7 +165,7 @@ class DevelopmentServer {
   /** Creates a join token named after a session. */
   async joinToken(name: string): Promise<string> {
     const created = await this.admin("join-token", "create", "--name", name, "--stdout-format", "json");
-    return `${(JSON.parse(created.stdout) as { token: string }).token}@http://${this.address}`;
+    return `${(JSON.parse(created.stdout) as { join_token: string }).join_token}@http://${this.address}`;
   }
 
   /** Starts a session's daemon with its own join token, as an app on another machine would. */
@@ -431,7 +431,7 @@ test("a pool leases a database between calls and releases it", { skip, timeout: 
   pool = worker.databases.pool({ adapter: pathAdapter(), cleanupTimeout: "2s" });
   await pool.lease("agents/42.sqlite", { durability: "server" }, (path) => holdOpen(t, path));
   await assert.rejects(pool.close(), (error: unknown) =>
-    error instanceof LeaseCleanupError && error.step === "release" && error.details.durability === "server" &&
+    error instanceof LeaseCleanupError && error.step === "release" && error.attributes.durability === "server" &&
     error.cause instanceof LitebackupError && error.cause.code === ErrorCode.stillOpen);
 });
 

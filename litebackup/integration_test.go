@@ -292,12 +292,12 @@ func (s *developmentServer) joinToken(name string) (string, error) {
 		return "", err
 	}
 	var created struct {
-		Token string `json:"token"`
+		JoinToken string `json:"join_token"`
 	}
 	if err := json.Unmarshal(output, &created); err != nil {
 		return "", err
 	}
-	return created.Token + "@http://" + s.address, nil
+	return created.JoinToken + "@http://" + s.address, nil
 }
 
 // connect starts a session's daemon with its own join token, as an app on

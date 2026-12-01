@@ -85,7 +85,7 @@ func newTestDaemon(t *testing.T, memory bool) *fakeDaemon {
 		return http.StatusOK, map[string]any{
 			"session":        "unit",
 			"server":         "http://example",
-			"client_version": "1.10.0",
+			"client_version": "1.11.0",
 			"session_id":     "s",
 			"watch":          "inotify",
 			"databases":      []any{},
@@ -184,7 +184,7 @@ func (d *fakeDaemon) ServeHTTP(writer http.ResponseWriter, request *http.Request
 	d.requests = append(d.requests, seen)
 	answer := d.routes[request.Method+" "+request.URL.Path]
 	d.mutex.Unlock()
-	writer.Header().Set("Litebackup-Client-Version", "1.10.0")
+	writer.Header().Set("Litebackup-Client-Version", "1.11.0")
 	writer.Header().Set("Content-Type", "application/json")
 	if answer == nil {
 		writer.WriteHeader(http.StatusNotFound)
@@ -277,7 +277,7 @@ func TestVersionHeaderAndErrors(t *testing.T) {
 		}
 	})
 	client := daemon.connect(t)
-	if client.ClientVersion() != "1.10.0" {
+	if client.ClientVersion() != "1.11.0" {
 		t.Fatalf("client version %q", client.ClientVersion())
 	}
 	_, err := client.StartBackup(t.Context(), "/var/lib/app/main.db", nil)
@@ -601,6 +601,7 @@ func TestSessionSocket(t *testing.T) {
 	}
 	content, err := json.Marshal(
 		map[string]any{
+			"format":            serviceFormat,
 			"user":              "app",
 			"uid":               os.Getuid(),
 			"state_directory":   "/var/lib/litebackup-client",
@@ -776,6 +777,7 @@ func TestSessionSocketUsesUserService(t *testing.T) {
 	}
 	content, err := json.Marshal(
 		map[string]any{
+			"format":            serviceFormat,
 			"session":           "default",
 			"state_directory":   "/var/lib/app/state/litebackup",
 			"runtime_directory": "/run/user/1000/litebackup",
@@ -797,6 +799,44 @@ func TestSessionSocketUsesUserService(t *testing.T) {
 	for _, name := range []string{"..", ".", ".hidden"} {
 		if _, _, err := SessionSocket(name); err == nil {
 			t.Fatalf("session %q passed", name)
+		}
+	}
+}
+
+func TestUnsupportedServiceFormat(t *testing.T) {
+	directory := t.TempDir()
+	t.Setenv("HOME", directory)
+	t.Setenv("XDG_RUNTIME_DIR", directory)
+	previous := SystemConfigurationPath
+	SystemConfigurationPath = filepath.Join(directory, "client.json")
+	t.Cleanup(func() { SystemConfigurationPath = previous })
+	serviceFile := filepath.Join(directory, ".config", "litebackup", "service.json")
+	if err := os.MkdirAll(filepath.Dir(serviceFile), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{SystemConfigurationPath, serviceFile} {
+		for _, content := range []string{
+			`{"runtime_directory":"/run/litebackup"}`,
+			`{"format":"1.10.0","uid":0,"runtime_directory":"/run/litebackup"}`,
+			`{"format":"1.11.0"}`,
+			`not JSON`,
+		} {
+			if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			_, socket, err := SessionSocket("")
+			if err == nil ||
+				!strings.Contains(err.Error(), "start a fresh installation of 1.11.0") {
+				t.Fatalf("%s holding %s: socket %q, error %v", path, content, socket, err)
+			}
+		}
+		// Connect refuses it before it starts a daemon with the credential.
+		t.Setenv(BinaryPathEnvironment, filepath.Join(directory, "missing"))
+		if _, err := Connect(t.Context(), nil); !IsCode(err, CodeInvalidArgument) {
+			t.Fatalf("connect with %s = %v, want invalid_argument", path, err)
+		}
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
 		}
 	}
 }
@@ -1186,7 +1226,7 @@ func (d *closingDaemon) serve(connection net.Conn) {
 		_, _ = io.Copy(io.Discard, request.Body)
 		answer := `{"rules":[]}`
 		if request.URL.Path == "/v1/status/show" {
-			answer = `{"session":"contract","server":"http://example","client_version":"1.10.0",` +
+			answer = `{"session":"contract","server":"http://example","client_version":"1.11.0",` +
 				`"session_id":"s","watch":"inotify","databases":[]}`
 		} else {
 			d.mutex.Lock()
@@ -1198,7 +1238,7 @@ func (d *closingDaemon) serve(connection net.Conn) {
 		}
 		response := fmt.Sprintf(
 			"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n%s: "+
-				"1.10.0\r\nContent-Length: %d\r\n\r\n%s",
+				"1.11.0\r\nContent-Length: %d\r\n\r\n%s",
 			clientVersionHeader,
 			len(answer),
 			answer,

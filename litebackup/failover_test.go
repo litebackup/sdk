@@ -61,7 +61,7 @@ func roleEvent(id int, role string) map[string]any {
 		}, "next": id}
 }
 
-func TestFailoverStopAwaitsCallback(t *testing.T) {
+func TestFailoverStopWaitsUntilCallbackReturns(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		pages := make(chan map[string]any, 4)
 		stopGate := make(chan struct{})
@@ -1042,9 +1042,9 @@ func TestFailoverConfirmationClock(t *testing.T) {
 	}
 }
 
-// TestCloseAwaitsStoppedFailover keeps ownership after a callback stops its
+// TestCloseWaitsUntilStoppedFailoverReturns keeps ownership after a callback stops its
 // failover. The client must retain the follower until its callback returns.
-func TestCloseAwaitsStoppedFailover(t *testing.T) {
+func TestCloseWaitsUntilStoppedFailoverReturns(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		pages := make(chan map[string]any, 4)
 		client := failoverDaemon(t, pages, nil).connect(t)

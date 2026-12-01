@@ -34,7 +34,7 @@ type leaseDaemon struct {
 func newLeaseDaemon(t *testing.T, status map[string]any) *leaseDaemon {
 	t.Helper()
 	daemon := &leaseDaemon{steps: &scopeSteps{}, status: status}
-	version := "1.10.0"
+	version := "1.11.0"
 	daemon.contractDaemon = newMemoryContractDaemon(t, &version, daemon.answer)
 	return daemon
 }
@@ -215,9 +215,9 @@ func TestLeaseReopensAfterFailedRelease(t *testing.T) {
 	}
 }
 
-// TestCloseAwaitsRunningUse closes the pool while a Use call runs: the
+// TestCloseWaitsUntilUseReturns closes the pool while a Use call runs: the
 // handle is closed only after the call returns, and a later call is refused.
-func TestCloseAwaitsRunningUse(t *testing.T) {
+func TestCloseWaitsUntilUseReturns(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "42.sqlite")
 		if err := os.WriteFile(path, nil, 0o644); err != nil {
@@ -487,10 +487,10 @@ func TestUseBringsBackAndHoldsOpen(t *testing.T) {
 	}
 }
 
-// TestUseClosesIdleOnlyWhenRuleOffloads keeps a rule database without a
+// TestIdleCloseWithOffloadRules keeps a rule database without a
 // local limit open while idle, and closes one whose rule offloads after
 // IdleClose.
-func TestUseClosesIdleOnlyWhenRuleOffloads(t *testing.T) {
+func TestIdleCloseWithOffloadRules(t *testing.T) {
 	previous := poolCheckInterval
 	poolCheckInterval = 10 * time.Millisecond
 	t.Cleanup(func() { poolCheckInterval = previous })
@@ -593,9 +593,9 @@ func TestUseClosesRollbackJournalAfterUse(t *testing.T) {
 	}
 }
 
-// TestPoolCloseAwaitsReleaseCallback holds an idle-release failure callback
+// TestPoolCloseWaitsUntilReleaseCallbackReturns holds an idle-release failure callback
 // open while a caller closes the pool. Close must wait for it to return.
-func TestPoolCloseAwaitsReleaseCallback(t *testing.T) {
+func TestPoolCloseWaitsUntilReleaseCallbackReturns(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "7.sqlite")
 		daemon := newLeaseDaemon(t, acquiredStatus(path))

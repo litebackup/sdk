@@ -12,44 +12,39 @@ export const systemConfigurationPath = "/etc/litebackup/client.json";
 /** Matches litebackup's session names, which start with a letter or digit. */
 const sessionPattern = /^[a-z0-9][a-z0-9._-]*$/;
 
-/** The service install: who runs it and where its sessions live. */
-interface SystemConfiguration {
-  uid: number;
-  runtime_directory: string;
-}
+/** The only format of a service install this SDK reads. */
+const serviceFormat = "1.11.0";
 
-/** Reads the service install, or undefined when there is none. */
-function systemConfiguration(path: string): SystemConfiguration | undefined {
-  try {
-    const parsed = JSON.parse(readFileSync(path, "utf8")) as Partial<SystemConfiguration>;
-    if (typeof parsed.uid === "number" && typeof parsed.runtime_directory === "string" && parsed.runtime_directory) {
-      return { uid: parsed.uid, runtime_directory: parsed.runtime_directory };
-    }
-  } catch {
-    // No service install, or one this SDK cannot read: use the per-user socket.
-  }
-  return undefined;
-}
-
-/** A user service install: where its sessions' sockets live. */
-interface UserConfiguration {
+/** A service install: who runs it, if the system's, and where its sessions live. */
+interface ServiceConfiguration {
+  format: string;
+  uid?: number;
   runtime_directory: string;
 }
 
 /**
- * Reads ~/.config/litebackup/service.json, found from HOME alone, or
- * undefined when this user installed no service.
+ * Reads a service install, or undefined when there is none. A file of any
+ * other format is refused, so a caller never reaches another socket.
  */
-function userConfiguration(home: string): UserConfiguration | undefined {
+function serviceConfiguration(path: string): ServiceConfiguration | undefined {
+  let text: string;
   try {
-    const parsed = JSON.parse(readFileSync(join(home, ".config", "litebackup", "service.json"), "utf8")) as Partial<UserConfiguration>;
-    if (typeof parsed.runtime_directory === "string" && parsed.runtime_directory) {
-      return { runtime_directory: parsed.runtime_directory };
-    }
-  } catch {
-    // No user service, or one this SDK cannot read: use the environment.
+    text = readFileSync(path, "utf8");
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "ENOTDIR") return undefined;
+    throw new LitebackupError("invalid_argument", `reading ${path} failed: ${String(error)}`, 0, { cause: error });
   }
-  return undefined;
+  let parsed: Partial<ServiceConfiguration> | null = null;
+  try {
+    parsed = JSON.parse(text) as Partial<ServiceConfiguration> | null;
+  } catch {
+    // Refused below.
+  }
+  if (parsed?.format !== serviceFormat || typeof parsed.runtime_directory !== "string" || !parsed.runtime_directory) {
+    throw new LitebackupError("invalid_argument", `${path} is not a ${serviceFormat} service configuration; start a fresh installation of ${serviceFormat}`, 0);
+  }
+  return parsed as ServiceConfiguration;
 }
 
 /**
@@ -71,11 +66,11 @@ export function sessionSocket(
     throw new LitebackupError("invalid_argument", `session names use [a-z0-9._-] and start with a letter or digit, got ${JSON.stringify(name)}`, 0);
   }
   const uid = userInfo().uid;
-  const system = systemConfiguration(configurationPath);
+  const system = serviceConfiguration(configurationPath);
   if (system && (uid === 0 || uid === system.uid)) {
     return { session: name, socketPath: join(system.runtime_directory, name, "client.sock") };
   }
-  const user = userConfiguration(environment.HOME || homedir());
+  const user = serviceConfiguration(join(environment.HOME || homedir(), ".config", "litebackup", "service.json"));
   if (user) {
     return { session: name, socketPath: join(user.runtime_directory, name, "client.sock") };
   }

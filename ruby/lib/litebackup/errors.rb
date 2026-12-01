@@ -32,7 +32,7 @@ module Litebackup
     # A backup rule on this machine owns the database and its write lock, so
     # it cannot be released; stop its backup instead.
     RULE_DATABASE = SpecErrorCodes::RULE_DATABASE
-    # The path already has a backup rule with different settings; details["rule"] is the saved rule.
+    # The path already has a backup rule with different settings; attributes["rule"] is the saved rule.
     RULE_EXISTS = SpecErrorCodes::RULE_EXISTS
     # Another machine writes the database.
     LOCK_UNAVAILABLE = SpecErrorCodes::LOCK_UNAVAILABLE
@@ -59,20 +59,20 @@ module Litebackup
   # request_id, else its Litebackup-Request-ID header, else nil. field is the
   # request field at fault, or nil.
   #
-  # details holds the answer's fields besides code, message, request_id, and
+  # attributes holds the answer's fields besides code, message, request_id, and
   # field under their wire names, such as "rule" for rule_exists from backups.start. For
   # lease_cleanup_failed it holds step, name, path, and acquired or
   # durability. The underlying error, when there is one, is cause.
   class Error < StandardError
-    attr_reader :code, :status, :request_id, :field, :details
+    attr_reader :code, :status, :request_id, :field, :attributes
 
-    def initialize(code, message, status = 0, details = nil, request_id: nil, field: nil)
+    def initialize(code, message, status = 0, attributes = nil, request_id: nil, field: nil)
       super(message)
       @code = code
       @status = status
       @request_id = request_id
       @field = field
-      @details = details.nil? ? {} : details
+      @attributes = attributes.nil? ? {} : attributes
     end
 
     # The code and the message, as an uncaught error shows them.
@@ -82,7 +82,8 @@ module Litebackup
 
     def inspect
       "#<#{self.class.name} code=#{code.inspect} message=#{message.inspect} " \
-        "status=#{status.inspect} request_id=#{request_id.inspect} field=#{field.inspect} details=#{details.inspect}>"
+        "status=#{status.inspect} request_id=#{request_id.inspect} field=#{field.inspect} " \
+        "attributes=#{attributes.inspect}>"
     end
   end
 
@@ -106,8 +107,8 @@ module Litebackup
   class LeaseCleanupError < Error
     attr_reader :step, :name
 
-    def initialize(step, name, message, details)
-      super(ErrorCode::LEASE_CLEANUP_FAILED, message, 0, details)
+    def initialize(step, name, message, attributes)
+      super(ErrorCode::LEASE_CLEANUP_FAILED, message, 0, attributes)
       @step = step
       @name = name
     end

@@ -138,8 +138,8 @@ fn check_raised(context: &str, raised: &[Raised<'_>], expected: &[Value]) {
 
 fn check_litebackup_error(context: &str, error: &litebackup::Error, expected: &Value) {
     assert_eq!(error.code(), expected["code"].as_str().expect("a code"), "{context}: {error}");
-    if let Some(details) = expected.get("details") {
-        assert_eq!(&Value::Object(error.details().clone()), details, "{context}");
+    if let Some(attributes) = expected.get("attributes") {
+        assert_eq!(&Value::Object(error.attributes().clone()), attributes, "{context}");
     }
     if let Some(step) = expected.get("step").and_then(Value::as_str) {
         assert_eq!(error.lease_cleanup().map(|cleanup| cleanup.step.as_str()), Some(step), "{context}");

@@ -68,7 +68,7 @@ end
 STATUS_ANSWER = ContractDaemon::STATUS_BODY
 
 def write_answer(connection, body, headers = {})
-  head = ["HTTP/1.1 200 OK", "Litebackup-Client-Version: 1.10.0", "Content-Type: application/json"]
+  head = ["HTTP/1.1 200 OK", "Litebackup-Client-Version: 1.11.0", "Content-Type: application/json"]
   head += headers.map { |name, value| "#{name}: #{value}" }
   head << "Content-Length: #{body.bytesize}" unless headers.key?("Transfer-Encoding")
   connection.write("#{head.join("\r\n")}\r\n\r\n#{body}")
@@ -408,7 +408,7 @@ class ArgumentTest < Minitest::Test
     assert_equal("invalid_argument", assert_raises(Litebackup::Error) { Litebackup::Wire.absolute_path(7) }.code)
   end
 
-  def test_times_are_utc_with_fractions_only_when_set
+  def test_utc_timestamps_omit_zero_fractions
     assert_equal("2026-11-15T09:30:00Z", Litebackup::Wire.wire_time(Time.new(2026, 11, 15, 10, 30, 0, "+01:00")))
     assert_equal("2026-11-15T09:30:00.25Z", Litebackup::Wire.wire_time("2026-11-15T09:30:00.250Z"))
     assert_equal("invalid_argument",
@@ -524,14 +524,33 @@ class LaunchTest < Minitest::Test
     ).first)
     service = File.join(@working_directory, ".config", "litebackup")
     FileUtils.mkdir_p(service)
-    File.write(File.join(service, "service.json"), JSON.generate("runtime_directory" => "/var/run/litebackup-user"))
+    File.write(File.join(service, "service.json"),
+               JSON.generate("format" => "1.11.0", "runtime_directory" => "/var/run/litebackup-user"))
     assert_equal("/var/run/litebackup-user/web/client.sock",
                  Litebackup::Paths.session_socket("web", { "HOME" => @working_directory }, missing).last)
     system = File.join(@working_directory, "system.json")
-    File.write(system, JSON.generate("uid" => Process.uid, "runtime_directory" => "/run/litebackup"))
+    File.write(system,
+               JSON.generate("format" => "1.11.0", "uid" => Process.uid, "runtime_directory" => "/run/litebackup"))
     assert_equal("/run/litebackup/web/client.sock",
                  Litebackup::Paths.session_socket("web", { "HOME" => @working_directory }, system).last)
     assert_raises(Litebackup::Error) { Litebackup::Paths.session_socket("Bad Name", {}, missing) }
+  end
+
+  def test_unsupported_service_format
+    system = File.join(@working_directory, "client.json")
+    service = File.join(@working_directory, ".config", "litebackup", "service.json")
+    FileUtils.mkdir_p(File.dirname(service))
+    environment = { "HOME" => @working_directory, "XDG_RUNTIME_DIR" => @working_directory }
+    [system, service].each do |path|
+      ['{"runtime_directory":"/run/litebackup"}', '{"format":"1.10.0","uid":0,"runtime_directory":"/run/litebackup"}',
+       '{"format":"1.11.0"}', "not JSON"].each do |content|
+        File.write(path, content)
+        error = assert_raises(Litebackup::Error) { Litebackup::Paths.session_socket(nil, environment, system) }
+        assert_equal("invalid_argument", error.code)
+        assert_includes(error.message, "start a fresh installation of 1.11.0")
+      end
+      File.delete(path)
+    end
   end
 
   def test_session_socket_denies_a_shared_runtime_directory
@@ -682,7 +701,7 @@ class LaunchTest < Minitest::Test
     Litebackup::Foreground.stop_grace_seconds = Litebackup::Foreground::STOP_GRACE_SECONDS
   end
 
-  def test_once_returns_when_a_child_the_job_started_holds_its_output_open
+  def test_once_returns_with_open_child_output
     binary = executable(File.join(@working_directory, "litebackup"), "sleep 30 &\nexit 0")
     started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
     Litebackup::Client.open(session: "jobs", binary_path: binary, environment: environment) do |client|

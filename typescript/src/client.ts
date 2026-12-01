@@ -422,8 +422,8 @@ export class Litebackup {
       `the litebackup daemon ${reported}, and this SDK needs ${minimumDaemonVersion} or later. ` +
         `Upgrade the server and all clients together. First stop the daemon with \`${drain}\`, ` +
         "or stop the service if `litebackup install service` runs it; " +
-        "releases before 1.9.0 require a new server data directory and a new, empty bucket; " +
-        "then install litebackup 1.10.0 on the server and all clients " +
+        "use fresh client state, a new server data directory and a new, empty bucket; " +
+        "then install litebackup 1.11.0 on the server and all clients " +
         "and restart them",
       0,
     );
@@ -481,7 +481,7 @@ export class Litebackup {
    * once the daemon saved it; listing and uploads run in the background.
    * Starting the same path again with the same settings returns the saved
    * rule, so call it on every start. Other settings for a saved path fail with
-   * rule_exists, and the error's details.rule is the saved rule.
+   * rule_exists, and the error's attributes.rule is the saved rule.
    */
   async #startBackup(source: BackupSource, options: StartBackupOptions = {}): Promise<BackupRule> {
     if (options.name && options.prefix) {

@@ -44,7 +44,7 @@ final class ErrorCode
      * it cannot be released; stop its backup instead.
      */
     public const RULE_DATABASE = ErrorCodes::RULE_DATABASE;
-    /** The path already has a backup rule with different settings; details['rule'] is the saved rule. */
+    /** The path already has a backup rule with different settings; attributes['rule'] is the saved rule. */
     public const RULE_EXISTS = ErrorCodes::RULE_EXISTS;
     /** Another machine writes the database. */
     public const LOCK_UNAVAILABLE = ErrorCodes::LOCK_UNAVAILABLE;

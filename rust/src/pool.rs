@@ -1220,12 +1220,12 @@ fn close_failure(name: &str, path: &Path, acquired: bool, cause: BoxError) -> Er
     } else {
         format!("closing {name} failed; the pool tries again: {cause}")
     };
-    let mut details = Map::new();
-    details.insert("step".to_owned(), Value::from(LeaseCleanupStep::Close.as_str()));
-    details.insert("name".to_owned(), Value::from(name));
-    details.insert("path".to_owned(), Value::from(path.to_string_lossy().into_owned()));
-    details.insert("acquired".to_owned(), Value::Bool(acquired));
-    cleanup_error(message, details, LeaseCleanupStep::Close, name, path).with_source(cause)
+    let mut attributes = Map::new();
+    attributes.insert("step".to_owned(), Value::from(LeaseCleanupStep::Close.as_str()));
+    attributes.insert("name".to_owned(), Value::from(name));
+    attributes.insert("path".to_owned(), Value::from(path.to_string_lossy().into_owned()));
+    attributes.insert("acquired".to_owned(), Value::Bool(acquired));
+    cleanup_error(message, attributes, LeaseCleanupStep::Close, name, path).with_source(cause)
 }
 
 /// A `lease_cleanup_failed` error for a failed release.
@@ -1235,26 +1235,24 @@ fn release_failure(name: &str, path: &Path, durability: &Durability, cause: Erro
          call release again",
         path.display()
     );
-    let mut details = Map::new();
-    details.insert("step".to_owned(), Value::from(LeaseCleanupStep::Release.as_str()));
-    details.insert("name".to_owned(), Value::from(name));
-    details.insert("path".to_owned(), Value::from(path.to_string_lossy().into_owned()));
-    details.insert("durability".to_owned(), Value::from(durability.as_str()));
-    cleanup_error(message, details, LeaseCleanupStep::Release, name, path).with_source(cause)
+    let mut attributes = Map::new();
+    attributes.insert("step".to_owned(), Value::from(LeaseCleanupStep::Release.as_str()));
+    attributes.insert("name".to_owned(), Value::from(name));
+    attributes.insert("path".to_owned(), Value::from(path.to_string_lossy().into_owned()));
+    attributes.insert("durability".to_owned(), Value::from(durability.as_str()));
+    cleanup_error(message, attributes, LeaseCleanupStep::Release, name, path).with_source(cause)
 }
 
 fn cleanup_error(
     message: String,
-    details: Map<String, Value>,
+    attributes: Map<String, Value>,
     step: LeaseCleanupStep,
     name: &str,
     path: &Path,
 ) -> Error {
-    Error::new(ErrorCode::LEASE_CLEANUP_FAILED, message).with_details(details).with_lease_cleanup(LeaseCleanupError {
-        step,
-        name: name.to_owned(),
-        path: path.to_path_buf(),
-    })
+    Error::new(ErrorCode::LEASE_CLEANUP_FAILED, message)
+        .with_attributes(attributes)
+        .with_lease_cleanup(LeaseCleanupError { step, name: name.to_owned(), path: path.to_path_buf() })
 }
 
 /// A duration rounded to whole milliseconds, at least one: what close left of

@@ -18,12 +18,12 @@ end
 
 # Answers a failover start, then every long-poll with a role change, so role callbacks keep coming.
 class FailoverDaemon
-  attr_reader :daemon, :stopped_when_stop_arrived, :starts
+  attr_reader :daemon, :stopped_before_stop_request, :starts
   attr_accessor :failover, :writer_gate
 
   def initialize
     @page = 0
-    @stopped_when_stop_arrived = []
+    @stopped_before_stop_request = []
     @starts = []
     @failover = nil
     @writer_gate = nil
@@ -36,7 +36,7 @@ class FailoverDaemon
       @starts << received.json
       json_answer(failover_start("origin", this_machine: true))
     when "/v1/backup-rules/stop"
-      @stopped_when_stop_arrived << (!@failover.nil? && @failover.stopped?)
+      @stopped_before_stop_request << (!@failover.nil? && @failover.stopped?)
       json_answer("lease_pending" => false)
     when "/v1/databases/writer"
       @writer_gate&.wait(10)
@@ -284,12 +284,12 @@ class FailoverTest < Minitest::Test
       fake.failover = client.failovers.start("/data/app.sqlite")
       fake.failover.stop
     end
-    assert_equal([true], fake.stopped_when_stop_arrived)
+    assert_equal([true], fake.stopped_before_stop_request)
   ensure
     fake.daemon.close
   end
 
-  def test_failover_sends_discard_local_only_when_asked
+  def test_failover_requires_explicit_discard_local
     fake = FailoverDaemon.new
     Litebackup::Client.open(socket_path: fake.daemon.socket_path) do |client|
       fake.failover = client.failovers.start("/data/app.sqlite")
@@ -457,7 +457,7 @@ class FailoverTest < Minitest::Test
     end
   end
 
-  def test_failover_reads_its_role_again_when_the_log_shows_a_role_change_after_the_role_read
+  def test_failover_refreshes_role_after_logged_change
     fake = RoleDaemon.new
     fake.role_read = "replica"
     fake.raced_changes = { "events" => [role_event(10, "origin"), role_event(11, "replica")], "next" => 11 }
@@ -481,7 +481,7 @@ class FailoverTest < Minitest::Test
     fake.close
   end
 
-  def test_failover_reads_its_role_again_when_the_log_shows_a_denial_after_the_role_read
+  def test_failover_refreshes_role_after_logged_denial
     fake = RoleDaemon.new
     fake.conflicted_from_read = 2
     denial = { "id" => 10, "time" => "2026-01-01T00:02:00Z", "type" => "denied", "message" => DENIED_MESSAGE,

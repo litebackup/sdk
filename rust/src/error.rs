@@ -61,7 +61,7 @@ impl ErrorCode {
     /// so it cannot be released; stop its backup instead.
     pub const RULE_DATABASE: &'static str = codes::RULE_DATABASE;
     /// The path already has a backup rule with different settings;
-    /// `details()["rule"]` is the saved rule.
+    /// `attributes()["rule"]` is the saved rule.
     pub const RULE_EXISTS: &'static str = codes::RULE_EXISTS;
     /// Another machine writes the database.
     pub const LOCK_UNAVAILABLE: &'static str = codes::LOCK_UNAVAILABLE;
@@ -105,13 +105,13 @@ struct ErrorFields {
     status: u16,
     request_id: Option<String>,
     field: Option<String>,
-    details: Map<String, Value>,
+    attributes: Map<String, Value>,
     source: Option<BoxError>,
     lease_cleanup: Option<LeaseCleanupError>,
 }
 
 impl Error {
-    /// An error with a code and a message, status 0, and no details.
+    /// An error with a code and a message, status 0, and no attributes.
     pub(crate) fn new(code: impl Into<Cow<'static, str>>, message: impl Into<String>) -> Self {
         Self {
             inner: Box::new(ErrorFields {
@@ -120,7 +120,7 @@ impl Error {
                 status: 0,
                 request_id: None,
                 field: None,
-                details: Map::new(),
+                attributes: Map::new(),
                 source: None,
                 lease_cleanup: None,
             }),
@@ -152,8 +152,8 @@ impl Error {
         self
     }
 
-    pub(crate) fn with_details(mut self, details: Map<String, Value>) -> Self {
-        self.inner.details = details;
+    pub(crate) fn with_attributes(mut self, attributes: Map<String, Value>) -> Self {
+        self.inner.attributes = attributes;
         self
     }
 
@@ -204,8 +204,8 @@ impl Error {
     /// The other fields of the daemon's error answer under their wire names,
     /// such as `rule` with `rule_exists`, or the step of a pool's cleanup.
     #[must_use]
-    pub fn details(&self) -> &Map<String, Value> {
-        &self.inner.details
+    pub fn attributes(&self) -> &Map<String, Value> {
+        &self.inner.attributes
     }
 
     /// For `lease_cleanup_failed`, which step of a pool's cleanup failed and
@@ -232,8 +232,8 @@ impl fmt::Debug for Error {
         if let Some(field) = self.field() {
             debug.field("field", &field);
         }
-        if !self.details().is_empty() {
-            debug.field("details", self.details());
+        if !self.attributes().is_empty() {
+            debug.field("attributes", self.attributes());
         }
         if let Some(source) = &self.inner.source {
             debug.field("source", source);
@@ -269,7 +269,7 @@ pub enum LeaseCleanupStep {
 }
 
 impl LeaseCleanupStep {
-    /// The step as the error's details name it: `close` or `release`.
+    /// The step as the error's attributes name it: `close` or `release`.
     #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {

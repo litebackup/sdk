@@ -1,7 +1,9 @@
 # Litebackup for Python
 
-Back up, replicate, and restore SQLite databases with your Litebackup server
-and bucket. Python 3.11 or later on Linux or macOS.
+Use SQLite in production with Python. Litebackup adds continuous backups,
+live read replicas, and automatic failover while your app keeps its SQLite driver.
+
+Python 3.11 or later on Linux or macOS.
 
 ```sh
 pip install litebackup
@@ -52,11 +54,11 @@ with Litebackup() as litebackup:
 `backups.start` returns once the daemon saved the rule; uploads run in the
 background. Call it on every start: the same path and settings return the
 saved rule, and other settings raise `LitebackupError` with code `rule_exists` and
-the saved rule in `details["rule"]`.
+the saved rule in `attributes["rule"]`.
 
 Every failure is one `LitebackupError` with `code`, `message`, `status`,
 `request_id` (to quote when reporting a problem, or `None`), `field` (the
-request field at fault, or `None`), and `details`:
+request field at fault, or `None`), and `attributes`:
 
 ```python
 from litebackup import Litebackup, LitebackupError

@@ -14,20 +14,29 @@ from .errors import invalid_argument
 DEFAULT_SESSION = "default"
 SYSTEM_CONFIGURATION_PATH = "/etc/litebackup/client.json"
 """Records a ``litebackup install service`` install; root and the service's user use its socket."""
+_SERVICE_FORMAT = "1.11.0"
 _SESSION_PATTERN = re.compile(r"[a-z0-9][a-z0-9._-]*")
 
 
 def _runtime_directory(path: str) -> tuple[str, int | None] | None:
+    """The runtime directory and uid a service configuration file names, or None when there is none.
+
+    A file of any other format is refused, so a caller never reaches another socket.
+    """
     try:
         with open(path, encoding="utf-8") as file:
             configuration = json.load(file)
-    except (OSError, ValueError):
+    except (FileNotFoundError, NotADirectoryError):
         return None
+    except ValueError:
+        configuration = None
+    except OSError as error:
+        raise invalid_argument(f"reading {path} failed: {error}") from error
     if not isinstance(configuration, dict):
-        return None
+        configuration = {}
     directory = configuration.get("runtime_directory")
-    if not isinstance(directory, str) or not directory:
-        return None
+    if configuration.get("format") != _SERVICE_FORMAT or not isinstance(directory, str) or not directory:
+        raise invalid_argument(f"{path} is not a {_SERVICE_FORMAT} service configuration; start a fresh installation of {_SERVICE_FORMAT}")
     uid = configuration.get("uid")
     return directory, uid if isinstance(uid, int) else None
 

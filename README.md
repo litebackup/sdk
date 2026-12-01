@@ -1,10 +1,10 @@
 <h1 align="center">Litebackup</h1>
 
-<p align="center"><strong>Local SQLite, synced to your cloud.</strong></p>
+<p align="center"><strong>Make SQLite your production database.</strong></p>
 
 <p align="center">
-Continuous backup, point-in-time restore, and live replicas for SQLite,<br>
-on your own server and bucket, while your app keeps its SQLite driver.
+Get continuous backups, live read replicas, and automatic failover.<br>
+Keep your SQLite driver, run your own server, and restore from your own bucket.
 </p>
 
 <p align="center">
@@ -28,8 +28,8 @@ https://github.com/user-attachments/assets/0a48622a-4a70-4f28-a99f-5cfa109ce421
   was at any time your retention keeps, on any machine.
 - **Your bucket, your keys.** Versions are encrypted and archived to S3, R2,
   Google Cloud Storage, or any S3-compatible bucket you own.
-- **More than backup.** Keep live readonly replicas, move a database between
-  machines one writer at a time, and fail over when a server goes down.
+- **Live read replicas.** Serve reads from local SQLite copies on other machines.
+- **Automatic failover.** Let a standby take over writes if the writer goes down.
 
 ## Common questions
 

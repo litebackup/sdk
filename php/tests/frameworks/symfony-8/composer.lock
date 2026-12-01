@@ -4,7 +4,7 @@
         "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
         "This file is @generated automatically"
     ],
-    "content-hash": "48494160f42010b2f0f8c96269207559",
+    "content-hash": "06cbdef239e7eca4f2fe851dda21c2f0",
     "packages": [
         {
             "name": "doctrine/dbal",
@@ -530,11 +530,11 @@
         },
         {
             "name": "litebackup/sdk",
-            "version": "1.10.2",
+            "version": "1.11.0",
             "dist": {
                 "type": "path",
                 "url": "../../..",
-                "reference": "ff864cf424b60a54a1e651d88914d68729dce96a"
+                "reference": "8490dffea862d284e40b53db32c9348f010d75a0"
             },
             "require": {
                 "ext-json": "*",
@@ -599,7 +599,7 @@
                     "homepage": "https://litebackup.com"
                 }
             ],
-            "description": "Back up, replicate, and restore SQLite databases with Litebackup",
+            "description": "Continuous backups, live read replicas, and automatic failover for SQLite",
             "homepage": "https://litebackup.com/sdk",
             "keywords": [
                 "backup",

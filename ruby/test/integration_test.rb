@@ -60,7 +60,7 @@ module Integration
 
     def join_token(name)
       created = admin("join-token", "create", "--name", name, "--stdout-format", "json")
-      "#{JSON.parse(created).fetch("token")}@http://#{@address}"
+      "#{JSON.parse(created).fetch("join_token")}@http://#{@address}"
     end
 
     # A session of this run; its name carries the tag, so stray daemons are found.
@@ -191,7 +191,7 @@ class IntegrationTest < Minitest::Test
     assert_equal("main.db", rule.name)
     assert_equal(rule.id, web1.backups.start(main_path).id)
     denied = assert_raises(Litebackup::Error) { web1.backups.start(main_path, maximum_local_databases: 4) }
-    assert_equal(["rule_exists", rule.id], [denied.code, denied.details["rule"]["id"]])
+    assert_equal(["rule_exists", rule.id], [denied.code, denied.attributes["rule"]["id"]])
     web1.databases.sync(rule.name)
     add_items(main_path, 5)
     synced = web1.databases.sync(rule.name)
@@ -279,7 +279,8 @@ class IntegrationTest < Minitest::Test
     end
     error = assert_raises(Litebackup::LeaseCleanupError) { pool.close }
     assert_equal(%w[lease_cleanup_failed close], [error.code, error.step])
-    assert_equal({ "step" => "close", "name" => "agents/9.sqlite", "path" => path, "acquired" => true }, error.details)
+    assert_equal({ "step" => "close", "name" => "agents/9.sqlite", "path" => path, "acquired" => true },
+                 error.attributes)
     assert(worker.databases.writer("agents/9.sqlite").this_machine)
     leaked.close
     worker.databases.release("agents/9.sqlite", durability: "server")
