@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.11.1
+
+- **SQL workbench.** The bundled Litebackup CLI includes column search and cell copying in the terminal.
+
 ## 1.11.0
 
 - **Fresh installs only.** Use the 1.11.0 SDK with a fresh Litebackup 1.11.0 server and client.
