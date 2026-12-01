@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.15.0
+
+- Bundles Litebackup 1.15.0.
+
 ## 1.14.0
 
 - **Bundled CLI.** Includes Litebackup 1.14.0 with the optional machine-wide Live SQL setting.
