@@ -534,6 +534,10 @@ pub struct BackupRule {
     /// The path or glob.
     #[serde(deserialize_with = "null_as_default")]
     pub path: String,
+    /// File or directory patterns to skip, absolute or relative to the fixed directory of the
+    /// source. ** matches zero or more components.
+    #[serde(deserialize_with = "null_as_default")]
+    pub exclude: Vec<String>,
     /// The resolved remote name for a single file, or empty for a directory or glob.
     #[serde(deserialize_with = "null_as_default")]
     pub name: String,

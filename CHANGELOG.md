@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.16.0
+
+- **Continuous backups.** Pass a list of exclusion patterns when starting a rule to skip matching files and directories.
+
 ## 1.15.0
 
 - Bundles Litebackup 1.15.0.

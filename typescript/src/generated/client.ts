@@ -200,7 +200,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description Persist a continuous backup rule. Matching and uploading happen in the background. Starting the same path again with the same name, prefix, watch, and maximum_local_databases returns the saved rule, so apps can call it on every start; a start without watch matches a saved rule of either mode, and a new rule without one takes the daemon's --watch. A rule with watch poll has its files polled once a second whatever the daemon's --watch. Other settings for a saved path are refused with 409 rule_exists, and the error's rule is the saved rule. */
+        /** @description Persist a continuous backup rule. Matching and uploading happen in the background. Starting the same path again with the same name, prefix, watch, exclusion set, and offload settings returns the saved rule, so apps can call it on every start; a start without watch matches a saved rule of either mode, and a new rule without one takes the daemon's --watch. A rule with watch poll has its files polled once a second whatever the daemon's --watch. Other settings for a saved path are refused with 409 rule_exists, and the error's rule is the saved rule. */
         post: operations["startBackup"];
         delete?: never;
         options?: never;
@@ -532,6 +532,8 @@ export interface components {
             id: string;
             /** @description the path or glob */
             path: string;
+            /** @description File or directory patterns to skip, absolute or relative to the fixed directory of the source. ** matches zero or more components. */
+            exclude?: string[];
             /** @description the resolved remote name for a single file, or empty for a directory or glob */
             name: string;
             prefix: string;
@@ -737,6 +739,8 @@ export interface components {
         BackupRequest: {
             /** @description absolute file, directory, or glob with optional ** segments */
             path: string;
+            /** @description File or directory patterns to skip, absolute or relative to the fixed directory of the source. ** matches zero or more components. */
+            exclude?: string[];
             /** @description the database name for a single path; must already be a valid name */
             name?: string;
             /** @description name prefix such as app/ (a trailing / is added when missing); names are the prefix plus the relative file path */

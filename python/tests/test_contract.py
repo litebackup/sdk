@@ -126,7 +126,7 @@ def operation_call(operation: str, args: dict[str, Any]) -> tuple[str, str, list
         pass_keywords("timeout", convert=duration)
     elif operation == "backups.start":
         positional = [path_argument(args["source"])]
-        pass_keywords("name", "prefix", "maximum_local_databases", "offload_durability", "offload_rollback_journal")
+        pass_keywords("name", "prefix", "exclude", "maximum_local_databases", "offload_durability", "offload_rollback_journal")
     elif operation == "rules.stop":
         positional = [args["id"]]
     elif operation == "replicas.start":

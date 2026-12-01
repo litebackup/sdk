@@ -344,7 +344,7 @@ module Litebackup
       Call.post("/v1/databases/release", body, timeout_seconds: timeout_seconds, decoder: model(Models::ReleaseResult))
     end
 
-    def start_backup(source, name: nil, prefix: nil, maximum_local_databases: nil,
+    def start_backup(source, name: nil, prefix: nil, exclude: nil, maximum_local_databases: nil,
                      offload_durability: Durability::SERVER, offload_rollback_journal: false)
       raise Litebackup.invalid_argument("backup needs a path") unless supplied?(source)
       raise Litebackup.invalid_argument("choose a name or a prefix") if supplied?(name) && supplied?(prefix)
@@ -353,6 +353,7 @@ module Litebackup
         "path" => absolute_path(source),
         "name" => name,
         "prefix" => prefix,
+        "exclude" => exclude == [] ? nil : exclude,
         "maximum_local_databases" => maximum_local_databases == 0 ? nil : maximum_local_databases,
         "offload_durability" => offload_durability_choice(offload_durability),
         "offload_rollback_journal" => offload_rollback_journal

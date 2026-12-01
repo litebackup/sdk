@@ -86,7 +86,8 @@ module ContractFixtures
       pass_keywords.call("timeout", convert: method(:duration))
     when "backups.start"
       positional = [path_argument(args["source"])]
-      pass_keywords.call("name", "prefix", "maximum_local_databases", "offload_durability", "offload_rollback_journal")
+      pass_keywords.call("name", "prefix", "exclude", "maximum_local_databases",
+                         "offload_durability", "offload_rollback_journal")
     when "rules.stop"
       positional = [args["id"]]
     when "replicas.start"

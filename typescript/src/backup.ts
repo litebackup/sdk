@@ -18,6 +18,8 @@ export interface StartBackupOptions {
   name?: string;
   /** A name prefix such as tenants/ for a directory or glob; names are the prefix plus the relative path. */
   prefix?: string;
+  /** Skip files and directories matching any of these source-relative or absolute patterns. */
+  exclude?: readonly string[];
   /** When positive, offload the least recently changed idle databases past this count once offloadDurability holds them. */
   maximumLocalDatabases?: number;
   /** What maximumLocalDatabases waits for: server (default) once the server holds a copy's last version, cloud once the bucket holds it too. */

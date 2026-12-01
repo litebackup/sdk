@@ -26,7 +26,7 @@ use Symfony\Component\HttpKernel\Bundle\AbstractBundle;
  *           queue: { name: app/queue.sqlite }
  *
  * Each connection's options are backups->start()'s: name, prefix,
- * maximum_local_databases, offload_durability, and
+ * exclude, maximum_local_databases, offload_durability, and
  * offload_rollback_journal. The client takes api_key, session, socket_path,
  * and binary_path from litebackup too. enabled is false in the test
  * environment and true otherwise.
@@ -54,6 +54,7 @@ final class LitebackupBundle extends AbstractBundle
             ->children();
         $connection->scalarNode('name');
         $connection->scalarNode('prefix');
+        $connection->arrayNode('exclude')->scalarPrototype();
         $connection->integerNode('maximum_local_databases');
         $connection->enumNode('offload_durability')->values(Durability::ALL);
         $connection->booleanNode('offload_rollback_journal');

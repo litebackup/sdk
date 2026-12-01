@@ -23,6 +23,7 @@ final class Backups extends Group
      * @param string|null $prefix
      * @param int|null $maximumLocalDatabases
      * @param string $offloadDurability Durability::SERVER or Durability::CLOUD
+     * @param list<string>|null $exclude
      * @param bool $offloadRollbackJournal
      */
     public function start(
@@ -32,6 +33,7 @@ final class Backups extends Group
         mixed $maximumLocalDatabases = null,
         mixed $offloadDurability = Durability::SERVER,
         mixed $offloadRollbackJournal = false,
+        mixed $exclude = null,
     ): BackupRule {
         return $this->client->call(Wire::startBackup(
             $source,
@@ -40,6 +42,7 @@ final class Backups extends Group
             $maximumLocalDatabases,
             $offloadDurability,
             $offloadRollbackJournal,
+            $exclude,
         ));
     }
 

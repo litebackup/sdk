@@ -218,9 +218,9 @@ module Litebackup
     # settings returns the saved rule, so call it on every start. Different
     # settings for a saved path raise rule_exists with the saved rule in
     # attributes["rule"].
-    def start(source, name: nil, prefix: nil, maximum_local_databases: nil,
+    def start(source, name: nil, prefix: nil, exclude: nil, maximum_local_databases: nil,
               offload_durability: Durability::SERVER, offload_rollback_journal: false)
-      @client.call(Wire.start_backup(source, name: name, prefix: prefix,
+      @client.call(Wire.start_backup(source, name: name, prefix: prefix, exclude: exclude,
                                              maximum_local_databases: maximum_local_databases,
                                              offload_durability: offload_durability,
                                              offload_rollback_journal: offload_rollback_journal))

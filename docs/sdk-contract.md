@@ -73,6 +73,9 @@ acquire; an explicit acquire retries immediately.
   segments are removed. Python accepts `os.PathLike`, Ruby anything with
   `to_path`, PHP a string, an `SplFileInfo`, or any `Stringable`, Rust
   anything that is `AsRef<Path>`, and TypeScript accepts `file:` URLs.
+- **Continuous backup exclusions.** Send each `exclude` pattern unchanged. The daemon
+  resolves relative patterns from the fixed directory of the source and skips a file
+  or directory matched by any pattern. Rule identity ignores their order and duplicates.
 - **Defaults are omitted.** An option left out, or set to the daemon's
   default (`maintenance: false`, `offload_on_release: false`, `offload: false`,
   `offload_durability: "server"`, a zero duration), is not

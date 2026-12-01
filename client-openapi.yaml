@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: Litebackup socket API
-  version: 1.15.0
+  version: 1.16.0
   description: The Litebackup client's unix-socket API for SDKs and the litebackup CLI. Every call carries Litebackup-SDK-Version; responses carry Litebackup-Client-Version and Litebackup-Minimum-SDK-Version, and an SDK older than the minimum is denied with 426 sdk_unsupported.
 paths:
   /v1/status/show:
@@ -966,7 +966,7 @@ paths:
   /v1/backup-rules/start:
     post:
       operationId: startBackup
-      description: Persist a continuous backup rule. Matching and uploading happen in the background. Starting the same path again with the same name, prefix, watch, and maximum_local_databases returns the saved rule, so apps can call it on every start; a start without watch matches a saved rule of either mode, and a new rule without one takes the daemon's --watch. A rule with watch poll has its files polled once a second whatever the daemon's --watch. Other settings for a saved path are refused with 409 rule_exists, and the error's rule is the saved rule.
+      description: Persist a continuous backup rule. Matching and uploading happen in the background. Starting the same path again with the same name, prefix, watch, exclusion set, and offload settings returns the saved rule, so apps can call it on every start; a start without watch matches a saved rule of either mode, and a new rule without one takes the daemon's --watch. A rule with watch poll has its files polled once a second whatever the daemon's --watch. Other settings for a saved path are refused with 409 rule_exists, and the error's rule is the saved rule.
       responses:
         '200':
           description: success
@@ -2227,6 +2227,13 @@ components:
         path:
           type: string
           description: the path or glob
+        exclude:
+          type: array
+          items:
+            type: string
+            minLength: 1
+          x-go-type-skip-optional-pointer: true
+          description: File or directory patterns to skip, absolute or relative to the fixed directory of the source. ** matches zero or more components.
         name:
           type: string
           description: the resolved remote name for a single file, or empty for a directory or glob
@@ -2584,6 +2591,13 @@ components:
         path:
           type: string
           description: absolute file, directory, or glob with optional ** segments
+        exclude:
+          type: array
+          items:
+            type: string
+            minLength: 1
+          x-go-type-skip-optional-pointer: true
+          description: File or directory patterns to skip, absolute or relative to the fixed directory of the source. ** matches zero or more components.
         name:
           type: string
           description: the database name for a single path; must already be a valid name

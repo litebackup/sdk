@@ -257,6 +257,10 @@ class BackupRule:
     """
     offload_rollback_journal: bool
     failover: bool
+    exclude: list[str] | None = None
+    """
+    File or directory patterns to skip, absolute or relative to the fixed directory of the source. ** matches zero or more components.
+    """
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
@@ -502,6 +506,10 @@ class BackupRequest:
     path: str
     """
     absolute file, directory, or glob with optional ** segments
+    """
+    exclude: list[str] | None = None
+    """
+    File or directory patterns to skip, absolute or relative to the fixed directory of the source. ** matches zero or more components.
     """
     name: str | None = None
     """

@@ -414,6 +414,9 @@ type BackupList struct {
 
 // BackupRequest defines model for BackupRequest.
 type BackupRequest struct {
+	// Exclude File or directory patterns to skip, absolute or relative to the fixed directory of the source. ** matches zero or more components.
+	Exclude []string `json:"exclude,omitempty,omitzero"`
+
 	// MaximumLocalDatabases when positive, offload the least recently changed idle databases past this count once offload_durability holds them
 	MaximumLocalDatabases int64 `json:"maximum_local_databases,omitempty,omitzero"`
 
@@ -439,9 +442,11 @@ type BackupRequestWatch string
 
 // BackupRule defines model for BackupRule.
 type BackupRule struct {
-	Failover              bool   `json:"failover"`
-	ID                    string `json:"id"`
-	MaximumLocalDatabases int64  `json:"maximum_local_databases"`
+	// Exclude File or directory patterns to skip, absolute or relative to the fixed directory of the source. ** matches zero or more components.
+	Exclude               []string `json:"exclude,omitempty,omitzero"`
+	Failover              bool     `json:"failover"`
+	ID                    string   `json:"id"`
+	MaximumLocalDatabases int64    `json:"maximum_local_databases"`
 
 	// Name the resolved remote name for a single file, or empty for a directory or glob
 	Name string `json:"name"`

@@ -24,6 +24,8 @@ pub struct BackupOptions {
     /// A namespace for every database a directory or glob finds; choose a
     /// name or a prefix, not both.
     pub prefix: Option<String>,
+    /// Skip files and directories matching any of these source-relative or absolute patterns.
+    pub exclude: Vec<String>,
     /// Keep at most this many of the rule's databases on this machine,
     /// offloading the idle rest; 0 or none keeps them all.
     pub maximum_local_databases: Option<u32>,
@@ -38,6 +40,7 @@ pub struct BackupOptions {
 option_setters!(BackupOptions {
     name: impl Into<String> => Some(name.into()),
     prefix: impl Into<String> => Some(prefix.into()),
+    exclude: Vec<String> => exclude,
     maximum_local_databases: u32 => Some(maximum_local_databases),
     offload_durability: Durability => Some(offload_durability),
     offload_rollback_journal: bool => offload_rollback_journal,
@@ -99,7 +102,7 @@ impl<'c> Backups<'c> {
         }
         let offload_durability = foreground::checked_durability(options.offload_durability.as_ref())?
             .filter(|durability| *durability != Durability::SERVER);
-        let body = Body::new()
+        let mut body = Body::new()
             .text("path", &wire::absolute_path(source)?)
             .optional_text("name", name)
             .optional_text("prefix", prefix)
@@ -109,6 +112,9 @@ impl<'c> Backups<'c> {
             )
             .optional_text("offload_durability", offload_durability.as_ref().map(Durability::as_str))
             .flag("offload_rollback_journal", options.offload_rollback_journal);
+        if !options.exclude.is_empty() {
+            body = body.value("exclude", Value::from(options.exclude));
+        }
         self.client.call(Call::post("/v1/backup-rules/start", body)).await
     }
 

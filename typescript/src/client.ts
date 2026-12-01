@@ -490,6 +490,7 @@ export class Litebackup {
     const body: Schemas["BackupRequest"] = { path: sourcePath(source) };
     if (options.name) body.name = options.name;
     if (options.prefix) body.prefix = options.prefix;
+    if (options.exclude?.length) body.exclude = [...options.exclude];
     if (options.maximumLocalDatabases) body.maximum_local_databases = options.maximumLocalDatabases;
     const offloadDurability = offloadDurabilityChoice(options.offloadDurability);
     if (offloadDurability) body.offload_durability = offloadDurability;

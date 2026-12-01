@@ -589,6 +589,7 @@ final class Wire
         mixed $maximumLocalDatabases = null,
         mixed $offloadDurability = Durability::SERVER,
         mixed $offloadRollbackJournal = false,
+        mixed $exclude = null,
     ): Call {
         if (!self::supplied($source)) {
             throw LitebackupError::invalidArgument('backup needs a path');
@@ -598,11 +599,20 @@ final class Wire
         if (self::supplied($name) && self::supplied($prefix)) {
             throw LitebackupError::invalidArgument('choose a name or a prefix');
         }
+        if ($exclude !== null) {
+            if (!is_array($exclude) || !array_is_list($exclude)) {
+                throw LitebackupError::invalidArgument('exclude must be a list of patterns');
+            }
+            foreach ($exclude as $pattern) {
+                self::text($pattern, 'exclude');
+            }
+        }
         $maximum = self::optionalInteger($maximumLocalDatabases, 'maximumLocalDatabases');
         $body = self::compactBody([
             'path' => self::absolutePath($source),
             'name' => $name,
             'prefix' => $prefix,
+            'exclude' => $exclude === [] ? null : $exclude,
             'maximum_local_databases' => $maximum === 0 ? null : $maximum,
             'offload_durability' => self::offloadDurabilityChoice($offloadDurability),
             'offload_rollback_journal' => self::flag($offloadRollbackJournal, 'offloadRollbackJournal'),

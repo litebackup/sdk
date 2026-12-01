@@ -10,10 +10,18 @@ use Litebackup\WireModel;
 
 final readonly class BackupRule
 {
+    /**
+     * @param ?list<string> $exclude
+     */
     public function __construct(
         public string $id,
         /** the path or glob */
         public string $path,
+        /**
+         * File or directory patterns to skip, absolute or relative to the fixed directory of the
+         * source. ** matches zero or more components.
+         */
+        public ?array $exclude,
         /** the resolved remote name for a single file, or empty for a directory or glob */
         public string $name,
         public string $prefix,
@@ -32,6 +40,7 @@ final readonly class BackupRule
         return new self(
             id: WireModel::string($fields, 'id', true),
             path: WireModel::string($fields, 'path', true),
+            exclude: WireModel::strings($fields, 'exclude', false),
             name: WireModel::string($fields, 'name', true),
             prefix: WireModel::string($fields, 'prefix', true),
             watch: WireModel::string($fields, 'watch', true),

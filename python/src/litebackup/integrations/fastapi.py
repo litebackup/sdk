@@ -30,6 +30,7 @@ def backup_lifespan(
     *sources: PathSource,
     name: str | None = None,
     prefix: str | None = None,
+    exclude: list[str] | None = None,
     maximum_local_databases: int | None = None,
     offload_durability: Durability = "server",
     offload_rollback_journal: bool = False,
@@ -42,7 +43,7 @@ def backup_lifespan(
     """A lifespan that registers each source with ``backups.start()`` before the app serves, after ``lifespan``'s startup.
 
     Registration is idempotent, so every start of every worker may run it. ``name``
-    applies to a single source; ``prefix``, ``maximum_local_databases``,
+    applies to a single source; ``prefix``, ``exclude``, ``maximum_local_databases``,
     ``offload_durability``, and ``offload_rollback_journal`` apply to each.
     """
     if not sources:
@@ -60,6 +61,7 @@ def backup_lifespan(
                         source,
                         name=name,
                         prefix=prefix,
+                        exclude=exclude,
                         maximum_local_databases=maximum_local_databases,
                         offload_durability=offload_durability,
                         offload_rollback_journal=offload_rollback_journal,

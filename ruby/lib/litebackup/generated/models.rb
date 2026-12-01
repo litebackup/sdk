@@ -323,14 +323,17 @@ module Litebackup
       ].freeze
     end
 
-    class BackupRule < Data.define(:id, :path, :name, :prefix, :watch, :maximum_local_databases, :offload_durability, :offload_rollback_journal, :failover)
+    class BackupRule < Data.define(:id, :path, :exclude, :name, :prefix, :watch, :maximum_local_databases, :offload_durability, :offload_rollback_journal, :failover)
       extend WireModel
       # path: the path or glob
+      # exclude: File or directory patterns to skip, absolute or relative to the fixed directory of
+      # the source. ** matches zero or more components.
       # name: the resolved remote name for a single file, or empty for a directory or glob
       # offload_durability: what maximum_local_databases waits for before it removes a copy
       WIRE_FIELDS = {
         id: [:string, true],
         path: [:string, true],
+        exclude: [[:list, :string], false],
         name: [:string, true],
         prefix: [:string, true],
         watch: [:string, true],
@@ -562,12 +565,14 @@ module Litebackup
       }.freeze
     end
 
-    class BackupRequest < Data.define(:path, :name, :prefix, :watch, :maximum_local_databases, :offload_durability, :offload_rollback_journal)
+    class BackupRequest < Data.define(:path, :exclude, :name, :prefix, :watch, :maximum_local_databases, :offload_durability, :offload_rollback_journal)
       extend WireModel
       WATCH_INOTIFY = "inotify"
       WATCH_POLL = "poll"
 
       # path: absolute file, directory, or glob with optional ** segments
+      # exclude: File or directory patterns to skip, absolute or relative to the fixed directory of
+      # the source. ** matches zero or more components.
       # name: the database name for a single path; must already be a valid name
       # prefix: name prefix such as app/ (a trailing / is added when missing); names are the prefix
       # plus the relative file path
@@ -580,6 +585,7 @@ module Litebackup
       # offloaded either way
       WIRE_FIELDS = {
         path: [:string, true],
+        exclude: [[:list, :string], false],
         name: [:string, false],
         prefix: [:string, false],
         watch: [:string, false],

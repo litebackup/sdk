@@ -156,6 +156,7 @@ it is stopped (SIGTERM, then SIGKILL 15 seconds later) and fails with
 | --- | --- | --- | --- | --- | --- | --- |
 | `name` | `name` | `name:` | `name:` | `Name` | `name()` | Exact remote name of a single file |
 | `prefix` | `prefix` | `prefix:` | `prefix:` | `Prefix` | `prefix()` | Prefix before each relative path |
+| `exclude` | `exclude` | `exclude:` | `exclude:` | `Exclude` | `exclude()` | Continuous rules skip files and directory trees matching any listed pattern. Relative patterns start at the fixed directory of the source. |
 | `maximumLocalDatabases` | `maximum_local_databases` | `maximum_local_databases:` | `maximumLocalDatabases:` | `MaximumLocalDatabases` | `maximum_local_databases()` | Continuous rules: offload idle files past this count once `offloadDurability` holds them |
 | `offloadDurability` | `offload_durability` | `offload_durability:` | `offloadDurability:` | `OffloadDurability` | `offload_durability()` | Continuous rules: what `maximumLocalDatabases` waits for, `server` (default: the server holds the last version) or `cloud` (the bucket holds it too) |
 | `offloadRollbackJournal` | `offload_rollback_journal` | `offload_rollback_journal:` | `offloadRollbackJournal:` | `OffloadRollbackJournal` | `offload_rollback_journal(true)` | Continuous rules: `maximumLocalDatabases` offloads rollback-journal databases too; set it only when nothing keeps them open while idle |
@@ -352,7 +353,7 @@ unless `discardLocal` asked for the head in its place.
 
 ## Release compatibility
 
-The SDKs and the litebackup client share one release version, 1.15.0. An SDK
+The SDKs and the litebackup client share one release version, 1.16.0. An SDK
 refuses a client older than 1.12.0 with `daemon_unsupported`, and the client
 answers an SDK older than 1.12.0 with 426 `sdk_unsupported`. A server that needs
 a newer client on the machine is refused with `client_unsupported`. Keep the

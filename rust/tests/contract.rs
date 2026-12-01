@@ -75,13 +75,7 @@ async fn invoke(client: &Client, operation: &str, args: &Map<String, Value>) -> 
     let name = args.required_text("name");
     let answer = match operation {
         "backups.start" => {
-            let mut options = BackupOptions::default();
-            options.name = args.text("name");
-            options.prefix = args.text("prefix");
-            options.maximum_local_databases = args.count("maximum_local_databases");
-            options.offload_durability = args.durability("offload_durability");
-            options.offload_rollback_journal = args.flag("offload_rollback_journal");
-            to_json(client.backups().start(args.path("source").unwrap_or_default(), options).await?)
+            to_json(client.backups().start(args.path("source").unwrap_or_default(), backup_options(&args)).await?)
         }
         "backups.stop" => to_json(client.backups().stop(&name).await?),
         "rules.list" => to_json(client.rules().list().await?),
@@ -167,6 +161,19 @@ async fn invoke(client: &Client, operation: &str, args: &Map<String, Value>) -> 
         unknown => panic!("no Rust call for the fixture operation {unknown}"),
     };
     Ok(answer)
+}
+
+fn backup_options(args: &Arguments<'_>) -> BackupOptions {
+    let mut options = BackupOptions::default();
+    options.name = args.text("name");
+    options.prefix = args.text("prefix");
+    if let Some(patterns) = args.0.get("exclude") {
+        options.exclude = serde_json::from_value(patterns.clone()).expect("a list of exclusion patterns");
+    }
+    options.maximum_local_databases = args.count("maximum_local_databases");
+    options.offload_durability = args.durability("offload_durability");
+    options.offload_rollback_journal = args.flag("offload_rollback_journal");
+    options
 }
 
 fn page_options(args: &Arguments<'_>) -> PageOptions {

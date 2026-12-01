@@ -21,7 +21,7 @@ use Litebackup\LitebackupError;
 final class BackupRegistration
 {
     /** The backups->start() options a connection may set, as configuration spells them. */
-    public const START_KEYS = ['name', 'prefix', 'maximum_local_databases', 'offload_durability', 'offload_rollback_journal'];
+    public const START_KEYS = ['name', 'prefix', 'exclude', 'maximum_local_databases', 'offload_durability', 'offload_rollback_journal'];
     /** The client options the configuration may set. */
     public const CLIENT_KEYS = ['api_key', 'session', 'socket_path', 'binary_path'];
 

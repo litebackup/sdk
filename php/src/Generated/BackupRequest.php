@@ -13,9 +13,17 @@ final readonly class BackupRequest
     public const WATCH_INOTIFY = 'inotify';
     public const WATCH_POLL = 'poll';
 
+    /**
+     * @param ?list<string> $exclude
+     */
     public function __construct(
         /** absolute file, directory, or glob with optional ** segments */
         public string $path,
+        /**
+         * File or directory patterns to skip, absolute or relative to the fixed directory of the
+         * source. ** matches zero or more components.
+         */
+        public ?array $exclude,
         /** the database name for a single path; must already be a valid name */
         public ?string $name,
         /**
@@ -47,6 +55,7 @@ final readonly class BackupRequest
         $fields = WireModel::fields($value, self::class);
         return new self(
             path: WireModel::string($fields, 'path', true),
+            exclude: WireModel::strings($fields, 'exclude', false),
             name: WireModel::string($fields, 'name', false),
             prefix: WireModel::string($fields, 'prefix', false),
             watch: WireModel::string($fields, 'watch', false),

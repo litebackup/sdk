@@ -143,7 +143,7 @@ async function invoke(client: Litebackup, operation: string, args: Args, cwd: st
     case "databases.release":
       return client.databases.release(text("name"), { durability: args.durability as "cloud" | undefined, offload: args.offload as boolean | undefined, timeout: args.timeout as string | undefined });
     case "backups.start":
-      return client.backups.start(pathArg(args.source, cwd)!, { name: args.name as string | undefined, prefix: args.prefix as string | undefined, maximumLocalDatabases: number("maximum_local_databases"), offloadDurability: args.offload_durability as "server" | "cloud" | undefined, offloadRollbackJournal: args.offload_rollback_journal as boolean | undefined });
+      return client.backups.start(pathArg(args.source, cwd)!, { name: args.name as string | undefined, prefix: args.prefix as string | undefined, exclude: args.exclude as string[] | undefined, maximumLocalDatabases: number("maximum_local_databases"), offloadDurability: args.offload_durability as "server" | "cloud" | undefined, offloadRollbackJournal: args.offload_rollback_journal as boolean | undefined });
     case "backups.stop":
       return client.backups.stop(text("name"));
     case "rules.list":

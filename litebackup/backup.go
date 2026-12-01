@@ -19,6 +19,8 @@ import (
 type StartBackupArgs struct {
 	Name   string
 	Prefix string
+	// Exclude skips files and directories matching a source-relative or absolute pattern.
+	Exclude []string
 	// MaximumLocalDatabases, when positive, offloads the least recently
 	// changed idle databases past this count once OffloadDurability holds them.
 	MaximumLocalDatabases int64
@@ -71,6 +73,7 @@ func (c *Client) StartBackup(
 		Path:                   absolute,
 		Name:                   args.Name,
 		Prefix:                 args.Prefix,
+		Exclude:                args.Exclude,
 		MaximumLocalDatabases:  args.MaximumLocalDatabases,
 		OffloadRollbackJournal: args.OffloadRollbackJournal,
 	}

@@ -424,10 +424,16 @@ func invokeOperation(
 			},
 		)
 	case "backups.start":
+		var exclude []string
+		patterns, _ := args["exclude"].([]any)
+		for _, pattern := range patterns {
+			exclude = append(exclude, pattern.(string))
+		}
 		_, err = client.StartBackup(
 			ctx,
 			args.text(t, "source"),
 			&StartBackupArgs{
+				Exclude:                exclude,
 				Name:                   args.text(t, "name"),
 				Prefix:                 args.text(t, "prefix"),
 				MaximumLocalDatabases:  args.number("maximum_local_databases"),
