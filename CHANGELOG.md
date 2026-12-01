@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.13.0
+
+- **Bundled CLI.** The SDK packages include Litebackup 1.13.0 on supported platforms.
+
 ## 1.12.0
 
 - **Fresh installs only.** Use the SDK with a Litebackup 1.12.0 client and server.

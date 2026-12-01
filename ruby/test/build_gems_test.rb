@@ -18,9 +18,10 @@ class BuildGemsTest < Minitest::Test
   METADATA = File.join(CONTRACT_ROOT, "binary")
   SCRIPT = File.expand_path("../scripts/build-gems", __dir__)
   VERSION = Litebackup::VERSION
-  EXPECTED_GEMS = ["litebackup-#{VERSION}.gem"] + %w[
+  GEM_VERSION = Gem::Version.new(VERSION)
+  EXPECTED_GEMS = ["litebackup-#{GEM_VERSION}.gem"] + %w[
     x86_64-linux-gnu x86_64-linux-musl aarch64-linux-gnu aarch64-linux-musl x86_64-darwin arm64-darwin
-  ].map { |gem_platform| "litebackup-#{VERSION}-#{gem_platform}.gem" }
+  ].map { |gem_platform| "litebackup-#{GEM_VERSION}-#{gem_platform}.gem" }
 
   def base64url(bytes)
     [bytes].pack("m0").tr("+/", "-_").delete("=")
@@ -80,9 +81,9 @@ class BuildGemsTest < Minitest::Test
       bundled = package.contents.include?("lib/litebackup/bin/litebackup")
       assert_equal(package.spec.platform != Gem::Platform::RUBY, bundled, path)
       assert_includes(package.contents, "lib/litebackup.rb")
-      assert_equal(VERSION, package.spec.version.to_s)
+      assert_equal(GEM_VERSION, package.spec.version)
     end
-    musl = Gem::Package.new(File.join("out", "litebackup-#{VERSION}-aarch64-linux-musl.gem"))
+    musl = Gem::Package.new(File.join("out", "litebackup-#{GEM_VERSION}-aarch64-linux-musl.gem"))
     entry = nil
     musl.gem.with_read_io do |io|
       Gem::Package::TarReader.new(io).each do |tar_entry|

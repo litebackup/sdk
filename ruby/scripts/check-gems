@@ -67,10 +67,11 @@ bundle exec ruby -e "${loaded_gem_report}" > "${HOME}/local/bundler.txt"
 
 # The plain gem carries no binary and finds the command on PATH.
 cd "${HOME}/plain"
+plain_gem="$(ruby -rrubygems -e 'puts "litebackup-#{Gem::Version.new(ARGV.fetch(0))}.gem"' "${GEM_VERSION}")"
 GEM_HOME="${HOME}/plain-gems" gem install \
     --local \
     --no-document \
-    "/gems/litebackup-${GEM_VERSION}.gem" >/dev/null
+    "/gems/${plain_gem}" >/dev/null
 mkdir -p bin
 printf '#!/bin/sh\necho stand-in\n' > bin/litebackup
 chmod 755 bin/litebackup
