@@ -14,6 +14,7 @@ export type {
   RevertOptions,
   ShutdownOptions,
   SignalOptions,
+  SyncOptions,
   VersionsOptions,
 } from "./client.js";
 export type { BackupOptions, BackupSource, StartBackupOptions } from "./backup.js";

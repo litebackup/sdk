@@ -155,7 +155,7 @@ func (d *contractDaemon) ServeHTTP(writer http.ResponseWriter, request *http.Req
 		_, _ = writer.Write(
 			[]byte(
 				"{\"session\":\"contract\",\"server\":\"http://example\",\"" +
-					"client_version\":\"1.12.0\",\"session_id\":\"s\",\"watch\":" +
+					"client_version\":\"1.17.0\",\"session_id\":\"s\",\"watch\":" +
 					"\"inotify\",\"databases\":[]}",
 			),
 		)
@@ -368,7 +368,9 @@ func invokeOperation(
 	case "databases.get":
 		_, err = client.Database(ctx, args.text(t, "name"))
 	case "databases.sync":
-		_, err = client.Sync(ctx, args.text(t, "name"))
+		_, err = client.Sync(ctx, args.text(t, "name"), &SyncArgs{
+			Durability: Durability(args.text(t, "durability")),
+		})
 	case "databases.offload":
 		_, err = client.Offload(
 			ctx,
@@ -572,7 +574,7 @@ func TestContractRequests(t *testing.T) {
 			cwd := contractDirectory(t)
 			t.Chdir(cwd)
 			fixture := contractFixtures[requestFixture](t, "requests", cwd)[name]
-			version := "1.12.0"
+			version := "1.17.0"
 			daemon := newContractDaemon(t, &version, func(receivedRequest) (int, string, []byte) {
 				return http.StatusOK, "application/json", fixture.Response
 			})
@@ -628,7 +630,7 @@ func TestContractErrors(t *testing.T) {
 	}
 	for name, fixture := range contractFixtures[errorFixture](t, "errors", "/") {
 		t.Run(name, func(t *testing.T) {
-			version := "1.12.0"
+			version := "1.17.0"
 			daemon := newContractDaemon(t, &version, func(receivedRequest) (int, string, []byte) {
 				return fixture.Response.Status, fixture.Response.ContentType, []byte(
 					fixture.Response.Body,
@@ -715,7 +717,7 @@ func exchangeDaemon(t *testing.T, exchanges []contractExchange) *contractDaemon 
 	t.Helper()
 	var mutex sync.Mutex
 	next := 0
-	version := "1.12.0"
+	version := "1.17.0"
 	return newContractDaemon(t, &version, func(received receivedRequest) (int, string, []byte) {
 		mutex.Lock()
 		defer mutex.Unlock()
@@ -951,7 +953,7 @@ func TestContractLifecycle(t *testing.T) {
 					failing[step] = true
 				}
 				steps := &scopeSteps{}
-				version := "1.12.0"
+				version := "1.17.0"
 				daemon := newMemoryContractDaemon(
 					t,
 					&version,
@@ -965,6 +967,13 @@ func TestContractLifecycle(t *testing.T) {
 						}
 						step := strings.TrimPrefix(received.Path, "/v1/databases/")
 						steps.add(step)
+						if step == "sync" {
+							var body SyncRequest
+							if err := json.Unmarshal(received.Body, &body); err != nil ||
+								body.Durability != SyncRequestDurabilityServer {
+								t.Errorf("durable lease sync body: %s", received.Body)
+							}
+						}
 						if failing[step] {
 							return http.StatusServiceUnavailable, "application/json", []byte(
 								`{"code":"unavailable","message":"` + step + ` failed"}`,

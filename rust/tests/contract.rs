@@ -16,7 +16,7 @@ use futures_util::StreamExt as _;
 use litebackup::{
     AcquireOptions, BackupOptions, Client, DatabasePageOptions, DatabaseStatus, Durability, Error, EventsOptions,
     OffloadOptions, PageOptions, PrefixReplicaOptions, ReleaseOptions, ReleaseResult, ReplicaOptions, RestoreOptions,
-    RevertOptions, ShutdownOptions, VersionsOptions, WatchOptions, WriteProtection,
+    RevertOptions, ShutdownOptions, SyncOptions, VersionsOptions, WatchOptions, WriteProtection,
 };
 use serde_json::{Map, Value, json};
 use support::{Answer, FakeDaemon, client_to, duration, fixture_names, read_fixture, skip_reason};
@@ -82,7 +82,11 @@ async fn invoke(client: &Client, operation: &str, args: &Map<String, Value>) -> 
         "rules.stop" => to_json(client.rules().stop(&args.required_text("id")).await?),
         "databases.get" => to_json(client.databases().get(&name).await?),
         "databases.page" => to_json(client.databases().page(database_page_options(&args)).await?),
-        "databases.sync" => to_json(client.databases().sync(&name).await?),
+        "databases.sync" => {
+            let mut options = SyncOptions::default();
+            options.durability = args.durability("durability");
+            to_json(client.databases().sync_with_options(&name, options).await?)
+        }
         "databases.writer" => to_json(client.databases().writer(&name).await?),
         "databases.offload" => {
             let mut options = OffloadOptions::default();

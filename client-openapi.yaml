@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: Litebackup socket API
-  version: 1.16.0
+  version: 1.17.0
   description: The Litebackup client's unix-socket API for SDKs and the litebackup CLI. Every call carries Litebackup-SDK-Version; responses carry Litebackup-Client-Version and Litebackup-Minimum-SDK-Version, and an SDK older than the minimum is denied with 426 sdk_unsupported.
 paths:
   /v1/status/show:
@@ -498,7 +498,7 @@ paths:
   /v1/databases/sync:
     post:
       operationId: syncDatabase
-      description: Sync a database now and wait for the server acknowledgement. An acquired database that is released, by a release or a drain, does not sync and is denied with 400 invalid_argument; acquire it to sync its writes.
+      description: Sync a database now. With server durability, wait for a new origin capture and return its acknowledged version and state digest. An acquired database that is released, by a release or a drain, does not sync and is denied with 400 invalid_argument; acquire it to sync its writes.
       responses:
         '200':
           description: success
@@ -593,7 +593,7 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/NameRequest'
+              $ref: '#/components/schemas/SyncRequest'
       parameters:
         - name: Litebackup-SDK-Version
           in: header
@@ -1898,6 +1898,9 @@ components:
         version:
           type: integer
           format: int64
+        state_digest:
+          type: string
+          description: state digest as 16 lowercase hex characters
         time:
           type: string
           format: date-time
@@ -1905,6 +1908,7 @@ components:
           x-go-type-skip-optional-pointer: false
       required:
         - version
+        - state_digest
         - time
       description: A version the server acknowledged. Clients decide what durability is enough.
     ArchivedVersion:
@@ -2429,11 +2433,16 @@ components:
         - source_version
         - version
         - state_digest
-    NameRequest:
+    SyncRequest:
       type: object
       properties:
         name:
           type: string
+        durability:
+          type: string
+          enum:
+            - server
+          description: wait for a fresh origin capture confirmed by the server
       required:
         - name
     AcquireRequest:

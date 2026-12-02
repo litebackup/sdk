@@ -356,6 +356,21 @@ func (e ShutdownRequestDurability) Valid() bool {
 	}
 }
 
+// Defines values for SyncRequestDurability.
+const (
+	SyncRequestDurabilityServer SyncRequestDurability = "server"
+)
+
+// Valid indicates whether the value is a known member of the SyncRequestDurability enum.
+func (e SyncRequestDurability) Valid() bool {
+	switch e {
+	case SyncRequestDurabilityServer:
+		return true
+	default:
+		return false
+	}
+}
+
 // AcquireRequest defines model for AcquireRequest.
 type AcquireRequest struct {
 	// DiscardLocal replace a local file that diverged from the server head with the head, discarding its writes the head lacks; without it such a file is refused with 409 conflict and left untouched
@@ -610,11 +625,6 @@ type FailoverRequest struct {
 	TimeoutMillis int64 `json:"timeout_millis,omitempty,omitzero"`
 }
 
-// NameRequest defines model for NameRequest.
-type NameRequest struct {
-	Name string `json:"name"`
-}
-
 // OffloadRequest defines model for OffloadRequest.
 type OffloadRequest struct {
 	// Durability how far a version must reach: server once the server holds it, cloud once the bucket holds it too
@@ -831,10 +841,22 @@ type StopReplicaRequest struct {
 	Prefix    string `json:"prefix,omitempty,omitzero"`
 }
 
+// SyncRequest defines model for SyncRequest.
+type SyncRequest struct {
+	// Durability wait for a fresh origin capture confirmed by the server
+	Durability SyncRequestDurability `json:"durability,omitempty,omitzero"`
+	Name       string                `json:"name"`
+}
+
+// SyncRequestDurability wait for a fresh origin capture confirmed by the server
+type SyncRequestDurability string
+
 // SyncedState A version the server acknowledged. Clients decide what durability is enough.
 type SyncedState struct {
-	Time    *time.Time `json:"time"`
-	Version int64      `json:"version"`
+	// StateDigest state digest as 16 lowercase hex characters
+	StateDigest string     `json:"state_digest"`
+	Time        *time.Time `json:"time"`
+	Version     int64      `json:"version"`
 }
 
 // VersionList defines model for VersionList.

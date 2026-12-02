@@ -31,11 +31,11 @@ import (
 
 // SDKVersion is the version sent with every call. Daemons refuse SDKs older
 // than their minimum with sdk_unsupported.
-const SDKVersion = "1.16.0"
+const SDKVersion = "1.17.0"
 
 // MinimumDaemonVersion is the oldest daemon this SDK talks to. Connect
 // refuses an older one with daemon_unsupported.
-const MinimumDaemonVersion = "1.12.0"
+const MinimumDaemonVersion = "1.17.0"
 
 const (
 	sdkVersionHeader    = "Litebackup-SDK-Version"
@@ -179,9 +179,7 @@ func (c *Client) checkDaemon(ctx context.Context) error {
 			"the litebackup daemon %s, and this SDK needs %s or later. "+
 				"Upgrade the server and all clients together. First stop the daemon with `%s`, "+
 				"or stop the service if `litebackup install service` runs it; "+
-				"use fresh client state, a new server data directory "+
-				"and a new, empty bucket; "+
-				"then install litebackup 1.12.0 on the server and all clients "+
+				"then install litebackup 1.17.0 on the server and all clients "+
 				"and restart them",
 			reported,
 			MinimumDaemonVersion,
@@ -577,13 +575,35 @@ func (c *Client) Database(ctx context.Context, name string) (*DatabaseStatus, er
 	return &status, nil
 }
 
-// Sync syncs a database now and returns once the server acknowledged it.
-func (c *Client) Sync(ctx context.Context, name string) (*DatabaseStatus, error) {
+// SyncArgs selects the durability of an explicit sync.
+type SyncArgs struct {
+	// Durability may be DurabilityServer to wait for a fresh acknowledged origin capture.
+	Durability Durability
+}
+
+// Sync syncs a database now. With server durability its synced server version
+// and digest identify the capture made after this request.
+func (c *Client) Sync(
+	ctx context.Context,
+	name string,
+	args ...*SyncArgs,
+) (*DatabaseStatus, error) {
+	if len(args) > 1 {
+		return nil, invalidArgument("sync takes at most one settings argument")
+	}
+	body := SyncRequest{Name: name}
+	if len(args) == 1 && args[0] != nil && args[0].Durability != "" {
+		durability := SyncRequestDurability(args[0].Durability)
+		if !durability.Valid() {
+			return nil, invalidArgument("sync durability must be server")
+		}
+		body.Durability = durability
+	}
 	var status DatabaseStatus
 	if err := c.call(ctx, &callArgs{
 		method:        http.MethodPost,
 		path:          "/v1/databases/sync",
-		body:          NameRequest{Name: name},
+		body:          body,
 		answer:        &status,
 		serverTimeout: 0,
 	}); err != nil {

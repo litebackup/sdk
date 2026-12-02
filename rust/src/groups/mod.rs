@@ -9,7 +9,7 @@ mod replicas;
 pub use backups::{BackupOptions, Backups, OnceOptions, Rules};
 pub use databases::{
     AcquireOptions, DatabasePageOptions, Databases, OffloadOptions, PageOptions, ReleaseOptions, RestoreOptions,
-    RevertOptions, VersionsOptions,
+    RevertOptions, SyncOptions, VersionsOptions,
 };
 pub use events::{Events, EventsOptions, Session, ShutdownOptions, WatchOptions};
 pub use replicas::{PrefixReplicaOptions, ReplicaOptions, Replicas};

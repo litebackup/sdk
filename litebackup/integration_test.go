@@ -7,11 +7,18 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/http/httptrace"
+	"net/http/httputil"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -954,5 +961,84 @@ func TestForegroundJobs(t *testing.T) {
 	}
 	if _, err := os.Stat(socket); !os.IsNotExist(err) {
 		t.Fatalf("foreground session left socket: %v", err)
+	}
+}
+
+// TestIntegrationSyncToServer recovers the acknowledged row on a second
+// machine after SIGKILL, with and without an older snapshot in flight.
+func TestIntegrationSyncToServer(t *testing.T) {
+	for _, olderUpload := range []bool{false, true} {
+		name := "idle"
+		if olderUpload {
+			name = "uploading"
+		}
+		t.Run(name, func(t *testing.T) {
+			server := startDevelopmentServer(t)
+			reader := server.connect("reader")
+			uploading, resume := make(chan struct{}), make(chan struct{})
+			release := sync.OnceFunc(func() { close(resume) })
+			if olderUpload {
+				target := &url.URL{Scheme: "http", Host: server.address}
+				proxy := httputil.NewSingleHostReverseProxy(target)
+				var stalled atomic.Bool
+				forward := func(w http.ResponseWriter, r *http.Request) {
+					if r.URL.Path == "/v1/databases/sync" && stalled.CompareAndSwap(false, true) {
+						close(uploading)
+						<-resume
+					}
+					proxy.ServeHTTP(w, r)
+				}
+				gate := httptest.NewUnstartedServer(http.HandlerFunc(forward))
+				gate.Config.Protocols = new(http.Protocols)
+				gate.Config.Protocols.SetHTTP1(true)
+				gate.Config.Protocols.SetUnencryptedHTTP2(true)
+				gate.Start()
+				defer gate.Close()
+				defer release()
+				server.address = gate.Listener.Addr().String()
+			}
+			writer := server.connect("writer")
+			path := server.path("writer", "app.db")
+			addItems(t, path, 1)
+			if _, err := writer.StartBackup(t.Context(), path, nil); err != nil {
+				t.Fatal(err)
+			}
+			if olderUpload {
+				select {
+				case <-uploading:
+				case <-time.After(10 * time.Second):
+					t.Fatal("older upload did not start")
+				}
+			}
+			addItems(t, path, 1)
+			ctx := t.Context()
+			if olderUpload {
+				// Keep the old snapshot in flight until the entire durability
+				// request has been written to the writer daemon's socket.
+				ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+					WroteRequest: func(httptrace.WroteRequestInfo) { // vocabulary:allow httptrace
+						release()
+					},
+				})
+			}
+			ack, err := writer.Sync(ctx, "app.db", &SyncArgs{Durability: DurabilityServer})
+			if err != nil {
+				t.Fatal(err)
+			}
+			server.kill("writer")
+			if err := os.RemoveAll(filepath.Dir(path)); err != nil {
+				t.Fatal(err)
+			}
+			dest := server.path("reader", "app.db")
+			restored, err := reader.Restore(t.Context(), "app.db", &RestoreArgs{
+				Path: dest, Version: ack.SyncedServer.Version,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if restored.StateDigest != ack.SyncedServer.StateDigest || countItems(t, dest) != 2 {
+				t.Fatalf("restored %+v, want %+v with both commits", restored, ack.SyncedServer)
+			}
+		})
 	}
 }

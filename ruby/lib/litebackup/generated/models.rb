@@ -77,10 +77,12 @@ module Litebackup
     end
 
     # A version the server acknowledged. Clients decide what durability is enough.
-    class SyncedState < Data.define(:version, :time)
+    class SyncedState < Data.define(:version, :state_digest, :time)
       extend WireModel
+      # state_digest: state digest as 16 lowercase hex characters
       WIRE_FIELDS = {
         version: [:integer, true],
+        state_digest: [:string, true],
         time: [:time, false]
       }.freeze
     end
@@ -447,10 +449,14 @@ module Litebackup
       }.freeze
     end
 
-    class NameRequest < Data.define(:name)
+    class SyncRequest < Data.define(:name, :durability)
       extend WireModel
+      DURABILITY_SERVER = "server"
+
+      # durability: wait for a fresh origin capture confirmed by the server
       WIRE_FIELDS = {
-        name: [:string, true]
+        name: [:string, true],
+        durability: [:string, false]
       }.freeze
     end
 

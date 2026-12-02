@@ -339,6 +339,9 @@ pub struct SyncedState {
     /// The daemon's `version`.
     #[serde(deserialize_with = "null_as_default")]
     pub version: i64,
+    /// State digest as 16 lowercase hex characters.
+    #[serde(deserialize_with = "null_as_default")]
+    pub state_digest: String,
     /// The daemon's `time`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub time: Option<jiff::Timestamp>,

@@ -117,7 +117,7 @@ module Litebackup
     end
 
     # Connects, starting the daemon when needed; fails with daemon_unsupported
-    # for a daemon older than 1.12.0.
+    # for a daemon older than 1.17.0.
     def connect
       ensure_open
       @connect_lock.synchronize do
@@ -362,8 +362,8 @@ module Litebackup
       @client.call(Wire.revert(name, version: version, time: time))
     end
 
-    def sync(name)
-      @client.call(Wire.sync(name))
+    def sync(name, durability: nil)
+      @client.call(Wire.sync(name, durability: durability))
     end
 
     # Removes the local file of a released database once the server has its

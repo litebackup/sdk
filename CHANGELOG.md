@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.17.0
+
+- **Server durability.** After committing a write, use sync with server durability to wait for a recoverable copy on the server. A timeout leaves durability unknown, and you can retry the wait.
+
 ## 1.16.0
 
 - **Continuous backups.** Pass a list of exclusion patterns when starting a rule to skip matching files and directories.

@@ -34,6 +34,7 @@ session; a client the SDK started in the background logs there too.
 | `not_found` | Check exact remote name and prefix; a new acquired database needs an existing local file, even if empty |
 | `still_open` | Close every SQLite connection and other process holding the acquired file, then retry release |
 | `changed` on offload or acquire | The file was written after its last sync, or while acquire replaced it; acquire it so the write syncs, or retry once the app stops writing |
+| `not_durable` on sync | The daemon could not confirm a fresh capture on the server. Check the writer and retry the wait. |
 | `not_durable` on offload | The server does not hold the synced version yet, or, with `durability: "cloud"`, the bucket does not; retry the offload once it does, or release with `offload` and the same `wait`, which removes the file on a later pass |
 | `file_exists` on restore or acquire | The file already exists; choose a new file in an existing directory |
 | `rule_exists` on backup start | The path already has a backup rule with other settings, and `details.rule` is that rule; stop it by its ID, then start the backup again with the new settings |
@@ -41,7 +42,7 @@ session; a client the SDK started in the background logs there too.
 | `retrying` state | An origin's syncs fail and run again at `nextRetry`; `error` says why |
 | `conflicted` | The file was refused and left as it is: it differs from the server head, or its write lock was lost, taken by another machine or broken by an admin. Restore the head to another path to compare, then acquire with `discardLocal` to take the head, or back the file up under another name |
 | `SQLITE_BUSY` writing a replica | Use a readonly connection or route the write to the origin |
-| `sdk_unsupported` | Install the 1.12.0 SDK and daemon together. Use new server and client state directories and an empty prefix for each bucket |
+| `sdk_unsupported` | Install the 1.17.0 SDK and daemon together. Upgrade the server and all clients together |
 | Cloud wait times out | Check server archive delay, bucket health, network, disk space, and per-database `error` |
 
 Awaiting `backups.start` reports registration errors. It does not monitor

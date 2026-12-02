@@ -615,7 +615,7 @@ module Litebackup
 
     # Syncs now and returns once the server, or the bucket with cloud, has the version the sync reached.
     def wait_durable(name, durability)
-      status = @client.databases.sync(name)
+      status = @client.databases.sync(name, durability: Durability::SERVER)
       return unless durability == Durability::CLOUD
 
       target = status.synced_server.version

@@ -145,8 +145,7 @@ module Litebackup
         "the litebackup daemon #{reported}, and this SDK needs #{MINIMUM_DAEMON_VERSION} or later. " \
         "Upgrade the server and all clients together. First stop the daemon with `#{drain}`, " \
         "or stop the service if `litebackup install service` runs it; " \
-        "use fresh client state, a new server data directory and a new, empty bucket; " \
-        "then install litebackup 1.12.0 on the server and all clients " \
+        "then install litebackup 1.17.0 on the server and all clients " \
         "and restart them"
       )
     end
@@ -254,8 +253,12 @@ module Litebackup
       Call.get("/v1/databases/status", { "name" => name }, decoder: model(Models::DatabaseStatus))
     end
 
-    def sync(name)
-      Call.post("/v1/databases/sync", { "name" => name }, decoder: model(Models::DatabaseStatus))
+    def sync(name, durability: nil)
+      unless durability.nil? || durability == Durability::SERVER
+        raise Litebackup.invalid_argument("sync durability must be server")
+      end
+
+      Call.post("/v1/databases/sync", { "name" => name, "durability" => durability }.compact, decoder: model(Models::DatabaseStatus))
     end
 
     def check_durability(durability)

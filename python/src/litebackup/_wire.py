@@ -158,8 +158,7 @@ def check_daemon_version(client_version: str, session: str | None) -> None:
         f"the litebackup daemon {reported}, and this SDK needs {MINIMUM_DAEMON_VERSION} or later. "
         f"Upgrade the server and all clients together. First stop the daemon with `{drain}`, "
         "or stop the service if `litebackup install service` runs it; "
-        "use fresh client state, a new server data directory and a new, empty bucket; "
-        "then install litebackup 1.12.0 on the server and all clients "
+        "then install litebackup 1.17.0 on the server and all clients "
         "and restart them",
     )
 
@@ -249,8 +248,13 @@ def database(name: str) -> Call[models.DatabaseStatus]:
     return Call("GET", "/v1/databases/status", {"name": name}, decode=model(models.DatabaseStatus))
 
 
-def sync(name: str) -> Call[models.DatabaseStatus]:
-    return Call("POST", "/v1/databases/sync", body={"name": name}, decode=model(models.DatabaseStatus))
+def sync(name: str, durability: Literal["server"] | None = None) -> Call[models.DatabaseStatus]:
+    body = {"name": name}
+    if durability is not None:
+        if durability != DURABILITY_SERVER:
+            raise invalid_argument("sync durability must be server")
+        body["durability"] = durability
+    return Call("POST", "/v1/databases/sync", body=body, decode=model(models.DatabaseStatus))
 
 
 def offload_durability_choice(durability: Durability | None) -> Durability | None:

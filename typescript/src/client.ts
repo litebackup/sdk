@@ -111,6 +111,12 @@ export interface AcquireOptions extends SignalOptions {
   discardLocal?: boolean;
 }
 
+/** Options for an explicit sync after committing a write. */
+export interface SyncOptions extends SignalOptions {
+  /** Wait for a fresh origin capture acknowledged by the server. */
+  durability?: "server";
+}
+
 /** Options for release. */
 export interface ReleaseOptions extends SignalOptions {
   /** server returns once the final sync is acknowledged; cloud waits for the bucket too. */
@@ -422,8 +428,7 @@ export class Litebackup {
       `the litebackup daemon ${reported}, and this SDK needs ${minimumDaemonVersion} or later. ` +
         `Upgrade the server and all clients together. First stop the daemon with \`${drain}\`, ` +
         "or stop the service if `litebackup install service` runs it; " +
-        "use fresh client state, a new server data directory and a new, empty bucket; " +
-        "then install litebackup 1.12.0 on the server and all clients " +
+        "then install litebackup 1.17.0 on the server and all clients " +
         "and restart them",
       0,
     );
@@ -747,8 +752,13 @@ export class Litebackup {
   }
 
   /** Syncs a database now and resolves once the server acknowledged it. */
-  async #sync(name: string, options: SignalOptions = {}): Promise<DatabaseStatus> {
-    return this.call("POST", "/v1/databases/sync", { name }, options);
+  async #sync(name: string, options: SyncOptions = {}): Promise<DatabaseStatus> {
+    const body: Schemas["SyncRequest"] = { name };
+    if (options.durability !== undefined) {
+      if (options.durability !== "server") throw new LitebackupError(ErrorCode.invalidArgument, "sync durability must be server", 0);
+      body.durability = options.durability;
+    }
+    return this.call("POST", "/v1/databases/sync", body, options);
   }
 
   /** Removes the local file of a released database once the server holds its last version, or the bucket with durability cloud; acquire brings it back. */

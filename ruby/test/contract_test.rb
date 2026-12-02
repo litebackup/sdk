@@ -60,9 +60,9 @@ module ContractFixtures
     when "session.shutdown"
       pass_keywords.call("durability")
       pass_keywords.call("timeout", convert: method(:duration))
-    when "databases.get", "databases.sync", "databases.writer", "backups.stop", "replicas.stop"
+    when "databases.get", "databases.writer", "backups.stop", "replicas.stop"
       positional = [args["name"]]
-    when "databases.offload"
+    when "databases.sync", "databases.offload"
       positional = [args["name"]]
       pass_keywords.call("durability")
     when "databases.restore"
@@ -135,7 +135,7 @@ module ContractDaemons
     super
   end
 
-  def start_daemon(client_version: "1.12.0", &reply)
+  def start_daemon(client_version: "1.17.0", &reply)
     daemon = ContractDaemon.new(client_version: client_version, &reply)
     @daemons << daemon
     daemon

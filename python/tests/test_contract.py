@@ -98,9 +98,9 @@ def operation_call(operation: str, args: dict[str, Any]) -> tuple[str, str, list
     elif operation == "session.shutdown":
         pass_keywords("durability")
         pass_keywords("timeout", convert=duration)
-    elif operation in ("databases.get", "databases.sync", "databases.writer", "backups.stop", "replicas.stop"):
+    elif operation in ("databases.get", "databases.writer", "backups.stop", "replicas.stop"):
         positional = [args["name"]]
-    elif operation == "databases.offload":
+    elif operation in ("databases.sync", "databases.offload"):
         positional = [args["name"]]
         pass_keywords("durability")
     elif operation == "databases.restore":
@@ -194,7 +194,7 @@ def daemons() -> Iterator[list[ContractDaemon]]:
 
 
 def start_daemon(
-    daemons: list[ContractDaemon], reply: Callable[[Received], Reply], client_version: str | None = "1.12.0"
+    daemons: list[ContractDaemon], reply: Callable[[Received], Reply], client_version: str | None = "1.17.0"
 ) -> ContractDaemon:
     daemon = ContractDaemon(reply, client_version)
     daemons.append(daemon)

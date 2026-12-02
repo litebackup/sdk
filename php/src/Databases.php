@@ -134,9 +134,9 @@ final class Databases extends Group
     }
 
     /** @param string $name */
-    public function sync(mixed $name): DatabaseStatus
+    public function sync(mixed $name, mixed $durability = null): DatabaseStatus
     {
-        return $this->client->call(Wire::sync($name));
+        return $this->client->call(Wire::sync($name, $durability));
     }
 
     /**

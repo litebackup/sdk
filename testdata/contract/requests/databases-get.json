@@ -21,6 +21,7 @@
     "local_changed": false,
     "synced_server": {
       "version": 3,
+      "state_digest": "1234567890abcdef",
       "time": "2026-11-15T09:31:00Z"
     },
     "synced_cloud": {

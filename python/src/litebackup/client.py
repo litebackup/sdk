@@ -137,7 +137,7 @@ class Litebackup:
             raise _closed_error()
 
     def connect(self) -> None:
-        """Connects, starting the daemon when needed; fails with daemon_unsupported for a daemon older than 1.12.0."""
+        """Connects, starting the daemon when needed; fails with daemon_unsupported for a daemon older than 1.17.0."""
         self._ensure_open()
         with self._connect_lock:
             if self._connected:
@@ -367,8 +367,8 @@ class Databases(_Group):
         """
         return self._client._call(_wire.revert(name, version=version, time=time))
 
-    def sync(self, name: str) -> models.DatabaseStatus:
-        return self._client._call(_wire.sync(name))
+    def sync(self, name: str, *, durability: Literal["server"] | None = None) -> models.DatabaseStatus:
+        return self._client._call(_wire.sync(name, durability))
 
     def offload(self, name: str, *, durability: Durability | None = None) -> models.DatabaseStatus:
         """Removes the local file of a released database once the server holds its last version, or the bucket with ``"cloud"``."""
@@ -631,7 +631,7 @@ class AsyncLitebackup:
             raise _closed_error()
 
     async def connect(self) -> None:
-        """Connects, starting the daemon when needed; fails with daemon_unsupported for a daemon older than 1.12.0."""
+        """Connects, starting the daemon when needed; fails with daemon_unsupported for a daemon older than 1.17.0."""
         self._ensure_open()
         if self._connect_lock is None:
             self._connect_lock = asyncio.Lock()
@@ -841,8 +841,8 @@ class AsyncDatabases(_AsyncGroup):
         """Rolls a database back under its own name; see Databases.revert."""
         return await self._client._call(_wire.revert(name, version=version, time=time))
 
-    async def sync(self, name: str) -> models.DatabaseStatus:
-        return await self._client._call(_wire.sync(name))
+    async def sync(self, name: str, *, durability: Literal["server"] | None = None) -> models.DatabaseStatus:
+        return await self._client._call(_wire.sync(name, durability))
 
     async def offload(self, name: str, *, durability: Durability | None = None) -> models.DatabaseStatus:
         """Removes the local file of a released database once the server holds its last version, or the bucket with ``"cloud"``."""

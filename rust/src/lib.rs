@@ -78,7 +78,7 @@ pub use generated::models::{
 pub use groups::{
     AcquireOptions, BackupOptions, Backups, DatabasePageOptions, Databases, Events, EventsOptions, OffloadOptions,
     OnceOptions, PageOptions, PrefixReplicaOptions, ReleaseOptions, ReplicaOptions, Replicas, RestoreOptions,
-    RevertOptions, Rules, Session, ShutdownOptions, VersionsOptions, WatchOptions,
+    RevertOptions, Rules, Session, ShutdownOptions, SyncOptions, VersionsOptions, WatchOptions,
 };
 pub use pool::{
     DEFAULT_CLEANUP_TIMEOUT, DEFAULT_IDLE_RELEASE, DEFAULT_OFFLOAD_IDLE_CLOSE, LeaseError, LeaseOptions, Pool,
@@ -93,7 +93,7 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// The oldest daemon this SDK talks to. Connecting to an older one fails with
 /// `daemon_unsupported`.
-pub const MINIMUM_DAEMON_VERSION: &str = "1.12.0";
+pub const MINIMUM_DAEMON_VERSION: &str = "1.17.0";
 
 impl Durability {
     /// `none`: a shutdown returns without waiting for any final sync to reach

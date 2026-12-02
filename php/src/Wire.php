@@ -196,8 +196,7 @@ final class Wire
             'the litebackup daemon ' . $reported . ', and this SDK needs ' . Version::MINIMUM_DAEMON_VERSION
             . ' or later. Upgrade the server and all clients together. First stop the daemon with `' . $drain . '`, '
             . 'or stop the service if `litebackup install service` runs it; '
-            . 'use fresh client state, a new server data directory and a new, empty bucket; '
-            . "then install litebackup 1.12.0 on the server and all clients "
+            . "then install litebackup 1.17.0 on the server and all clients "
             . 'and restart them',
         );
     }
@@ -427,11 +426,14 @@ final class Wire
     }
 
     /** @return Call<DatabaseStatus> */
-    public static function sync(mixed $name): Call
+    public static function sync(mixed $name, mixed $durability = null): Call
     {
+        if ($durability !== null && $durability !== Durability::SERVER) {
+            throw LitebackupError::invalidArgument('sync durability must be server');
+        }
         return Call::post(
             '/v1/databases/sync',
-            ['name' => self::text($name, 'name')],
+            ['name' => self::text($name, 'name')] + self::compactBody(['durability' => $durability]),
             DatabaseStatus::fromWire(...),
         );
     }

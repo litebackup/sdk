@@ -9,6 +9,19 @@ never renamed on the wire. TypeScript and PHP return camelCase keys and
 properties, Go uses its own field names, and Python, Ruby, and Rust keep the
 wire names (Rust writes `type` as `r#type`).
 
+## Sync after a sensitive write
+
+Commit the SQLite transaction, await database sync with `durability: "server"`,
+then report success. The single request waits for an origin capture taken after
+the request. Its `synced_server.version` and `synced_server.state_digest`
+identify the recoverable version on this server. The server and its storage
+must survive. A replica or a copy that cannot capture its writes is refused.
+
+A timeout or cancelled wait leaves remote durability unknown. Retry the wait
+after a timeout. If an end user can retry the write itself, store a stable
+operation ID under a unique constraint in the same transaction so the retry
+can recognize the earlier commit.
+
 ## Fixtures
 
 | Directory | Each file holds | Checked by |
@@ -177,10 +190,9 @@ Every call sends `Litebackup-SDK-Version: <language>/<version>`, such as
 
 Connecting sends `GET /v1/status/show?limit=1`. When the answer's
 `Litebackup-Client-Version` is missing or older than the SDK's minimum
-daemon version (1.12.0), the connect fails with `daemon_unsupported`. The
+daemon version (1.17.0), the connect fails with `daemon_unsupported`. The
 message names both versions and, in the same words in every SDK
-(`version/older.json`), requires a fresh installation on the server and all
-clients, with new state directories and an empty prefix for each bucket.
+(`version/older.json`), requires upgrading the server and all clients together.
 Version comparison is numeric per dotted part and ignores any `-suffix`.
 
 ## Timeouts and cancellation
@@ -432,7 +444,7 @@ create(path)            when path is given and nothing is there: an empty file, 
 acquire(name, path, acquire options)    the first lease of the name only
 open(path)              adapter: open the existing file, never create one
 work(connection)        the caller's code
-sync(name)              with durability, after work that succeeded; cloud then reads status until the bucket holds it
+sync(name, durability: server)  after successful work with durability; cloud then waits for this version in the bucket
 close(connection)       adapter: roll back an unfinished transaction, then close
 release(name, durability, offload, timeout_millis: what close left of the cleanup timeout)
 ```

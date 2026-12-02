@@ -587,7 +587,7 @@ final class Pool
     /** Syncs now and returns once the server, or the bucket with cloud, has the version the sync reached. */
     private function waitDurable(string $name, string $durability): void
     {
-        $status = $this->client->databases->sync($name);
+        $status = $this->client->databases->sync($name, durability: Durability::SERVER);
         if ($durability !== Durability::CLOUD) {
             return;
         }

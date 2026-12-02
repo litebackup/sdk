@@ -57,6 +57,10 @@ class Event:
 @dataclass(frozen=True, kw_only=True, slots=True)
 class SyncedState:
     version: int
+    state_digest: str
+    """
+    state digest as 16 lowercase hex characters
+    """
     time: datetime | None
 
 
@@ -375,8 +379,12 @@ class RevertResult:
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
-class NameRequest:
+class SyncRequest:
     name: str
+    durability: Literal["server"] | None = None
+    """
+    wait for a fresh origin capture confirmed by the server
+    """
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)

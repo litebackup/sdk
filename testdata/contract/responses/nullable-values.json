@@ -21,6 +21,7 @@
     },
     "synced_state": {
       "version": 0,
+      "state_digest": "0000000000000000",
       "time": null
     },
     "archived_version": {
@@ -38,6 +39,7 @@
       "local_changed": false,
       "synced_server": {
         "version": 0,
+        "state_digest": "0000000000000000",
         "time": null
       },
       "synced_cloud": {
@@ -103,6 +105,7 @@
         "local_changed": false,
         "synced_server": {
           "version": 0,
+          "state_digest": "0000000000000000",
           "time": null
         },
         "synced_cloud": {
@@ -447,6 +450,7 @@
     },
     "synced_state": {
       "version": 0,
+      "state_digest": "0000000000000000",
       "time": "0001-01-01T00:00:00Z"
     },
     "archived_version": {
@@ -464,6 +468,7 @@
       "local_changed": false,
       "synced_server": {
         "version": 0,
+        "state_digest": "0000000000000000",
         "time": "0001-01-01T00:00:00Z"
       },
       "synced_cloud": {
@@ -529,6 +534,7 @@
         "local_changed": false,
         "synced_server": {
           "version": 0,
+          "state_digest": "0000000000000000",
           "time": "0001-01-01T00:00:00Z"
         },
         "synced_cloud": {
@@ -576,6 +582,7 @@
         "local_changed": false,
         "synced_server": {
           "version": 0,
+          "state_digest": "0000000000000000",
           "time": "0001-01-01T00:00:00Z"
         },
         "synced_cloud": {

@@ -9,7 +9,7 @@ Keep your SQLite driver, run your own server, and restore from your own bucket.
 
 <p align="center">
 <a href="https://litebackup.com">Website</a> ·
-<a href="https://litebackup.com/tour">Console tour</a> ·
+<a href="https://litebackup.com/overview">Product overview</a> ·
 <a href="#getting-started">Getting started</a> ·
 <a href="docs/README.md">Documentation</a> ·
 <a href="docs/sdk-reference.md">API reference</a> ·

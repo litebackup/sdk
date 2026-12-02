@@ -82,8 +82,8 @@ bundles, then `litebackup` on `PATH`, then `~/.local/bin/litebackup`. Go,
 PHP, and Rust bundle none.
 
 Connecting fails with `daemon_unsupported` when the daemon is older than
-1.12.0. For a fresh installation, use 1.12.0 on the server and all clients,
-new state directories on both, and an empty prefix for each bucket.
+1.17.0. Upgrade the server and all clients together. Existing 1.16.0 installations
+can keep their state directories and bucket prefixes.
 `close()` closes connections and stops watches; it never stops the daemon,
 its failovers, or its acquired databases.
 
@@ -125,7 +125,7 @@ a `Stream`.
 | `databases.offload(name, { durability? })` | `databases.offload(name, durability=)` | `databases.offload(name, durability:)` | `databases->offload(name, durability:)` | `Offload(ctx, name, args)` | `databases().offload(name, options)` | A released file is removed once the server holds its last version, or once the bucket holds it with `durability: "cloud"` |
 | `databases.writer(name)` | `databases.writer(name)` | `databases.writer(name)` | `databases->writer(name)` | `Writer(ctx, name)` | `databases().writer(name)` | The writer's machine and lease |
 | `databases.get(name)` | `databases.get(name)` | `databases.get(name)` | `databases->get(name)` | `Database(ctx, name)` | `databases().get(name)` | One database's status |
-| `databases.sync(name)` | `databases.sync(name)` | `databases.sync(name)` | `databases->sync(name)` | `Sync(ctx, name)` | `databases().sync(name)` | The server acknowledged a sync; a released acquired database does not sync and is `invalid_argument` |
+| `databases.sync(name, { durability: "server" })` | `databases.sync(name, durability="server")` | `databases.sync(name, durability: "server")` | `databases->sync(name, durability: Durability::SERVER)` | `Sync(ctx, name, &SyncArgs{Durability: DurabilityServer})` | `databases().sync_with_options(name, SyncOptions::default().durability(Durability::SERVER))` | After committing, wait for the server to acknowledge a fresh writer capture. The result includes its server version and state digest. Omit durability for ordinary sync. Rust also provides `databases().sync(name)`. |
 | `databases.list()` / `page()` / `all()` | `databases.list()` / `page()` / `all()` | `databases.list()` / `page()` / `all()` | `databases->list()` / `page()` / `all()` | `Databases` / `DatabasesPage` / `AllDatabases` | `databases().list()` / `page(options)` / `all()` | Every database on this machine: all at once, a page (pass its `next_cursor` as `cursor` to continue), or one at a time |
 | `failovers.start(path, options?)` | `failovers.start(path, ...)` | `failovers.start(path, ...)` | `failovers->start(path, ...)` | `StartFailover(ctx, path, args)` | `failovers().start(path, options)` | This machine is the origin or holds a replica |
 | `events.watch(options?)` | `events.watch(...)` | `events.watch(...)` | `events->watch(...)` | `WatchEvents(ctx, args)` | `events().watch(options)` | Events as they happen; failed long-polls are retried, and `cursor_expired` ends the watch |
@@ -149,6 +149,31 @@ as unfinished, and a shutdown function releases it without offload. Calls with a
 backup (`backups.once`, `Backup`) with a `timeout` that runs 30 seconds past
 it is stopped (SIGTERM, then SIGKILL 15 seconds later) and fails with
 `timeout`.
+
+## Confirming a sensitive write
+
+Commit the SQLite transaction, await sync on the database's writer, then report
+success. In this example, the SQLite connection uses autocommit and
+`payments.operation_id` has a unique constraint. The insert commits when
+`run` returns.
+
+```ts
+import type { DatabaseSync } from "node:sqlite";
+import type { Litebackup } from "@litebackup/sdk";
+
+export async function savePayment(db: DatabaseSync, litebackup: Litebackup, operationId: string) {
+  db.prepare("INSERT INTO payments (operation_id) VALUES (?) ON CONFLICT(operation_id) DO NOTHING")
+    .run(operationId);
+  const { syncedServer } = await litebackup.databases.sync("payments.db", { durability: "server" });
+  return { version: syncedServer.version, digest: syncedServer.stateDigest };
+}
+```
+
+Once the wait succeeds, that version can be restored if the application host
+fails and the Litebackup server and its storage survive. A timeout leaves
+remote durability unknown. The app can repeat the wait. If the end user may
+retry the write itself, record a stable operation ID under a unique constraint
+in the same SQLite transaction and reuse it on retry.
 
 ## Options
 
@@ -279,7 +304,7 @@ try {
 | `launch_failed` | SDK | `litebackup launch` failed |
 | `drain_required` | SDK | `litebackup launch` refused another credential while the client holds write locks; shut down with the current one first |
 | `connection_failed` | SDK | The socket refused or dropped the connection |
-| `daemon_unsupported` | SDK | The daemon is older than 1.12.0 |
+| `daemon_unsupported` | SDK | The daemon is older than 1.17.0 |
 | `cancelled` | SDK | The caller cancelled; the daemon may still finish |
 | `timeout` | SDK or daemon | The operation's timeout ran out |
 | `closed` | SDK | The client was closed |
@@ -288,7 +313,7 @@ try {
 | `sdk_unsupported` | daemon | This SDK is older than the daemon accepts |
 | `cursor_expired` | daemon | An events cursor is older than the oldest event kept (status 410); a watch ends with it, a failover resumes at the log's end |
 | `changed` | daemon | The local file changed under an offload or an acquire (status 409): written after its last sync, never synced, or written again while an acquire put the head in its place; acquire it so the write syncs, or retry once the app stops writing |
-| `not_durable` | daemon | An offload refused because the chosen durability does not hold the synced version yet (status 409): the server does not, or with `durability: "cloud"` the bucket does not; retry once it does, or release with `offload` and the same `wait`, which removes the file on a later pass |
+| `not_durable` | daemon | A server-durability sync could not confirm a fresh writer capture (409). An offload refused because the chosen durability does not hold the synced version yet (status 409): the server does not, or with `durability: "cloud"` the bucket does not; retry once it does, or release with `offload` and the same `wait`, which removes the file on a later pass |
 | `conflict` | daemon | The local file differs from the server head and continues no head this machine synced, and was left untouched (status 409): a sync, an acquire, a revert, or a failover refused it, and the message names the file; acquire with `discardLocal` to replace it with the head, restore the head to another path, or back the file up under another name |
 | `lock_lost` | daemon | This copy's write lock was lost, taken by another machine or broken by an admin, so it is kept as conflicted with its file as it was and never synced again on its own, even when nobody wrote (status 409); an acquire resumes it while the head is still the version it last synced |
 | `file_exists`, `rule_exists`, `rule_database`, `lock_unavailable`, `not_found`, `still_open`, `busy` | daemon | See [troubleshooting](sqlite-backup-errors.md) |
@@ -353,9 +378,9 @@ unless `discardLocal` asked for the head in its place.
 
 ## Release compatibility
 
-The SDKs and the litebackup client share one release version, 1.16.0. An SDK
-refuses a client older than 1.12.0 with `daemon_unsupported`, and the client
-answers an SDK older than 1.12.0 with 426 `sdk_unsupported`. A server that needs
+The SDKs and the litebackup client share one release version, 1.17.0. An SDK
+refuses a client older than 1.17.0 with `daemon_unsupported`, and the client
+answers an SDK older than 1.17.0 with 426 `sdk_unsupported`. A server that needs
 a newer client on the machine is refused with `client_unsupported`. Keep the
 npm package, wheel, gem, or Composer package, the Go module, the Rust
 crate's tag, and the client binary at the same version.

@@ -103,6 +103,18 @@ option_setters!(RevertOptions {
     time: jiff::Timestamp => Some(time),
 });
 
+/// Options of [`Databases::sync_with_options`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct SyncOptions {
+    /// Select [`Durability::SERVER`] to wait for a fresh acknowledged origin capture.
+    pub durability: Option<Durability>,
+}
+
+option_setters!(SyncOptions {
+    durability: Durability => Some(durability),
+});
+
 /// Options of [`Databases::offload`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[non_exhaustive]
@@ -382,7 +394,22 @@ impl<'c> Databases<'c> {
     ///
     /// The daemon's error, such as `not_found`.
     pub async fn sync(&self, name: &str) -> Result<DatabaseStatus> {
-        self.client.call(Call::post("/v1/databases/sync", Body::new().text("name", name))).await
+        self.sync_with_options(name, SyncOptions::default()).await
+    }
+
+    /// Syncs the database with the selected durability.
+    ///
+    /// # Errors
+    ///
+    /// An unsupported durability returns `invalid_argument`. A failed capture returns the daemon's error.
+    pub async fn sync_with_options(&self, name: &str, options: SyncOptions) -> Result<DatabaseStatus> {
+        if options.durability.as_ref().is_some_and(|value| *value != Durability::SERVER) {
+            return Err(Error::invalid_argument("sync durability must be server"));
+        }
+        let body = Body::new()
+            .text("name", name)
+            .optional_text("durability", options.durability.as_ref().map(Durability::as_str));
+        self.client.call(Call::post("/v1/databases/sync", body)).await
     }
 
     /// Removes the local file of a released database once the server holds

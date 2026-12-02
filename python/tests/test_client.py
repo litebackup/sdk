@@ -62,7 +62,7 @@ def test_requests_reuse_one_connection() -> None:
         with Litebackup(socket_path=daemon.socket_path) as client:
             for _ in range(5):
                 assert client.rules.list() == []
-            assert client.client_version == "1.12.0"
+            assert client.client_version == "1.17.0"
         assert len(connections) == 1
     finally:
         daemon.close()

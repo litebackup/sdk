@@ -115,7 +115,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description Sync a database now and wait for the server acknowledgement. An acquired database that is released, by a release or a drain, does not sync and is denied with 400 invalid_argument; acquire it to sync its writes. */
+        /** @description Sync a database now. With server durability, wait for a new origin capture and return its acknowledged version and state digest. An acquired database that is released, by a release or a drain, does not sync and is denied with 400 invalid_argument; acquire it to sync its writes. */
         post: operations["syncDatabase"];
         delete?: never;
         options?: never;
@@ -404,6 +404,8 @@ export interface components {
         SyncedState: {
             /** Format: int64 */
             version: number;
+            /** @description state digest as 16 lowercase hex characters */
+            state_digest: string;
             /** Format: date-time */
             time: string | null;
         };
@@ -642,8 +644,13 @@ export interface components {
             /** @description the new head's state digest, which is the source version's */
             state_digest: string;
         };
-        NameRequest: {
+        SyncRequest: {
             name: string;
+            /**
+             * @description wait for a fresh origin capture confirmed by the server
+             * @enum {string}
+             */
+            durability?: "server";
         };
         AcquireRequest: {
             name: string;
@@ -1384,7 +1391,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["NameRequest"];
+                "application/json": components["schemas"]["SyncRequest"];
             };
         };
         responses: {

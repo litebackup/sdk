@@ -6,7 +6,7 @@
     "code": "daemon_unsupported",
     "status": 0,
     "message_contains": [
-      "this SDK needs 1.12.0 or later.",
+      "this SDK needs 1.17.0 or later.",
       "Upgrade the server and all clients together.",
       "stop the daemon with `litebackup drain"
     ]

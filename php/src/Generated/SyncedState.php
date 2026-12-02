@@ -14,6 +14,8 @@ final readonly class SyncedState
 {
     public function __construct(
         public int $version,
+        /** state digest as 16 lowercase hex characters */
+        public string $stateDigest,
         public ?DateTimeImmutable $time,
     ) {}
 
@@ -23,6 +25,7 @@ final readonly class SyncedState
         $fields = WireModel::fields($value, self::class);
         return new self(
             version: WireModel::integer($fields, 'version', true),
+            stateDigest: WireModel::string($fields, 'state_digest', true),
             time: WireModel::time($fields, 'time'),
         );
     }

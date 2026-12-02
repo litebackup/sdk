@@ -24,7 +24,8 @@
       "failover": false,
       "local_changed": false,
       "synced_server": {
-        "version": 9
+        "version": 9,
+        "state_digest": "1234567890abcdef"
       },
       "synced_cloud": {
         "version": 8
