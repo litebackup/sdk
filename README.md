@@ -1,9 +1,9 @@
 <h1 align="center">Litebackup</h1>
 
-<p align="center"><strong>Make SQLite your production database.</strong></p>
+<p align="center"><strong>Use SQLite in production.</strong></p>
 
 <p align="center">
-Get continuous backups, live read replicas, and automatic failover.<br>
+Litebackup gives your app continuous SQLite backups, read replicas, and automatic failover.<br>
 Keep your SQLite driver, run your own server, and restore from your own bucket.
 </p>
 
@@ -24,7 +24,9 @@ Keep your SQLite driver, run your own server, and restore from your own bucket.
 <a href="https://litebackup.com/pricing">Pricing</a>
 </p>
 
-https://github.com/user-attachments/assets/0a48622a-4a70-4f28-a99f-5cfa109ce421
+[![Watch how to use SQLite in production with Litebackup](https://litebackup-cdn.com/media/6dfed4b55c6c1bad-litebackup-light-poster.jpg)](https://litebackup.com/overview#video)
+
+[Watch how to use SQLite in production with Litebackup](https://litebackup.com/overview#video)
 
 ## Why Litebackup
 
