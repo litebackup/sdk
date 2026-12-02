@@ -10,6 +10,8 @@ Keep your SQLite driver, run your own server, and restore from your own bucket.
 <p align="center">
   <a href="https://github.com/litebackup/sdk/tags"><img src="https://img.shields.io/github/v/tag/litebackup/sdk?label=SDK&amp;color=2563eb" alt="Latest SDK version"></a>
   <a href="https://github.com/litebackup/sdk/actions/workflows/ci.yml?query=branch%3Amain"><img src="https://github.com/litebackup/sdk/actions/workflows/ci.yml/badge.svg?branch=main" alt="SDK CI status on main"></a>
+  <a href="https://pkg.go.dev/github.com/litebackup/sdk/litebackup"><img src="https://pkg.go.dev/badge/github.com/litebackup/sdk/litebackup.svg" alt="Go Reference"></a>
+  <a href="https://docs.rs/litebackup/latest/litebackup/"><img src="https://img.shields.io/docsrs/litebackup?label=Rust%20docs&amp;logo=rust" alt="Rust API reference on docs.rs"></a>
   <a href="LICENSE"><img src="https://img.shields.io/github/license/litebackup/sdk?color=64748b" alt="MIT license"></a>
 </p>
 
@@ -90,9 +92,12 @@ machine** and copy the join token.
 
 | Language | Install |
 | --- | --- |
-| TypeScript (Node.js 22+) | `npm install @litebackup/sdk better-sqlite3` |
-| Python 3.11+ | `pip install litebackup` |
-| Go | `go get github.com/litebackup/sdk/litebackup` |
+| [TypeScript](typescript/README.md) (Node.js 22+) | `npm install @litebackup/sdk better-sqlite3` |
+| [Python](python/README.md) 3.11+ | `pip install litebackup` |
+| [Go](docs/sqlite-go.md) | `go get github.com/litebackup/sdk/litebackup` |
+| [Ruby](ruby/README.md) 3.2+ | `gem install litebackup` |
+| [PHP](php/README.md) 8.2+ | `composer require litebackup/sdk` |
+| [Rust](rust/README.md) 1.94+ | `cargo add litebackup` |
 
 Then give the machine its credential, the join token followed by `@` and your
 server's address:
@@ -101,8 +106,9 @@ server's address:
 export LITEBACKUP_API_KEY='JOIN_TOKEN@your-instance.litebackup.cloud'
 ```
 
-The npm package and the Python wheels bundle the Litebackup client, which
-starts and joins your server on first use. Go apps install it with
+The npm platform packages, Python wheels, and Ruby platform gems bundle the
+Litebackup client, which starts and joins your server on first use.
+Go, PHP, and Rust apps install it with
 `curl -fsSL https://litebackup.com/cli.sh | bash`.
 
 ### 3. Back up a database
