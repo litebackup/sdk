@@ -24,9 +24,11 @@ Keep your SQLite driver, run your own server, and restore from your own bucket.
 <a href="https://litebackup.com/pricing">Pricing</a>
 </p>
 
-[![Watch how to use SQLite in production with Litebackup](https://litebackup-cdn.com/media/6dfed4b55c6c1bad-litebackup-light-poster.jpg)](https://litebackup.com/overview#video)
+[![Watch how to use SQLite in production with Litebackup](https://litebackup-cdn.com/media/c6a0328f85797654-litebackup-light-poster.jpg)](media/litebackup.mp4)
 
-[Watch how to use SQLite in production with Litebackup](https://litebackup.com/overview#video)
+Start continuous backups from TypeScript, find an accidentally deleted order in an earlier backup, and ask your coding agent to test a restore. The walkthrough is 2 minutes 43 seconds.
+
+[Watch on litebackup.com](https://litebackup.com/overview#video) · [Download the MP4](https://raw.githubusercontent.com/litebackup/sdk/main/media/litebackup.mp4)
 
 ## Why Litebackup
 
