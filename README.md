@@ -8,6 +8,12 @@ Keep your SQLite driver, run your own server, and restore from your own bucket.
 </p>
 
 <p align="center">
+  <a href="https://github.com/litebackup/sdk/tags"><img src="https://img.shields.io/github/v/tag/litebackup/sdk?label=SDK&amp;color=2563eb" alt="Latest SDK version"></a>
+  <a href="https://github.com/litebackup/sdk/actions/workflows/ci.yml?query=branch%3Amain"><img src="https://github.com/litebackup/sdk/actions/workflows/ci.yml/badge.svg?branch=main" alt="SDK CI status on main"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/litebackup/sdk?color=64748b" alt="MIT license"></a>
+</p>
+
+<p align="center">
 <a href="https://litebackup.com">Website</a> ·
 <a href="https://litebackup.com/overview">Product overview</a> ·
 <a href="#getting-started">Getting started</a> ·
