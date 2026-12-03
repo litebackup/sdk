@@ -26,7 +26,7 @@ Keep your SQLite driver, run your own server, and restore from your own bucket.
 
 [![Watch how to use SQLite in production with Litebackup](https://litebackup-cdn.com/media/c6a0328f85797654-litebackup-light-poster.jpg)](media/litebackup.mp4)
 
-Start continuous backups with one command or one line of code. Find a deleted order in an earlier backup, run the same query in the terminal editor, and ask your coding agent to test a restore.
+Start continuous backups with one command or one line of code. Find a deleted order in an earlier backup, run the same query in the terminal editor, and ask your agent to chart the busiest hours using live order data over MCP.
 
 [Watch on litebackup.com](https://litebackup.com/overview#video) · [Download the MP4](https://raw.githubusercontent.com/litebackup/sdk/main/media/litebackup.mp4)
 
