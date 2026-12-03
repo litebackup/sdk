@@ -133,6 +133,36 @@ that run without the daemon. A non-SQLite, in-memory, or test database is an
 not exist yet, the app creates the empty file SQLite would create on first
 connect. See [examples/django](../examples/django).
 
+To acquire the database instead of backing it up continuously, list it in
+`acquire` and not in `databases`:
+
+```python
+LITEBACKUP = {
+    "acquire": {"app.sqlite": BASE_DIR / "data" / "app.sqlite"},  # or [(name, path), ...]
+    "drain_on_shutdown": True,
+}
+```
+
+`acquire` acquires each database in order in `ready()`, before Django opens a
+connection, waiting up to five minutes for the lock of a predecessor that
+stopped without a drain. A database neither the server nor this machine has
+is created, an empty file at its path; a refused acquire raises the daemon's
+`LitebackupError` and startup fails. A database in `acquire` must not also be
+a backup source: the daemon refuses to back up an acquired file, and an acquire
+that answers without the write lock, as for a file a backup rule tracks, fails
+startup with `invalid_argument`. `drain_on_shutdown` (default false) closes
+Django's connections and calls `session.shutdown()` from `atexit`, once the
+server returned. Under SIGTERM's default disposition the app raises
+`SystemExit(143)` so `atexit` runs; a server's own SIGTERM handler, such as
+gunicorn's, stays in place and the drain runs when that server exits. A drain
+with failures raises `unavailable`, `drain incomplete: <name>: <code>:
+<message>; ...`, and the process still exits. Every process that runs
+`django.setup()` drains at exit, management commands included, and a drain
+stops the session's daemon, which other processes may share: set it only for
+the serving process. Under `litebackup run`, which drains after the app exits,
+the second drain is harmless; with `--drain-durability cloud`, leave
+`drain_on_shutdown` off, because the SDK's drain waits only for the server.
+
 ### FastAPI and other ASGI apps
 
 ```python
@@ -145,6 +175,96 @@ app = FastAPI(lifespan=backup_lifespan("/var/lib/app/main.sqlite", lifespan=exis
 `backup_lifespan` runs an existing lifespan's startup first, so a database it
 creates exists, then registers before the app serves, puts the client in the lifespan state as `litebackup`, and closes it on
 exit. See [examples/fastapi](../examples/fastapi).
+
+```python
+app = FastAPI(
+    lifespan=backup_lifespan(  # no backup source: an acquired database is not also backed up
+        lifespan=existing_lifespan,
+        acquire={"app.sqlite": "data/app.sqlite"},  # or [(name, path), ...]
+        drain_on_shutdown=True,
+    )
+)
+```
+
+`acquire` runs first: each database in order, before the wrapped lifespan's
+startup opens it, with the same five-minute lock timeout and errors as
+Django's; a database in `acquire` must not also be one of its sources. `drain_on_shutdown` (default false) calls `session.shutdown()` after
+the server stopped serving and the wrapped lifespan's shutdown ran; a failed
+startup drains too. A drain with failures raises `unavailable` from the
+lifespan, which the server logs as a failed shutdown. Under `litebackup run`
+the second drain is harmless; with `--drain-durability cloud`, leave
+`drain_on_shutdown` off.
+
+### Go
+
+Go has no framework hook, so `main` calls `Lifecycle` itself: `Start` acquires
+before the databases open, and `Shutdown`, deferred, drains after they closed.
+
+```go
+lifecycle, err := litebackup.NewLifecycle(client, &litebackup.LifecycleArgs{
+    Acquire:         []litebackup.LifecycleDatabase{{Name: "app.sqlite", Path: "data/app.sqlite"}},
+    DrainOnShutdown: true,
+})
+if err != nil {
+    return err
+}
+defer func() {
+    if err := lifecycle.Shutdown(context.WithoutCancel(ctx)); err != nil {
+        log.Print(err)
+    }
+}()
+if err := lifecycle.Start(ctx); err != nil {
+    return err
+}
+```
+
+`ctx` comes from `signal.NotifyContext`; the library installs no signal
+handler. See [Go](sqlite-go.md#acquire-at-startup-drain-at-shutdown) for a
+complete `main`.
+
+### Node
+
+```ts
+import { createServer, type Server } from "node:http";
+import { DatabaseSync } from "node:sqlite";
+import { Lifecycle, Litebackup } from "@litebackup/sdk";
+
+let db: DatabaseSync | undefined;
+let server: Server | undefined;
+const lifecycle = new Lifecycle(new Litebackup(), {
+  acquire: [{ name: "app.sqlite", path: "data/app.sqlite" }],
+  drainOnShutdown: true,
+  close: async () => {
+    await new Promise((done) => (server ? server.close(done) : done(undefined))); // stop serving
+    db?.close();
+  },
+});
+await lifecycle.start(); // before the app opens data/app.sqlite
+db = new DatabaseSync("data/app.sqlite");
+server = createServer((_request, response) => response.end("ok")).listen(8080);
+```
+
+`start()` acquires each `{ name, path }` (a string or a `file:` URL) in order,
+waiting up to five minutes for the lock of a predecessor that stopped without
+a drain. A database neither the server nor this machine has is created, an
+empty file at its path; a refused acquire rejects with the daemon's error.
+A database in `acquire` must not also be a `backups.start` source: the rule
+keeps its lock, so `start()` refuses it with `invalid_argument`.
+`shutdown()` runs `close`, then, with `drainOnShutdown` (default false),
+`session.shutdown()`. A drain with failures rejects with `unavailable`,
+`drain incomplete: <name>: <code>: <message>; ...`. It is off by default
+because the drain stops the session's daemon, which other processes may share.
+
+With `drainOnShutdown`, `start()` listens for SIGTERM and SIGINT once every
+database is acquired; a signal before then ends the process as Node does by
+default. If the app has no listener of its own (another `Lifecycle`'s does not
+count), the signal runs `shutdown()`, logs a failure to stderr, and ends the
+process with the signal; a second signal ends it at once. If the app listens
+itself, `Lifecycle` does nothing on the signal: the app's listener calls
+`await lifecycle.shutdown()` and exits. Under `litebackup run`, which drains
+after the app exits, the second drain is harmless. Under `litebackup run
+--drain-durability cloud`, leave `drainOnShutdown` off: the SDK's drain waits
+only for the server.
 
 ## Keep databases open in a pool
 

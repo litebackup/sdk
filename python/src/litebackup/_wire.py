@@ -158,7 +158,7 @@ def check_daemon_version(client_version: str, session: str | None) -> None:
         f"the litebackup daemon {reported}, and this SDK needs {MINIMUM_DAEMON_VERSION} or later. "
         f"Upgrade the server and all clients together. First stop the daemon with `{drain}`, "
         "or stop the service if `litebackup install service` runs it; "
-        "then install litebackup 1.17.0 on the server and all clients "
+        f"then install litebackup {MINIMUM_DAEMON_VERSION} on the server and all clients "
         "and restart them",
     )
 
@@ -330,6 +330,7 @@ def acquire(
     lock_timeout: Duration | None = None,
     umask: int | None = None,
     discard_local: bool = False,
+    existing: bool = False,
 ) -> Call[models.AcquireResult]:
     timeout_seconds = seconds(timeout, "the acquire timeout")
     lock_timeout_seconds = seconds(lock_timeout, "the lock timeout")
@@ -337,6 +338,7 @@ def acquire(
     body = {"name": name} | _body(
         path=absolute_path(path) if path else None,
         maintenance=maintenance,
+        existing=existing,
         discard_local=discard_local,
         offload_on_release=offload_on_release,
         offload_durability=offload_durability_choice(offload_durability),

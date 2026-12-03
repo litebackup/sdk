@@ -255,7 +255,7 @@ pub(crate) fn check_daemon_version(client_version: &str, session: Option<&str>) 
             "the litebackup daemon {reported}, and this SDK needs {MINIMUM_DAEMON_VERSION} or later. \
              Upgrade the server and all clients together. First stop the daemon with `{drain}`, \
              or stop the service if `litebackup install service` runs it; \
-             then install litebackup 1.17.0 on the server and all clients \
+             then install litebackup {MINIMUM_DAEMON_VERSION} on the server and all clients \
              and restart them"
         ),
     ))

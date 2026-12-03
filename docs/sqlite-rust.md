@@ -6,7 +6,7 @@ Add the crate `litebackup` from crates.io, with the features you need:
 
 ```toml
 [dependencies]
-litebackup = { version = "1.18.0", features = ["rusqlite"] }
+litebackup = { version = "1.19.0", features = ["rusqlite"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ```
 
@@ -94,6 +94,72 @@ database or a missing directory is `invalid_argument`, and a path saved with
 different settings is `rule_exists`; each error names the database. It never
 shuts the daemon down.
 
+## Acquire at startup, drain at shutdown
+
+`startup::start` acquires each `acquire` pair in order, then registers
+`StartupOptions::backups`, before the app opens a database. Each acquire
+waits up to five minutes for the lock, so a new instance waits out a
+predecessor that stopped without a drain. A database neither the server nor
+this machine has is created, an empty file at its path. A refused acquire
+fails the start with the daemon's error, naming the database, and so does a
+database a backup rule on this machine keeps (`invalid_argument`).
+
+`startup::shutdown` drains the session, `session().shutdown()` with its
+defaults, when `drain_on_shutdown` is set, and otherwise sends nothing. It
+is off by default because a drain stops the session's daemon, which other
+processes may share. The crate installs no signal handler: await it after
+the server stopped serving and the app closed its databases, and after a
+failed `start` too, which keeps the locks it took before the failure.
+
+```rust
+use litebackup::startup::{self, StartupOptions};
+use litebackup::Client;
+use tokio::signal::unix::{SignalKind, signal}; // vocabulary:allow tokio's name
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let client = Client::builder().connect().await?;
+    let options = StartupOptions::default()
+        .acquire([("app.sqlite", "/var/lib/app/main.sqlite"), ("jobs.sqlite", "/var/lib/app/jobs.sqlite")])
+        .drain_on_shutdown(true);
+    let served = serve(&client, &options).await;
+    // Runs after a failed start too, so the locks it took are released.
+    let drained = startup::shutdown(&client, &options).await;
+    client.close();
+    served?;
+    Ok(drained?)
+}
+
+async fn serve(client: &Client, options: &StartupOptions) -> Result<(), Box<dyn std::error::Error>> {
+    startup::start(client, options).await?;
+    // Open the databases and build the router with them.
+    let app = axum::Router::new();
+    let listener = tokio::net::TcpListener::bind("0.0.0.0:8080").await?;
+    let mut terminate = signal(SignalKind::terminate())?; // vocabulary:allow tokio's name
+    axum::serve(listener, app)
+        .with_graceful_shutdown(async move {
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => {}
+                _ = terminate.recv() => {}
+            }
+        })
+        .await?;
+    // Close the databases.
+    Ok(())
+}
+```
+
+A drain that names failures is `unavailable`, `drain incomplete: <name>:
+<code>: <message>; ...`, as `litebackup drain` reports it; those databases
+keep their locks. Under `litebackup run`, which sets `LITEBACKUP_SESSION` to
+its own session and drains after the app exits, a drain here is harmless:
+run's finds no lock to release and succeeds.
+Under `litebackup run --drain-durability cloud`, leave `drain_on_shutdown`
+off, so run's drain, which waits for the bucket, is the one that releases.
+
+`AcquireOptions::default().existing(true)` refuses a database neither the
+server nor this machine has with `not_found` instead of creating it.
+
 ## Restore
 
 ```rust
@@ -170,7 +236,8 @@ pool.lease("agents/42.sqlite", LeaseOptions::default().path("data/agents/42.sqli
 ```
 
 The first lease of a name locks the database for this machine and opens it,
-creating an empty file when none is there unless `require_existing(true)`.
+creating an empty file when none is there unless `require_existing(true)`,
+which acquires with `existing`, so a database nowhere fails with `not_found`.
 Later leases reuse the lock and the open connection, after a status read
 that fails with `lock_lost` when another machine broke the lock; the call
 after that acquires again. `lock_timeout` is how long the first lease waits

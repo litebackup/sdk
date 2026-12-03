@@ -97,8 +97,9 @@ pub struct LeaseOptions {
     /// machine has becomes a new one. The path this machine already uses when
     /// unset.
     pub path: Option<PathBuf>,
-    /// Skips creating `path`, so a database neither the server nor this
-    /// machine has fails with `not_found`.
+    /// Skips creating `path` and acquires with
+    /// [`existing`](crate::AcquireOptions::existing), so a database neither
+    /// the server nor this machine has fails with `not_found`.
     pub require_existing: bool,
     /// Makes the call return only once the server, or the bucket with
     /// [`Durability::CLOUD`], holds the version its work committed, without
@@ -776,6 +777,7 @@ impl<A: Adapter> PoolShared<A> {
             machine_label: self.settings.machine_label.clone(),
             timeout: options.acquire_timeout,
             lock_timeout: options.lock_timeout,
+            existing: options.require_existing,
             ..AcquireOptions::default()
         };
         let acquired = unless_cancelled(

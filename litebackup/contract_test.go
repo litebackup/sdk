@@ -155,7 +155,7 @@ func (d *contractDaemon) ServeHTTP(writer http.ResponseWriter, request *http.Req
 		_, _ = writer.Write(
 			[]byte(
 				"{\"session\":\"contract\",\"server\":\"http://example\",\"" +
-					"client_version\":\"1.17.0\",\"session_id\":\"s\",\"watch\":" +
+					"client_version\":\"1.19.0\",\"session_id\":\"s\",\"watch\":" +
 					"\"inotify\",\"databases\":[]}",
 			),
 		)
@@ -414,6 +414,7 @@ func invokeOperation(
 			LockTimeout:  args.duration(t, "lock_timeout"),
 			Umask:        args.umask("umask"),
 			DiscardLocal: args.flag("discard_local"),
+			Existing:     args.flag("existing"),
 		})
 	case "databases.release":
 		_, err = client.Release(
@@ -574,7 +575,7 @@ func TestContractRequests(t *testing.T) {
 			cwd := contractDirectory(t)
 			t.Chdir(cwd)
 			fixture := contractFixtures[requestFixture](t, "requests", cwd)[name]
-			version := "1.17.0"
+			version := "1.19.0"
 			daemon := newContractDaemon(t, &version, func(receivedRequest) (int, string, []byte) {
 				return http.StatusOK, "application/json", fixture.Response
 			})
@@ -630,7 +631,7 @@ func TestContractErrors(t *testing.T) {
 	}
 	for name, fixture := range contractFixtures[errorFixture](t, "errors", "/") {
 		t.Run(name, func(t *testing.T) {
-			version := "1.17.0"
+			version := "1.19.0"
 			daemon := newContractDaemon(t, &version, func(receivedRequest) (int, string, []byte) {
 				return fixture.Response.Status, fixture.Response.ContentType, []byte(
 					fixture.Response.Body,
@@ -717,7 +718,7 @@ func exchangeDaemon(t *testing.T, exchanges []contractExchange) *contractDaemon 
 	t.Helper()
 	var mutex sync.Mutex
 	next := 0
-	version := "1.17.0"
+	version := "1.19.0"
 	return newContractDaemon(t, &version, func(received receivedRequest) (int, string, []byte) {
 		mutex.Lock()
 		defer mutex.Unlock()
@@ -953,7 +954,7 @@ func TestContractLifecycle(t *testing.T) {
 					failing[step] = true
 				}
 				steps := &scopeSteps{}
-				version := "1.17.0"
+				version := "1.19.0"
 				daemon := newMemoryContractDaemon(
 					t,
 					&version,
@@ -1159,6 +1160,80 @@ func TestContractLifecycle(t *testing.T) {
 				requireRaised("the lease", err, fixture.Expect.Raised)
 				requireRaised("closing the pool", closeRaisedErr, fixture.Expect.CloseRaised)
 			})
+		})
+	}
+}
+
+// TestContractIntegrations runs each integration fixture through Lifecycle:
+// Start, then Shutdown, as main calls them, even after a failed Start.
+func TestContractIntegrations(t *testing.T) {
+	type integrationFixture struct {
+		Settings struct {
+			Acquire         []fixtureArgs `json:"acquire"`
+			DrainOnShutdown bool          `json:"drain_on_shutdown"`
+		} `json:"options"` // vocabulary:allow the shared fixture format's key
+		Start    []contractExchange `json:"start"`
+		Shutdown []contractExchange `json:"shutdown"`
+		Raised   *struct {
+			Phase string `json:"phase"`
+			Code  string `json:"code"`
+		} `json:"raised"`
+	}
+	for name := range contractFixtures[integrationFixture](t, "integrations", "/") {
+		t.Run(name, func(t *testing.T) {
+			cwd := contractDirectory(t)
+			t.Chdir(cwd)
+			fixture := contractFixtures[integrationFixture](t, "integrations", cwd)[name]
+			daemon := exchangeDaemon(t, slices.Concat(fixture.Start, fixture.Shutdown))
+			client := daemon.connect(t)
+			args := &LifecycleArgs{DrainOnShutdown: fixture.Settings.DrainOnShutdown}
+			for _, database := range fixture.Settings.Acquire {
+				args.Acquire = append(args.Acquire, LifecycleDatabase{
+					Name: database.text(t, "name"),
+					Path: database.text(t, "path"),
+				})
+			}
+			lifecycle, err := NewLifecycle(client, args)
+			if err != nil {
+				t.Fatal(err)
+			}
+			phases := []struct {
+				phase     string
+				callPhase func(context.Context) error
+				exchanges []contractExchange
+			}{
+				{"start", lifecycle.Start, fixture.Start},
+				{"shutdown", lifecycle.Shutdown, fixture.Shutdown},
+			}
+			sentBefore := 0
+			for _, phase := range phases {
+				err := phase.callPhase(t.Context())
+				sent := daemon.requests()[sentBefore:]
+				sentBefore += len(sent)
+				if len(sent) != len(phase.exchanges) {
+					t.Fatalf(
+						"%s sent %d requests, want %d",
+						phase.phase, len(sent), len(phase.exchanges),
+					)
+				}
+				for index, exchange := range phase.exchanges {
+					checkRequest(t, sent[index], exchange.Request)
+				}
+				if fixture.Raised == nil || fixture.Raised.Phase != phase.phase {
+					if err != nil {
+						t.Fatalf("%s raised %v, want nothing", phase.phase, err)
+					}
+					continue
+				}
+				var raised *Error
+				if !errors.As(err, &raised) || raised.Code != fixture.Raised.Code {
+					t.Fatalf("%s raised %v, want %s", phase.phase, err, fixture.Raised.Code)
+				}
+				if phase.phase == "shutdown" &&
+					!strings.HasPrefix(raised.Message, "drain incomplete: ") {
+					t.Fatalf("the drain's failure says %q", raised.Message)
+				}
+			}
 		})
 	}
 }

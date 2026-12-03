@@ -15,6 +15,7 @@ use function Symfony\Component\DependencyInjection\Loader\Configurator\param;
 use function Symfony\Component\DependencyInjection\Loader\Configurator\service;
 
 use Symfony\Component\HttpKernel\Bundle\AbstractBundle;
+use Symfony\Component\HttpKernel\KernelEvents;
 
 /**
  * Registers continuous backups of a Symfony app's SQLite databases, the
@@ -32,9 +33,20 @@ use Symfony\Component\HttpKernel\Bundle\AbstractBundle;
  * environment and true otherwise.
  *
  * Registration happens in bin/console litebackup:start, to run on every
- * deploy, and once in each messenger:consume worker before it consumes. The
- * bundle does nothing at boot: HTTP requests, cache:clear,
- * doctrine:migrations:migrate, and other commands never call the daemon.
+ * deploy, and once in each messenger:consume worker before it consumes.
+ * HTTP requests, cache:clear, doctrine:migrations:migrate, and other
+ * commands never register.
+ *
+ * acquire names databases to acquire, in order, before the app opens
+ * them, and drain_on_shutdown (false by default) drains the session when
+ * the outermost console command terminates; see SessionHooks:
+ *
+ *   litebackup:
+ *       acquire:
+ *           app/main.sqlite: '%kernel.project_dir%/var/app.sqlite'
+ *
+ * PHP-FPM and other servers stopped with a signal run no PHP at shutdown,
+ * so run them under litebackup run instead of draining.
  */
 final class LitebackupBundle extends AbstractBundle
 {
@@ -48,6 +60,11 @@ final class LitebackupBundle extends AbstractBundle
         $root = $definition->rootNode();
         $settings = $root->children();
         $settings->booleanNode('enabled')->defaultNull();
+        $settings->arrayNode('acquire')
+            ->useAttributeAsKey('name')
+            ->normalizeKeys(false)
+            ->scalarPrototype();
+        $settings->booleanNode('drain_on_shutdown')->defaultFalse();
         $connection = $settings->arrayNode('connections')
             ->useAttributeAsKey('connection')
             ->arrayPrototype()
@@ -84,5 +101,17 @@ final class LitebackupBundle extends AbstractBundle
         $services->set('litebackup.worker_backups', WorkerBackups::class)
             ->args([service('litebackup.doctrine_backups')])
             ->tag('kernel.event_listener', ['event' => ConsoleEvents::COMMAND, 'method' => 'registerBeforeConsuming']);
+        // The hooks acquire before the firewall, the router, or a worker's registration opens a database.
+        $services->set('litebackup.session_hooks', SessionHooks::class)
+            ->args([
+                service('doctrine'),
+                $config['acquire'] ?? [],
+                $config['drain_on_shutdown'] ?? false,
+                $clientSettings,
+                $enabled,
+            ])
+            ->tag('kernel.event_listener', ['event' => KernelEvents::REQUEST, 'method' => 'acquireBeforeRequest', 'priority' => 512])
+            ->tag('kernel.event_listener', ['event' => ConsoleEvents::COMMAND, 'method' => 'acquireBeforeCommand', 'priority' => 512])
+            ->tag('kernel.event_listener', ['event' => ConsoleEvents::TERMINATE, 'method' => 'drainAfterCommand', 'priority' => -512]);
     }
 }

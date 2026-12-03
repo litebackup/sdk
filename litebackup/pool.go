@@ -103,8 +103,8 @@ type LeaseArgs struct {
 	// nor this machine has becomes a new one. The path this machine already
 	// uses when empty.
 	Path string
-	// RequireExisting skips creating Path, so a database neither the server
-	// nor this machine has fails with not_found.
+	// RequireExisting skips creating Path and acquires with Existing, so a
+	// database neither the server nor this machine has fails with not_found.
 	RequireExisting bool
 	// Durability makes the call return only once the server, or the bucket
 	// with DurabilityCloud, holds the version its work committed, without
@@ -506,6 +506,7 @@ func (p *Pool[DB]) acquireLease(ctx context.Context, entry *poolEntry[DB], args 
 		MachineLabel: p.settings.MachineLabel,
 		Timeout:      args.AcquireTimeout,
 		LockTimeout:  args.LockTimeout,
+		Existing:     args.RequireExisting,
 	})
 	if err != nil {
 		return err

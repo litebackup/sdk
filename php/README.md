@@ -68,7 +68,24 @@ In Symfony, register `Litebackup\Integrations\Symfony\LitebackupBundle` in
 `litebackup.connections`, and run `bin/console litebackup:start` at every
 deploy. Workers (`queue:work`, `horizon:work`, and `schedule:work` in
 Laravel, `messenger:consume` in Symfony) register the backups once when they
-start; HTTP requests never call the daemon. The [PHP guide](https://github.com/litebackup/sdk/blob/main/docs/sqlite-php.md) has the options.
+start; HTTP requests never register.
+
+Both take `acquire`, databases to acquire in order before the app opens
+them, and `drain_on_shutdown` (false by default), which drains the session
+when the outermost console command, such as a queue worker, finishes.
+PHP-FPM keeps nothing between requests, so the integrations acquire in each
+request; `litebackup run --acquire` saves that call.
+PHP runs no code on SIGTERM, so PHP-FPM and other servers never drain: run
+them under `litebackup run`, which acquires first and drains after the server
+exits; a drain before run's is harmless. Under `litebackup run
+--drain-durability cloud`, leave `drain_on_shutdown` off.
+
+```dockerfile
+ENTRYPOINT ["litebackup", "run", "--acquire", "app/main.sqlite=/var/www/database/database.sqlite", "--"]
+CMD ["php-fpm", "--nodaemonize"]
+```
+
+The [PHP guide](https://github.com/litebackup/sdk/blob/main/docs/sqlite-php.md) has the options.
 
 ## Move a database between machines
 
@@ -100,7 +117,9 @@ try {
 The adapters never commit: SQLite commits each statement outside a
 transaction, and a transaction the work leaves open is rolled back when the
 pool closes the database. Work that throws keeps the lease and never
-offloads. PHP has no threads, so a pool releases an idle lease only when it
+offloads. A lease creates a database neither the server nor this machine
+has; `requireExisting: true` makes it fail with `not_found` instead, as
+`existing: true` does for `$litebackup->databases->acquire()`. PHP has no threads, so a pool releases an idle lease only when it
 is called again or closed; the guide covers PHP-FPM and workers.
 
 ## Errors

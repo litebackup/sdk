@@ -1,5 +1,5 @@
 //! The rusqlite and sqlx adapters on real SQLite files, and registering
-//! backups at startup against the fake daemon.
+//! backups and starting the startup integration against the fake daemon.
 #![allow(clippy::expect_used, clippy::unwrap_used, reason = "tests assert with expect")]
 #![cfg(all(feature = "rusqlite", feature = "sqlx"))]
 
@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use litebackup::integrations::rusqlite::RusqliteAdapter;
 use litebackup::integrations::sqlx::SqlxAdapter;
-use litebackup::startup::{DatabaseBackup, register_backups};
+use litebackup::startup::{self, DatabaseBackup, StartupOptions, register_backups};
 use litebackup::{Adapter, BackupOptions, ErrorCode, LeaseOptions, PoolOptions};
 use serde_json::json;
 use support::{Answer, FakeDaemon, client_to};
@@ -193,4 +193,54 @@ async fn startup_denies_memory_databases_missing_directories_and_changed_rules()
     assert_eq!((changed.code(), changed.status()), (ErrorCode::RULE_EXISTS, 409));
     assert!(changed.message().contains(&path.display().to_string()), "{changed}");
     assert_eq!(changed.attributes()["rule"]["id"], "01a1-rule");
+}
+
+#[tokio::test]
+async fn start_acquires_before_it_registers_backups() {
+    let directory = tempfile::tempdir().unwrap();
+    let acquired = directory.path().join("jobs.sqlite");
+    let backed_up = directory.path().join("main.sqlite");
+    let database =
+        json!({"name": "jobs.sqlite", "path": acquired, "role": "origin", "state": "synced", "acquired": true});
+    let daemon = FakeDaemon::start(vec![
+        Answer::json("/v1/databases/acquire", &json!({"database": database, "decision": "downloaded"})),
+        Answer::json("/v1/backup-rules/start", &saved_rule(&backed_up)),
+    ]);
+    let client = client_to(&daemon).await;
+    let options = StartupOptions::default()
+        .backups([DatabaseBackup::new(&backed_up).options(BackupOptions::default().name("main.sqlite"))])
+        .acquire([("jobs.sqlite", &acquired)]);
+    let rules = startup::start(&client, &options).await.unwrap();
+    assert_eq!(rules.len(), 1);
+    let paths: Vec<String> = daemon.requests().into_iter().map(|request| request.path).collect();
+    assert_eq!(paths, ["/v1/databases/acquire", "/v1/backup-rules/start"]);
+}
+
+#[tokio::test]
+async fn start_denies_a_path_both_acquired_and_backed_up() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("main.sqlite");
+    let daemon = FakeDaemon::start(Vec::new());
+    let client = client_to(&daemon).await;
+    let options = StartupOptions::default().backups([DatabaseBackup::new(&path)]).acquire([("main.sqlite", &path)]);
+    let error = startup::start(&client, &options).await.expect_err("a path both acquired and backed up");
+    assert_eq!(error.code(), ErrorCode::INVALID_ARGUMENT);
+    assert!(daemon.requests().is_empty(), "{:?}", daemon.requests());
+}
+
+#[tokio::test]
+async fn start_denies_a_database_it_did_not_acquire() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("main.sqlite");
+    let database = json!({"name": "main.sqlite", "path": path, "role": "origin", "state": "synced", "acquired": false});
+    let daemon = FakeDaemon::start(vec![Answer::json("/v1/databases/acquire", &json!({"database": database}))]);
+    let client = client_to(&daemon).await;
+    let options = StartupOptions::default()
+        .backups([DatabaseBackup::new(directory.path().join("other.sqlite"))])
+        .acquire([("main.sqlite", &path), ("jobs.sqlite", &directory.path().join("jobs.sqlite"))]);
+    let error = startup::start(&client, &options).await.expect_err("a database start did not acquire");
+    assert_eq!(error.code(), ErrorCode::INVALID_ARGUMENT);
+    assert!(error.message().contains("main.sqlite"), "{error}");
+    let paths: Vec<String> = daemon.requests().into_iter().map(|request| request.path).collect();
+    assert_eq!(paths, ["/v1/databases/acquire"]);
 }

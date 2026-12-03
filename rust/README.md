@@ -11,7 +11,7 @@ Add the crate `litebackup` from crates.io, at the version of the
 
 ```toml
 [dependencies]
-litebackup = "1.18.0"
+litebackup = "1.19.0"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ```
 
@@ -48,12 +48,56 @@ saved path fail with `rule_exists`, with the saved rule in
 `error.attributes()["rule"]`. `litebackup::startup::register_backups` registers
 a list of databases at once, creating a missing file empty.
 
+`litebackup::startup::start` also acquires the databases the app writes, in
+order, before it opens them, each waiting up to five minutes for a lock a
+stopped predecessor holds; `startup::shutdown`, awaited after the server
+stopped and the databases closed, drains the session when
+`drain_on_shutdown` is set. The crate installs no signal handler:
+
+```rust
+use litebackup::startup::{self, StartupOptions};
+use litebackup::Client;
+use tokio::signal::unix::{SignalKind, signal}; // vocabulary:allow tokio's name
+
+let options = StartupOptions::default().acquire([("app.sqlite", "data/app.sqlite")]).drain_on_shutdown(true);
+let served = serve(&client, &options).await;
+// Runs after a failed start too, so the locks it took are released.
+let drained = startup::shutdown(&client, &options).await;
+served?;
+drained?;
+
+async fn serve(client: &Client, options: &StartupOptions) -> Result<(), Box<dyn std::error::Error>> {
+    startup::start(client, options).await?;
+    // Open the databases, build the router, and close them after it stops.
+    let mut terminate = signal(SignalKind::terminate())?; // vocabulary:allow tokio's name
+    axum::serve(listener, app)
+        .with_graceful_shutdown(async move {
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => {}
+                _ = terminate.recv() => {}
+            }
+        })
+        .await?;
+    Ok(())
+}
+```
+
+A drain that leaves databases fails with `unavailable`, `drain incomplete:
+<name>: <code>: <message>; ...`. Under `litebackup run`, which drains after
+the app exits, the second drain is harmless; under `litebackup run
+--drain-durability cloud`, leave `drain_on_shutdown` off, so run's drain
+waits for the bucket.
+
 Every call is async on tokio, and dropping a call's future stops waiting for
 the daemon, which may still finish the operation. Options are structs built
 from `Default` with setters, such as
 `AcquireOptions::default().path("data/agents/42.sqlite").lock_timeout(Duration::from_secs(30))`,
 so a new setting never breaks a caller. Durations are `std::time::Duration`,
 and times `jiff::Timestamp`.
+
+An acquire creates a database neither the server nor this machine has, an
+empty file at its path; `AcquireOptions::existing(true)`, and a lease's
+`require_existing(true)`, refuse it with `not_found` instead.
 
 ## Move a database between machines
 
@@ -62,7 +106,7 @@ this machine, so no other machine writes it, and keeps the lock until the
 pool releases it. With the `rusqlite` feature:
 
 ```toml
-litebackup = { version = "1.18.0", features = ["rusqlite"] }
+litebackup = { version = "1.19.0", features = ["rusqlite"] }
 ```
 
 ```rust

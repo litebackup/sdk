@@ -2,10 +2,15 @@
 
 from __future__ import annotations
 
+import asyncio
+import json
 import os
 import sqlite3
 import threading
+from collections.abc import Callable
+from contextlib import AbstractAsyncContextManager
 from pathlib import Path
+from typing import Any, cast
 
 import aiosqlite
 import pytest
@@ -13,10 +18,14 @@ from sqlalchemy import create_engine, event, text
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.pool import StaticPool
 
-from litebackup import LitebackupError
+from litebackup import Litebackup, LitebackupError
 from litebackup.integrations import aiosqlite as aiosqlite_support
 from litebackup.integrations import sqlalchemy as sqlalchemy_support
 from litebackup.integrations import sqlite3 as sqlite3_support
+from litebackup.integrations._startup import acquire_databases, acquire_pairs
+from litebackup.integrations.fastapi import backup_lifespan
+
+from .contract_daemon import ContractDaemon, Received, Reply
 
 
 def invalid(error: pytest.ExceptionInfo[LitebackupError]) -> bool:
@@ -286,3 +295,50 @@ def test_paths_accept_path_like(cwd: str) -> None:
     assert absolute_path(Path("a") / ".." / "b.sqlite") == os.path.join(cwd, "b.sqlite")
     with pytest.raises(LitebackupError):
         absolute_path(b"bytes.sqlite")  # type: ignore[arg-type]
+
+
+def test_acquire_setting() -> None:
+    """acquire is a dict of name to path or (name, path) pairs, in order; anything else fails before a request."""
+    mapping: dict[str, str | os.PathLike[str]] = {"b.sqlite": Path("b"), "a.sqlite": "a"}
+    assert acquire_pairs(mapping) == [("b.sqlite", Path("b")), ("a.sqlite", "a")]
+    # A list works as a pair too, as settings written in JSON give one.
+    assert acquire_pairs(cast(Any, [("a.sqlite", "a"), ["b.sqlite", Path("b")]])) == [("a.sqlite", "a"), ("b.sqlite", Path("b"))]
+    assert acquire_pairs(None) == []
+    wrongs: list[Any] = ["a.sqlite", Path("a"), [("a.sqlite",)], [("", "a")], [("a.sqlite", "")], {"a.sqlite": 3}]
+    for wrong in wrongs:
+        with pytest.raises(LitebackupError) as raised:
+            acquire_pairs(wrong)
+        assert invalid(raised)
+    with pytest.raises(LitebackupError) as raised:
+        backup_lifespan()
+    assert invalid(raised)
+
+
+def test_acquire_without_the_lock_fails_startup(cwd: str) -> None:
+    """An acquire that answers acquired false, as for a file a backup rule tracks, stops startup with invalid_argument."""
+    answers = iter(["matched", "created"])
+
+    def reply(received: Received) -> Reply:
+        body: Any = received.json()
+        database = {"name": body["name"], "path": body["path"], "role": "origin", "state": "synced", "acquired": False}
+        return 200, "application/json", json.dumps({"database": database, "decision": next(answers)}).encode()
+
+    daemon = ContractDaemon(reply)
+    try:
+        with Litebackup(socket_path=daemon.socket_path) as client, pytest.raises(LitebackupError) as raised:
+            acquire_databases(client, [("app.sqlite", "app.sqlite"), ("jobs.sqlite", "jobs.sqlite")])
+        assert invalid(raised) and "app.sqlite" in raised.value.message and "matched" in raised.value.message
+        lifespan: Callable[[object], AbstractAsyncContextManager[dict[str, Any]]] = backup_lifespan(
+            acquire={"jobs.sqlite": "jobs.sqlite"}, socket_path=daemon.socket_path
+        )
+
+        async def start() -> None:
+            async with lifespan(object()):
+                pass
+
+        with pytest.raises(LitebackupError) as raised:
+            asyncio.run(start())
+        assert invalid(raised) and "jobs.sqlite" in raised.value.message
+        assert [received.json()["name"] for received in daemon.received] == ["app.sqlite", "jobs.sqlite"]  # type: ignore[index]
+    finally:
+        daemon.close()

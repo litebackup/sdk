@@ -95,6 +95,8 @@ export interface AcquireOptions extends SignalOptions {
   path?: PathSource;
   /** Checkpoint on release and VACUUM past the freelist threshold. */
   maintenance?: boolean;
+  /** Refuse a database neither the server nor this machine has with not_found. Without it the acquire creates it, an empty file at path. */
+  existing?: boolean;
   /** Lets Litebackup remove the released copy once offloadDurability holds it. */
   offloadOnRelease?: boolean;
   /** What an offload of the released copy waits for: server (default) once the server holds its last version, cloud once the bucket holds it too. */
@@ -428,7 +430,7 @@ export class Litebackup {
       `the litebackup daemon ${reported}, and this SDK needs ${minimumDaemonVersion} or later. ` +
         `Upgrade the server and all clients together. First stop the daemon with \`${drain}\`, ` +
         "or stop the service if `litebackup install service` runs it; " +
-        "then install litebackup 1.17.0 on the server and all clients " +
+        `then install litebackup ${minimumDaemonVersion} on the server and all clients ` +
         "and restart them",
       0,
     );
@@ -634,11 +636,12 @@ export class Litebackup {
     }
   }
 
-  /** Takes the write lock on a database and makes the local file the server head, for worker pools that move databases between machines. */
+  /** Takes the write lock on a database and makes the local file the server head, for worker pools that move databases between machines. A database neither the server nor this machine has is created, unless existing is set. */
   async #acquire(name: string, options: AcquireOptions = {}): Promise<AcquireResult> {
     const body: Schemas["AcquireRequest"] = { name };
     if (options.path) body.path = absolutePath(options.path);
     if (options.maintenance) body.maintenance = true;
+    if (options.existing) body.existing = true;
     if (options.discardLocal) body.discard_local = true;
     if (options.offloadOnRelease) body.offload_on_release = true;
     const offloadDurability = offloadDurabilityChoice(options.offloadDurability);

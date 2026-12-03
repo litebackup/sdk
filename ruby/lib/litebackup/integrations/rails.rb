@@ -1,13 +1,15 @@
 # frozen_string_literal: true
 
+require "pathname"
 require "litebackup"
 require "rails/railtie"
+require_relative "lifecycle"
 require_relative "sqlite_file"
 
 module Litebackup
   module Integrations
     # Registers continuous backups of a Rails app's SQLite databases when the
-    # app boots. Require it from config/application.rb, after Rails, and
+    # app starts. Require it from config/application.rb, after Rails, and
     # name the databases to back up:
     #
     #   require "litebackup/integrations/rails"
@@ -29,26 +31,54 @@ module Litebackup
     # the app initializes: once in Puma's master when it preloads the app
     # before forking its workers, in each worker when it does not, and once
     # in bin/jobs. backups.start returns the saved rule when the same
-    # settings were registered before, so every such boot registers again
-    # safely; changed settings raise rule_exists at boot.
-    # The integration never shuts the daemon down.
+    # settings were registered before, so every such start registers again
+    # safely; changed settings raise rule_exists at startup.
+    #
+    # config.litebackup.acquire names databases to acquire at startup, in order,
+    # as a Hash of name to path (or an Array of [name, path]); a relative
+    # path resolves against Rails.root:
+    #
+    #   config.litebackup.acquire = { "app/production.sqlite" => "storage/production.sqlite3" }
+    #
+    # Each is acquired before Active Record initializes its databases, with a
+    # lock timeout of five minutes, so a new instance waits out the lock of a
+    # predecessor that stopped without a drain; a database neither the server
+    # nor this machine has is created. A denied acquire fails the startup with
+    # the daemon's Litebackup::Error.
+    #
+    # config.litebackup.drain_on_shutdown (false by default) drains the
+    # session when the process that started the app exits: after Puma stopped
+    # serving on SIGTERM, an at_exit hook disconnects Active Record and calls
+    # session.shutdown. A drain that names failures is logged to Rails.logger
+    # as unavailable, "drain incomplete: ...", and the process still exits. A
+    # drain stops the session's daemon, which other processes may share, so
+    # with Puma workers preload the app (preload_app!) so that only the master
+    # drains, once its workers stopped. Without it the integration never
+    # shuts the daemon down. acquire and the drain follow enabled, as
+    # registration does.
     class Railtie < ::Rails::Railtie
-      # A config.litebackup setting that cannot be registered; boot stops with it.
+      # A config.litebackup setting that cannot be registered; startup stops with it.
       class ConfigurationError < StandardError; end
 
       CLIENT_KEYS = %i[api_key session socket_path binary_path].freeze
       START_KEYS = %i[name prefix exclude maximum_local_databases offload_durability offload_rollback_journal].freeze
-      SETTING_KEYS = (%i[databases enabled] + CLIENT_KEYS).freeze
+      SETTING_KEYS = (%i[databases enabled acquire drain_on_shutdown] + CLIENT_KEYS).freeze
 
       config.litebackup = ActiveSupport::OrderedOptions.new
       config.litebackup.databases = {}
+      config.litebackup.acquire = {}
+      config.litebackup.drain_on_shutdown = false
+
+      initializer "litebackup.acquire", before: "active_record.initialize_database" do |app|
+        Railtie.start_lifecycle(app.config.litebackup, ::Rails.env, ::Rails.root)
+      end
 
       config.after_initialize do |app|
         Railtie.register_backups(app.config.litebackup, ::Rails.env, ::Rails.root)
       end
 
       class << self
-        # Whether boot registers backups: enabled when set, otherwise false in
+        # Whether startup registers backups: enabled when set, otherwise false in
         # the test environment and during Rake tasks.
         def enabled?(settings, environment)
           return settings[:enabled] == true unless settings[:enabled].nil?
@@ -64,17 +94,12 @@ module Litebackup
           databases = settings[:databases] || {}
           return if databases.empty?
 
-          unknown = settings.keys.map(&:to_sym) - SETTING_KEYS
-          unless unknown.empty?
-            raise ConfigurationError,
-                  "config.litebackup has unknown keys: #{unknown.sort.join(", ")}"
-          end
-
+          check_keys(settings)
           registrations = databases.map do |database_name, options|
             [database_file(database_name.to_s, environment, root), start_options(database_name, options)]
           end
-          client_options = CLIENT_KEYS.to_h { |key| [key, settings[key]] }.compact
-          Litebackup::Client.open(**client_options) do |client|
+          check_not_acquired(registrations.map(&:first), acquire_pairs(settings, root))
+          Litebackup::Client.open(**client_options(settings)) do |client|
             registrations.each do |path, options|
               client.backups.start(path, **options)
             rescue Litebackup::Error => e
@@ -83,6 +108,80 @@ module Litebackup
           end
         rescue Litebackup::Error => e
           raise ConfigurationError, "config.litebackup: #{e.code}: #{e.message}"
+        end
+
+        # Acquires config.litebackup.acquire and, with drain_on_shutdown,
+        # drains at exit; the drain is set up first, so the databases a
+        # failed startup acquired are drained too.
+        def start_lifecycle(settings, environment, root)
+          return unless enabled?(settings, environment)
+
+          check_keys(settings)
+          lifecycle = Lifecycle.new(acquire: acquire_pairs(settings, root),
+                                    drain_on_shutdown: settings[:drain_on_shutdown] == true)
+          options = client_options(settings)
+          register_exit_drain(lifecycle, options) if lifecycle.drain_on_shutdown?
+          return if lifecycle.acquire.empty?
+
+          Litebackup::Client.open(**options) { |client| lifecycle.start(client) }
+        end
+
+        # config.litebackup.acquire as name and absolute path pairs; a relative path resolves against root.
+        def acquire_pairs(settings, root)
+          (settings[:acquire] || {}).map do |pair|
+            unless pair.is_a?(Array) && pair.length == 2
+              raise ConfigurationError, "config.litebackup.acquire takes name and path pairs, not #{pair.inspect}"
+            end
+
+            [pair[0].to_s, Pathname(root).join(pair[1]).cleanpath.to_s]
+          end
+        end
+
+        # The daemon refuses a backup of an acquired file, so a database is in
+        # databases or in acquire, never both.
+        def check_not_acquired(backup_paths, acquire)
+          acquire.each do |name, path|
+            next unless backup_paths.include?(path)
+
+            raise ConfigurationError, "config.litebackup: #{path} is in both databases and acquire (as #{name}); " \
+                                      "an acquired database is not also backed up, so name it in one of them"
+          end
+        end
+
+        # Drains when the process that started the app exits, as it does once
+        # Puma finished its graceful shutdown on SIGTERM. Never traps a signal.
+        def register_exit_drain(lifecycle, options)
+          started_pid = Process.pid
+          at_exit { drain(lifecycle, options) if Process.pid == started_pid } # vocabulary:allow Kernel#at_exit
+        end
+
+        # Closes Active Record's connections, then drains; at exit a failure
+        # can only be reported, so it is logged.
+        def drain(lifecycle, options)
+          close_database_connections
+          Litebackup::Client.open(**options) { |client| lifecycle.shutdown(client) }
+        rescue StandardError => e
+          report = e.is_a?(Litebackup::Error) ? e.detailed_message : "#{e.class}: #{e.message}"
+          logger = ::Rails.logger
+          logger.nil? ? warn("litebackup: #{report}") : logger.error("litebackup: #{report}")
+        end
+
+        # Disconnects every Active Record pool, unless Active Record was never loaded.
+        def close_database_connections
+          return unless defined?(::ActiveRecord) && !::ActiveRecord.autoload?(:Base)
+
+          ::ActiveRecord::Base.connection_handler.clear_all_connections!(:all) # vocabulary:allow Active Record's API
+        end
+
+        def check_keys(settings)
+          unknown = settings.keys.map(&:to_sym) - SETTING_KEYS
+          return if unknown.empty?
+
+          raise ConfigurationError, "config.litebackup has unknown keys: #{unknown.sort.join(", ")}"
+        end
+
+        def client_options(settings)
+          CLIENT_KEYS.to_h { |key| [key, settings[key]] }.compact
         end
 
         def start_options(database_name, options)

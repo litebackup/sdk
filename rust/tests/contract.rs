@@ -1,6 +1,7 @@
 //! The language-neutral contract fixtures in `../testdata/contract`, which
 //! the Go, TypeScript, Python, Ruby, and PHP SDKs run too, against the fake
-//! daemon: requests, errors, version negotiation, pagination, and events.
+//! daemon: requests, errors, version negotiation, pagination, events, and
+//! the start and shutdown of the startup integration.
 //! Operations map to the Rust API by hand: `group.method` is
 //! `client.group().method(..)`, the first argument positional, the rest an
 //! options struct, durations as `Duration`, times as `jiff::Timestamp`, and
@@ -13,6 +14,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use futures_util::StreamExt as _;
+use litebackup::startup::{self, StartupOptions};
 use litebackup::{
     AcquireOptions, BackupOptions, Client, DatabasePageOptions, DatabaseStatus, Durability, Error, EventsOptions,
     OffloadOptions, PageOptions, PrefixReplicaOptions, ReleaseOptions, ReleaseResult, ReplicaOptions, RestoreOptions,
@@ -117,6 +119,7 @@ async fn invoke(client: &Client, operation: &str, args: &Map<String, Value>) -> 
             options.lock_timeout = args.duration("lock_timeout");
             options.umask = args.count("umask");
             options.discard_local = args.flag("discard_local");
+            options.existing = args.flag("existing");
             to_json(client.databases().acquire(&name, options).await?)
         }
         "databases.release" => {
@@ -480,4 +483,91 @@ fn nullable_values_preserve_zero_and_empty() {
         (zero_event.name, zero_event.role, zero_event.path),
         (Some(String::new()), Some(String::new()), Some(String::new()))
     );
+}
+
+/// A fixture's exchanges as answers, each used once, in order.
+fn exchange_answers(exchanges: &[Value]) -> Vec<Answer> {
+    exchanges
+        .iter()
+        .map(|exchange| {
+            let request = &exchange["request"];
+            let response = &exchange["response"];
+            let status = u16::try_from(response["status"].as_u64().expect("a status")).expect("an HTTP status");
+            Answer::status(request["path"].as_str().expect("a path"), status, &response["body"]).uses(1)
+        })
+        .collect()
+}
+
+/// An integration fixture's options: `acquire` pairs, a path a string or
+/// `{"$path": ...}`, and `drain_on_shutdown`.
+fn startup_options(options: &Map<String, Value>) -> StartupOptions {
+    let pairs: Vec<(String, PathBuf)> = options
+        .get("acquire")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .map(|database| {
+            let database = Arguments(database.as_object().expect("a database to acquire"));
+            (database.required_text("name"), database.path("path").expect("a path to acquire at"))
+        })
+        .collect();
+    StartupOptions::default()
+        .acquire(pairs)
+        .drain_on_shutdown(options.get("drain_on_shutdown").and_then(Value::as_bool).unwrap_or(false))
+}
+
+#[tokio::test]
+async fn integration_fixtures_acquire_on_start_and_drain_on_shutdown() {
+    let names = fixture_names("integrations");
+    assert!(!names.is_empty(), "no integration fixtures");
+    for name in names {
+        let fixture = read_fixture("integrations", &name);
+        if let Some(reason) = skip_reason(&fixture) {
+            eprintln!("skipping integrations/{name}: {reason}");
+            continue;
+        }
+        let start = fixture["start"].as_array().expect("start exchanges");
+        let shutdown = fixture["shutdown"].as_array().expect("shutdown exchanges");
+        let daemon = FakeDaemon::start(exchange_answers(&[start.as_slice(), shutdown.as_slice()].concat()));
+        let client = client_to(&daemon).await;
+        let options = startup_options(fixture["options"].as_object().expect("options"));
+        let start_error = startup::start(&client, &options).await.err();
+        let start_sent = daemon.requests().len();
+        let drain_error = startup::shutdown(&client, &options).await.err();
+        let expected = fixture["raised"].as_object().map(|raised| {
+            (raised["phase"].as_str().expect("a phase").to_owned(), raised["code"].as_str().expect("a code").to_owned())
+        });
+        let raised = match (start_error, drain_error) {
+            (None, None) => None,
+            (Some(error), None) => Some(("start".to_owned(), error)),
+            (None, Some(error)) => Some(("shutdown".to_owned(), error)),
+            (Some(start), Some(shutdown)) => panic!("integrations/{name} failed twice: {start}; {shutdown}"),
+        };
+        assert_eq!(
+            raised.as_ref().map(|(phase, error)| (phase.clone(), error.code().to_owned())),
+            expected,
+            "integrations/{name}: {raised:?}"
+        );
+        if let Some(("shutdown", error)) = raised.as_ref().map(|(phase, error)| (phase.as_str(), error)) {
+            let failures = shutdown.last().expect("a drain")["response"]["body"]["failures"].as_array().unwrap();
+            let reported: Vec<String> = failures
+                .iter()
+                .map(|failure| {
+                    let field = |key: &str| failure[key].as_str().expect("a failure's field").to_owned();
+                    format!("{}: {}: {}", field("name"), field("code"), field("message"))
+                })
+                .collect();
+            assert_eq!(error.message(), format!("drain incomplete: {}", reported.join("; ")), "integrations/{name}");
+        }
+        let requests = daemon.requests();
+        assert_eq!(start_sent, start.len(), "integrations/{name} sent at start {requests:?}");
+        assert_eq!(requests.len(), start.len() + shutdown.len(), "integrations/{name} sent {requests:?}");
+        for (sent, exchange) in requests.iter().zip(start.iter().chain(shutdown)) {
+            let request = &exchange["request"];
+            assert_eq!(sent.method, request["method"].as_str().expect("a method"), "integrations/{name}");
+            assert_eq!(sent.path, request["path"].as_str().expect("a path"), "integrations/{name}");
+            assert_eq!(sent.query, query_map(request.get("query")), "integrations/{name}");
+            assert_eq!(sent.body, request["body"], "integrations/{name}");
+        }
+    }
 }

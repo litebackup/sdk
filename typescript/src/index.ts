@@ -19,6 +19,8 @@ export type {
 } from "./client.js";
 export type { BackupOptions, BackupSource, StartBackupOptions } from "./backup.js";
 export type { PathSource } from "./location.js";
+export { Lifecycle } from "./lifecycle.js";
+export type { LifecycleDatabase, LifecycleOptions } from "./lifecycle.js";
 export { defaultCleanupTimeout, defaultOffloadIdleClose, LeaseCleanupError, Pool } from "./pool.js";
 export type { Adapter, LeaseCleanupStep, LeaseOptions, PoolOptions, PoolWork } from "./pool.js";
 export type { Failover } from "./failover.js";

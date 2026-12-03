@@ -1,0 +1,34 @@
+{
+  "description": "A drain that leaves a database names it; the integration reports the drain's failure and the process still exits.",
+  "options": {
+    "drain_on_shutdown": true
+  },
+  "start": [],
+  "shutdown": [
+    {
+      "request": {
+        "method": "POST",
+        "path": "/v1/session/shutdown",
+        "query": {},
+        "body": {}
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "released_count": 0,
+          "failures": [
+            {
+              "name": "app.sqlite",
+              "code": "unavailable",
+              "message": "the server did not answer"
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "raised": {
+    "phase": "shutdown",
+    "code": "unavailable"
+  }
+}

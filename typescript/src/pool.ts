@@ -113,7 +113,7 @@ export interface LeaseOptions {
    * becomes a new one; the server's head replaces an empty file.
    */
   path?: PathSource;
-  /** Skip creating path, so a database neither the server nor this machine has fails with not_found. */
+  /** Skip creating path and acquire with existing, so a database neither the server nor this machine has fails with not_found. */
   requireExisting?: boolean;
   /**
    * Resolve only once the server, or the bucket with "cloud", holds the
@@ -513,6 +513,7 @@ export class Pool<DB> {
     const acquired = await this.#client.databases.acquire(entry.name, {
       path: options.path,
       maintenance: options.maintenance,
+      existing: options.requireExisting,
       machineLabel: this.#machineLabel,
       timeout: options.acquireTimeout,
       lockTimeout: options.lockTimeout,

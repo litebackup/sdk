@@ -85,7 +85,7 @@ func newTestDaemon(t *testing.T, memory bool) *fakeDaemon {
 		return http.StatusOK, map[string]any{
 			"session":        "unit",
 			"server":         "http://example",
-			"client_version": "1.17.0",
+			"client_version": "1.19.0",
 			"session_id":     "s",
 			"watch":          "inotify",
 			"databases":      []any{},
@@ -184,7 +184,7 @@ func (d *fakeDaemon) ServeHTTP(writer http.ResponseWriter, request *http.Request
 	d.requests = append(d.requests, seen)
 	answer := d.routes[request.Method+" "+request.URL.Path]
 	d.mutex.Unlock()
-	writer.Header().Set("Litebackup-Client-Version", "1.17.0")
+	writer.Header().Set("Litebackup-Client-Version", "1.19.0")
 	writer.Header().Set("Content-Type", "application/json")
 	if answer == nil {
 		writer.WriteHeader(http.StatusNotFound)
@@ -277,7 +277,7 @@ func TestVersionHeaderAndErrors(t *testing.T) {
 		}
 	})
 	client := daemon.connect(t)
-	if client.ClientVersion() != "1.17.0" {
+	if client.ClientVersion() != "1.19.0" {
 		t.Fatalf("client version %q", client.ClientVersion())
 	}
 	_, err := client.StartBackup(t.Context(), "/var/lib/app/main.db", nil)
@@ -1226,7 +1226,7 @@ func (d *closingDaemon) serve(connection net.Conn) {
 		_, _ = io.Copy(io.Discard, request.Body)
 		answer := `{"rules":[]}`
 		if request.URL.Path == "/v1/status/show" {
-			answer = `{"session":"contract","server":"http://example","client_version":"1.17.0",` +
+			answer = `{"session":"contract","server":"http://example","client_version":"1.19.0",` +
 				`"session_id":"s","watch":"inotify","databases":[]}`
 		} else {
 			d.mutex.Lock()
@@ -1238,7 +1238,7 @@ func (d *closingDaemon) serve(connection net.Conn) {
 		}
 		response := fmt.Sprintf(
 			"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n%s: "+
-				"1.17.0\r\nContent-Length: %d\r\n\r\n%s",
+				"1.19.0\r\nContent-Length: %d\r\n\r\n%s",
 			clientVersionHeader,
 			len(answer),
 			answer,

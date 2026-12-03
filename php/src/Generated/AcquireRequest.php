@@ -17,6 +17,11 @@ final readonly class AcquireRequest
         /** checkpoint and, past the freelist threshold, VACUUM on release */
         public ?bool $maintenance,
         /**
+         * refuse a name with no version on the server and no local file with 404 not_found; without
+         * it the acquire creates the database, an empty file at path
+         */
+        public ?bool $existing,
+        /**
          * replace a local file that diverged from the server head with the head, discarding its
          * writes the head lacks; without it such a file is refused with 409 conflict and left
          * untouched
@@ -56,6 +61,7 @@ final readonly class AcquireRequest
             name: WireModel::string($fields, 'name', true),
             path: WireModel::string($fields, 'path', false),
             maintenance: WireModel::boolean($fields, 'maintenance', false),
+            existing: WireModel::boolean($fields, 'existing', false),
             discardLocal: WireModel::boolean($fields, 'discard_local', false),
             offloadOnRelease: WireModel::boolean($fields, 'offload_on_release', false),
             offloadDurability: WireModel::string($fields, 'offload_durability', false),

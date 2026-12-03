@@ -257,7 +257,9 @@
       "ending": "",
       "used": null,
       "created": "0001-01-01T00:00:00Z",
-      "removed": null
+      "removed": null,
+      "ephemeral": false,
+      "expires": null
     },
     "server_machine_list": {
       "machines": [],
@@ -730,7 +732,9 @@
       "ending": "",
       "used": "0001-01-01T00:00:00Z",
       "created": "0001-01-01T00:00:00Z",
-      "removed": "0001-01-01T00:00:00Z"
+      "removed": "0001-01-01T00:00:00Z",
+      "ephemeral": false,
+      "expires": "0001-01-01T00:00:00Z"
     },
     "server_machine_list": {
       "machines": [],

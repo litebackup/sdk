@@ -139,7 +139,8 @@ final class Pool
      * No other machine writes while the pool keeps the lock. The first
      * lease acquires the write lock, creating an empty file and its
      * directory at path when nothing is there unless requireExisting, and
-     * opens it; later leases reuse the lock and the handle. lockTimeout is
+     * opens it; requireExisting also makes a database neither the server
+     * nor this machine has fail with not_found; later leases reuse the lock and the handle. lockTimeout is
      * how long that acquire waits while another machine has the write lock;
      * without it the lease fails at once with lock_unavailable.
      * acquireTimeout limits downloading the head; maintenance checkpoints on
@@ -558,6 +559,7 @@ final class Pool
             machineLabel: $this->settings->machineLabel,
             timeout: $leaseSettings->acquireTimeout,
             lockTimeout: $leaseSettings->lockTimeout,
+            existing: $leaseSettings->requireExisting,
         );
         if (!$acquired->database->acquired) {
             throw LitebackupError::invalidArgument($entry->name . " is a backup rule's database on this machine; use use for it");

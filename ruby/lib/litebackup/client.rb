@@ -11,7 +11,7 @@ module Litebackup
   #
   # A client is safe to share between threads. One made before a fork is
   # refused in the child with invalid_argument; make a new one there, as
-  # Puma's workers do after boot.
+  # Puma's workers do once they start.
   class Client
     # What a client was created with, resolved once.
     class Settings
@@ -117,7 +117,7 @@ module Litebackup
     end
 
     # Connects, starting the daemon when needed; fails with daemon_unsupported
-    # for a daemon older than 1.17.0.
+    # for a daemon older than MINIMUM_DAEMON_VERSION.
     def connect
       ensure_open
       @connect_lock.synchronize do
@@ -382,12 +382,14 @@ module Litebackup
     # left untouched; discard_local replaces it with the head instead. While
     # another machine has the write lock, the daemon asks again for up to
     # lock_timeout; without it the acquire fails at once with lock_unavailable.
+    # A database neither the server nor this machine has is created, an empty
+    # file at path; existing refuses it with not_found instead.
     def acquire(name, path: nil, maintenance: false, offload_on_release: false, offload_durability: Durability::SERVER,
-                machine_label: nil, timeout: nil, lock_timeout: nil, umask: nil, discard_local: false)
+                machine_label: nil, timeout: nil, lock_timeout: nil, umask: nil, discard_local: false, existing: false)
       @client.call(Wire.acquire(name, path: path, maintenance: maintenance, offload_on_release: offload_on_release,
                                       offload_durability: offload_durability, machine_label: machine_label,
                                       timeout: timeout, lock_timeout: lock_timeout, umask: umask,
-                                      discard_local: discard_local))
+                                      discard_local: discard_local, existing: existing))
     end
 
     # Syncs a final time and releases the write lock. Close every connection

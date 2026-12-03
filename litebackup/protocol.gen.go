@@ -376,6 +376,9 @@ type AcquireRequest struct {
 	// DiscardLocal replace a local file that diverged from the server head with the head, discarding its writes the head lacks; without it such a file is refused with 409 conflict and left untouched
 	DiscardLocal bool `json:"discard_local,omitempty,omitzero"`
 
+	// Existing refuse a name with no version on the server and no local file with 404 not_found; without it the acquire creates the database, an empty file at path
+	Existing bool `json:"existing,omitempty,omitzero"`
+
 	// LockTimeoutMillis how long to wait for the write lock while another machine holds it, trying again until it is released; 0 refuses at once with lock_unavailable. It adds to the timeout.
 	LockTimeoutMillis int64 `json:"lock_timeout_millis,omitempty,omitzero"`
 

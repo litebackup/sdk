@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.19.0
+
+- **Startup and shutdown.** Framework integrations take `acquire` to acquire databases before the app opens them and `drain_on_shutdown` to drain when the app stops; Go and TypeScript have `Lifecycle` with `Start` and `Shutdown`, and Rust has `startup::start` and `startup::shutdown`.
+- **Changed.** Acquire creates a database that neither the server nor the machine has; pass `existing` to refuse it instead, as pools with `require_existing` now do.
+
 ## 1.18.0
 
 - **Changed.** Run the 1.18.0 daemon with any SDK to require TLS 1.3 with hybrid key exchange. Set `LITEBACKUP_DEVELOPMENT_HTTP=true` to connect to a plaintext development server.

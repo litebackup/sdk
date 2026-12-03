@@ -215,7 +215,9 @@ module Litebackup
     # Leases of one name run one at a time, and no other machine writes while
     # the pool keeps the lock. The first lease acquires the write lock,
     # creating an empty file and its directory at path when nothing is there
-    # unless require_existing, and opens it; later leases reuse the lock and
+    # unless require_existing, and opens it; with require_existing, a database
+    # neither the server nor this machine has fails with not_found instead of
+    # being created. Later leases reuse the lock and
     # the handle. lock_timeout is how long that acquire waits while another
     # machine has the write lock; without it the lease fails at once with
     # lock_unavailable. acquire_timeout limits downloading the head;
@@ -590,7 +592,7 @@ module Litebackup
         entry.name,
         path: lease_settings.path, maintenance: lease_settings.maintenance,
         machine_label: @settings.machine_label, timeout: lease_settings.acquire_timeout,
-        lock_timeout: lease_settings.lock_timeout
+        lock_timeout: lease_settings.lock_timeout, existing: lease_settings.require_existing
       )
       path = acquired_path(acquired, lease_settings, entry.name)
       begin

@@ -8,10 +8,13 @@ use Illuminate\Console\Events\CommandStarting;
 use Illuminate\Contracts\Config\Repository;
 use Illuminate\Contracts\Events\Dispatcher;
 use Illuminate\Foundation\Application;
+use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Testing\PendingCommand;
 use Litebackup\Integrations\Laravel\DatabaseBackups;
 use Litebackup\Integrations\Laravel\LitebackupServiceProvider;
+use Litebackup\Integrations\Laravel\SessionHooks;
+use Litebackup\LitebackupError;
 use Litebackup\Tests\Support\DaemonTestCase;
 use Litebackup\Tests\Support\FakeDaemon;
 use Orchestra\Testbench\TestCase;
@@ -44,6 +47,8 @@ final class LaravelIntegrationTest extends TestCase
             FakeDaemon::json(['path' => '/v1/backup-rules/start'], self::savedRule($this->directory . '/database/main.sqlite'), 200, ['uses' => 0]),
         ]);
         (new ReflectionProperty(DatabaseBackups::class, 'registered'))->setValue(null, false);
+        (new ReflectionProperty(SessionHooks::class, 'acquired'))->setValue(null, false);
+        (new ReflectionProperty(SessionHooks::class, 'commandDepth'))->setValue(null, 0);
         parent::setUp();
     }
 
@@ -168,7 +173,7 @@ final class LaravelIntegrationTest extends TestCase
         self::assertCount(1, $this->startRequests());
     }
 
-    public function testOctaneWorkerRegistersDuringBoot(): void
+    public function testOctaneWorkerRegistersOnStarting(): void
     {
         $this->events()->dispatch(LitebackupServiceProvider::OCTANE_WORKER_STARTING);
         self::assertCount(1, $this->startRequests());
@@ -220,5 +225,131 @@ final class LaravelIntegrationTest extends TestCase
             [$this->directory . '/database/main.sqlite', $this->directory . '/database/copy.sqlite'],
             array_column($this->startRequests(), 'path'),
         );
+    }
+
+    /**
+     * A daemon that acquires every database and drains the session.
+     *
+     * @param list<array{name: string, code: string, message: string}> $drainFailures
+     */
+    private function sessionDaemon(array $drainFailures = []): FakeDaemon
+    {
+        $daemon = new FakeDaemon([
+            FakeDaemon::json(['path' => '/v1/databases/acquire'], [
+                'database' => [
+                    'name' => 'app/main.sqlite', 'path' => $this->directory . '/database/main.sqlite', 'role' => 'origin',
+                    'state' => 'syncing', 'acquired' => true, 'failover' => false, 'local_changed' => false,
+                    'synced_server' => ['version' => 0, 'state_digest' => '0000000000000000'], 'synced_cloud' => ['version' => 0],
+                    'journal_mode' => 'wal', 'page_count' => 0, 'sync_count' => 1, 'hint_misses' => 0,
+                ],
+                'decision' => 'created',
+            ], 200, ['uses' => 0]),
+            FakeDaemon::json(['path' => '/v1/session/shutdown'], ['released_count' => 1, 'failures' => $drainFailures], 200, ['uses' => 0]),
+        ]);
+        $this->setLitebackup('socket_path', $daemon->socketPath);
+        $this->setLitebackup('connections', []);
+        return $daemon;
+    }
+
+    public function testEachCommandAcquiresAndDrainsOnFinishing(): void
+    {
+        $daemon = $this->sessionDaemon();
+        try {
+            $this->setLitebackup('acquire', ['app/main.sqlite' => 'database/main.sqlite', 'app/jobs.sqlite' => $this->directory . '/jobs.sqlite']);
+            $this->setLitebackup('drain_on_shutdown', true);
+            $this->command('queue:work', ['--once' => true, '--stop-when-empty' => true])->assertSuccessful();
+            $this->command('migrate', ['--force' => true])->assertSuccessful();
+            self::assertSame(
+                [
+                    '/v1/databases/acquire', '/v1/databases/acquire', '/v1/session/shutdown',
+                    '/v1/databases/acquire', '/v1/databases/acquire', '/v1/session/shutdown',
+                ],
+                array_column($daemon->requests(), 'path'),
+            );
+            $bodies = $daemon->bodies();
+            self::assertIsArray($bodies[0]);
+            self::assertSame(['app/main.sqlite', $this->app?->basePath('database/main.sqlite'), 300000], [$bodies[0]['name'], $bodies[0]['path'], $bodies[0]['lock_timeout_millis']]);
+            self::assertIsArray($bodies[1]);
+            self::assertSame(['app/jobs.sqlite', $this->directory . '/jobs.sqlite'], [$bodies[1]['name'], $bodies[1]['path']]);
+        } finally {
+            $daemon->close();
+        }
+    }
+
+    public function testInnerArtisanCallDrainsNothing(): void
+    {
+        $daemon = $this->sessionDaemon();
+        try {
+            $this->setLitebackup('acquire', ['app/main.sqlite' => $this->directory . '/database/main.sqlite']);
+            $this->setLitebackup('drain_on_shutdown', true);
+            $inner = [];
+            Artisan::command('litebackup-test:outer', function () use ($daemon, &$inner): void {
+                Artisan::call('env');
+                $inner = array_column($daemon->requests(), 'path');
+            });
+            $this->command('litebackup-test:outer')->assertSuccessful();
+            self::assertSame(['/v1/databases/acquire'], $inner);
+            self::assertSame(['/v1/databases/acquire', '/v1/session/shutdown'], array_column($daemon->requests(), 'path'));
+        } finally {
+            $daemon->close();
+        }
+    }
+
+    public function testWithoutDrainOnShutdownNoDrainIsSent(): void
+    {
+        $daemon = $this->sessionDaemon();
+        try {
+            $this->setLitebackup('acquire', ['app/main.sqlite' => $this->directory . '/database/main.sqlite']);
+            $this->command('queue:work', ['--once' => true, '--stop-when-empty' => true])->assertSuccessful();
+            $this->events()->dispatch(LitebackupServiceProvider::OCTANE_WORKER_STARTING);
+            self::assertSame(['/v1/databases/acquire'], array_column($daemon->requests(), 'path'));
+        } finally {
+            $daemon->close();
+        }
+    }
+
+    public function testOctaneWorkerAcquires(): void
+    {
+        $daemon = $this->sessionDaemon();
+        try {
+            $this->setLitebackup('acquire', ['app/main.sqlite' => $this->directory . '/database/main.sqlite']);
+            $this->setLitebackup('drain_on_shutdown', true);
+            $this->events()->dispatch(LitebackupServiceProvider::OCTANE_WORKER_STARTING);
+            self::assertSame(['/v1/databases/acquire'], array_column($daemon->requests(), 'path'));
+        } finally {
+            $daemon->close();
+        }
+    }
+
+    public function testBuildCommandsAndTheTestingEnvironmentNeitherAcquireNorDrain(): void
+    {
+        $daemon = $this->sessionDaemon();
+        try {
+            $this->setLitebackup('acquire', ['app/main.sqlite' => $this->directory . '/database/main.sqlite']);
+            $this->setLitebackup('drain_on_shutdown', true);
+            $this->command('list')->assertSuccessful();
+            $this->app?->detectEnvironment(static fn(): string => 'testing');
+            $this->command('env')->assertSuccessful();
+            self::assertSame([], $daemon->requests());
+        } finally {
+            $daemon->close();
+        }
+    }
+
+    public function testIncompleteDrainFailsTheCommand(): void
+    {
+        $daemon = $this->sessionDaemon([['name' => 'app/main.sqlite', 'code' => 'unavailable', 'message' => 'the server did not answer']]);
+        try {
+            $this->setLitebackup('drain_on_shutdown', true);
+            try {
+                $this->command('env')->run();
+                self::fail('the drain did not fail');
+            } catch (LitebackupError $error) {
+                self::assertSame('unavailable', $error->errorCode);
+                self::assertSame('drain incomplete: app/main.sqlite: unavailable: the server did not answer', $error->getMessage());
+            }
+        } finally {
+            $daemon->close();
+        }
     }
 }

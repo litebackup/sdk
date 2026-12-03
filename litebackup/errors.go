@@ -60,6 +60,9 @@ const (
 	CodeRuleExists = specCodeRuleExists
 	// CodeStillOpen means a process still has the database open, so it cannot be released.
 	CodeStillOpen = specCodeStillOpen
+	// CodeUnavailable means the server, the bucket, or the daemon could not
+	// finish the operation for now, such as a drain that left databases.
+	CodeUnavailable = specCodeUnavailable
 	// CodeTimeout means the operation's timeout ran out.
 	CodeTimeout = specCodeTimeout
 	// CodeSDKUnsupported means this SDK is older than the daemon accepts.

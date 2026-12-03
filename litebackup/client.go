@@ -31,11 +31,11 @@ import (
 
 // SDKVersion is the version sent with every call. Daemons refuse SDKs older
 // than their minimum with sdk_unsupported.
-const SDKVersion = "1.18.0"
+const SDKVersion = "1.19.0"
 
 // MinimumDaemonVersion is the oldest daemon this SDK talks to. Connect
 // refuses an older one with daemon_unsupported.
-const MinimumDaemonVersion = "1.17.0"
+const MinimumDaemonVersion = "1.19.0"
 
 const (
 	sdkVersionHeader    = "Litebackup-SDK-Version"
@@ -179,11 +179,12 @@ func (c *Client) checkDaemon(ctx context.Context) error {
 			"the litebackup daemon %s, and this SDK needs %s or later. "+
 				"Upgrade the server and all clients together. First stop the daemon with `%s`, "+
 				"or stop the service if `litebackup install service` runs it; "+
-				"then install litebackup 1.17.0 on the server and all clients "+
+				"then install litebackup %s on the server and all clients "+
 				"and restart them",
 			reported,
 			MinimumDaemonVersion,
 			drain,
+			MinimumDaemonVersion,
 		),
 	}
 }
@@ -799,6 +800,10 @@ type AcquireArgs struct {
 	// with the head, discarding its writes the head lacks. Without it such a
 	// file is refused with conflict and left untouched.
 	DiscardLocal bool
+	// Existing refuses a database neither the server nor this machine has
+	// with not_found. Without it the acquire creates the database, an empty
+	// file at Path.
+	Existing bool
 }
 
 // acquireRequest builds the wire request for name and args.
@@ -820,6 +825,7 @@ func acquireRequest(name string, args *AcquireArgs) (*AcquireRequest, error) {
 		Path:              path,
 		Maintenance:       args.Maintenance,
 		DiscardLocal:      args.DiscardLocal,
+		Existing:          args.Existing,
 		MachineLabel:      args.MachineLabel,
 		TimeoutMillis:     timeout,
 		LockTimeoutMillis: lockTimeout,
@@ -840,7 +846,9 @@ func acquireRequest(name string, args *AcquireArgs) (*AcquireRequest, error) {
 }
 
 // Acquire takes the write lock on a database and makes the local file the
-// server's head, for worker pools that move databases between machines.
+// server's head, for worker pools that move databases between machines. A
+// database neither the server nor this machine has becomes a new one, an
+// empty file at Path, unless Existing.
 // Managed acquires, opens, closes, and releases around a function.
 func (c *Client) Acquire(
 	ctx context.Context,

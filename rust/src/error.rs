@@ -86,6 +86,9 @@ impl ErrorCode {
     pub const CURSOR_EXPIRED: &'static str = codes::CURSOR_EXPIRED;
     /// The local file holds writes the server lacks, and was left untouched.
     pub const CONFLICT: &'static str = codes::CONFLICT;
+    /// The server or the daemon could not do it now, as a drain that left
+    /// databases: [`startup::shutdown`](crate::startup::shutdown).
+    pub const UNAVAILABLE: &'static str = codes::UNAVAILABLE;
 }
 
 /// Every failure of this crate: a code, a message, the HTTP status the

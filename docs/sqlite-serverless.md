@@ -25,3 +25,10 @@ writing the same name concurrently receive
 
 Continuous backup needs a process and local storage that survive between
 invocations. See [Docker](sqlite-docker.md) for a persistent application.
+
+A job's identity is limited to backups and expires 15 minutes after its last
+renewal. An app that runs for hours on autoscaled or spot machines instead
+joins with an ephemeral join token and runs under `litebackup run`: each
+machine gets a full machine identity that its drain removes, and the server
+removes one that vanishes. See
+[ephemeral machines](litebackup-client.md#ephemeral-machines).

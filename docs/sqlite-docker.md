@@ -24,10 +24,10 @@ RUN litebackup version
 Build the [standalone example](../examples/docker/cli.Dockerfile) with those two values. For a multi-platform release, supply the matching checksum in each platform's build.
 
 ```sh
-# artifacts[].sha256 of litebackup-linux-amd64 for 1.18.0 in the release metadata
+# artifacts[].sha256 of litebackup-linux-amd64 for 1.19.0 in the release metadata
 LITEBACKUP_SHA256=...
 docker build -f examples/docker/cli.Dockerfile --platform linux/amd64 \
-  --build-arg LITEBACKUP_VERSION=1.18.0 \
+  --build-arg LITEBACKUP_VERSION=1.19.0 \
   --build-arg LITEBACKUP_SHA256="$LITEBACKUP_SHA256" \
   -t litebackup-cli:pinned .
 docker run --rm litebackup-cli:pinned litebackup version
@@ -92,6 +92,21 @@ intend to delete the example's database and client state.
 Keep normal app startup free of upload waits. A [short-lived backup job](sqlite-backup-script.md)
 using temporary files should wait for the bucket before removing those files.
 For a Kubernetes schedule, use the [CronJob example](sqlite-cron-backup.md#kubernetes-cronjob).
+
+## Stop the container without waiting for the lease
+
+`docker stop` sends SIGTERM to the container's PID 1 and kills it after ten
+seconds. Make `litebackup run` PID 1, so it passes the signal to your app,
+drains once the app exits, and the next container acquires at once:
+
+```dockerfile
+ENTRYPOINT ["litebackup", "run", "--acquire", "app.sqlite=/data/app.sqlite", "--"]
+CMD ["node", "app.mjs"]
+```
+
+Give the drain time: `docker stop --time 60`, or `stop_grace_period: 60s`
+in Compose. Join with an ephemeral token so replaced containers do not pile
+up as machines. See the [client guide](litebackup-client.md#run-your-app-under-litebackup-run).
 
 ## Check the remote backup
 

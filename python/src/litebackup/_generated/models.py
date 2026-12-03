@@ -398,6 +398,10 @@ class AcquireRequest:
     """
     checkpoint and, past the freelist threshold, VACUUM on release
     """
+    existing: bool | None = None
+    """
+    refuse a name with no version on the server and no local file with 404 not_found; without it the acquire creates the database, an empty file at path
+    """
     discard_local: bool | None = None
     """
     replace a local file that diverged from the server head with the head, discarding its writes the head lacks; without it such a file is refused with 409 conflict and left untouched

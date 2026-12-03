@@ -1,5 +1,5 @@
 {
-  "description": "With require_existing, a missing file is left missing and acquire decides.",
+  "description": "With require_existing, a missing file is left missing and the acquire asks the daemon to refuse a database neither the server nor this machine has (existing).",
   "fail": [],
   "acquire_response": {
     "database": {
@@ -36,7 +36,8 @@
     "acquire_body": {
       "name": "agents/42.sqlite",
       "path": "{cwd}/agents/42.sqlite",
-      "umask": "{umask}"
+      "umask": "{umask}",
+      "existing": true
     },
     "open_path": "{cwd}/agents/42.sqlite",
     "release_body": {

@@ -546,8 +546,10 @@ class Pool(_PoolCore[DB]):
 
         Leases of one name run one at a time, and no other machine writes while the
         pool keeps the lock. The first lease acquires the write lock, creating an
-        empty file and its directory at ``path`` when nothing is there unless
-        ``require_existing``, and opens it; later leases reuse the lock and the handle.
+        empty file and its directory at ``path`` when nothing is there, and opens it;
+        later leases reuse the lock and the handle. ``require_existing`` creates nothing
+        and acquires with ``existing``, so a database neither the server nor this
+        machine has fails with not_found.
         ``lock_timeout`` is how long that acquire waits while another machine holds the
         write lock; without it the lease fails at once with lock_unavailable.
         ``acquire_timeout`` bounds downloading the head; ``maintenance`` checkpoints on
@@ -623,6 +625,7 @@ class Pool(_PoolCore[DB]):
             machine_label=self._settings.machine_label,
             timeout=lease_settings.acquire_timeout,
             lock_timeout=lease_settings.lock_timeout,
+            existing=lease_settings.require_existing,
         )
         path = self._acquired_path(acquired, lease_settings, entry.name)
         try:
@@ -948,6 +951,7 @@ class AsyncPool(_PoolCore[DB]):
             machine_label=self._settings.machine_label,
             timeout=lease_settings.acquire_timeout,
             lock_timeout=lease_settings.lock_timeout,
+            existing=lease_settings.require_existing,
         )
         path = self._acquired_path(acquired, lease_settings, entry.name)
         try:

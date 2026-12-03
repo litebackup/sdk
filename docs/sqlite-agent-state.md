@@ -100,9 +100,10 @@ run even after a cancel.
 
 After joining as the same OS user that runs the agent:
 
+The first acquire creates the database, an empty file at the path; pass
+`--existing` to refuse a name with no version instead.
+
 ```sh
-mkdir -p /var/lib/app/agents
-touch /var/lib/app/agents/42.sqlite
 litebackup acquire agents/42.sqlite /var/lib/app/agents/42.sqlite
 sqlite3 /var/lib/app/agents/42.sqlite \
   "CREATE TABLE IF NOT EXISTS memory (body TEXT); INSERT INTO memory VALUES ('Tests passed');"

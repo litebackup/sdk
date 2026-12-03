@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: Litebackup socket API
-  version: 1.18.0
+  version: 1.19.0
   description: The Litebackup client's unix-socket API for SDKs and the litebackup CLI. Every call carries Litebackup-SDK-Version; responses carry Litebackup-Client-Version and Litebackup-Minimum-SDK-Version, and an SDK older than the minimum is denied with 426 sdk_unsupported.
 paths:
   /v1/status/show:
@@ -2456,6 +2456,9 @@ components:
         maintenance:
           type: boolean
           description: checkpoint and, past the freelist threshold, VACUUM on release
+        existing:
+          type: boolean
+          description: refuse a name with no version on the server and no local file with 404 not_found; without it the acquire creates the database, an empty file at path
         discard_local:
           type: boolean
           description: replace a local file that diverged from the server head with the head, discarding its writes the head lacks; without it such a file is refused with 409 conflict and left untouched

@@ -196,7 +196,7 @@ final class Wire
             'the litebackup daemon ' . $reported . ', and this SDK needs ' . Version::MINIMUM_DAEMON_VERSION
             . ' or later. Upgrade the server and all clients together. First stop the daemon with `' . $drain . '`, '
             . 'or stop the service if `litebackup install service` runs it; '
-            . "then install litebackup 1.17.0 on the server and all clients "
+            . 'then install litebackup ' . Version::MINIMUM_DAEMON_VERSION . ' on the server and all clients '
             . 'and restart them',
         );
     }
@@ -547,6 +547,7 @@ final class Wire
         mixed $lockTimeout = null,
         mixed $umask = null,
         mixed $discardLocal = false,
+        mixed $existing = false,
     ): Call {
         $timeoutSeconds = self::seconds($timeout, 'the acquire timeout');
         $lockTimeoutSeconds = self::seconds($lockTimeout, 'the lock timeout');
@@ -554,6 +555,7 @@ final class Wire
         $body = ['name' => self::text($name, 'name')] + self::compactBody([
             'path' => self::supplied($path) ? self::absolutePath($path) : null,
             'maintenance' => self::flag($maintenance, 'maintenance'),
+            'existing' => self::flag($existing, 'existing'),
             'discard_local' => self::flag($discardLocal, 'discardLocal'),
             'offload_on_release' => self::flag($offloadOnRelease, 'offloadOnRelease'),
             'offload_durability' => self::offloadDurabilityChoice($offloadDurability),

@@ -164,6 +164,8 @@ final class Databases extends Group
      * left untouched; discardLocal replaces it with the head instead. While
      * another machine has the write lock, the daemon asks again for up to
      * lockTimeout; without it the acquire fails at once with lock_unavailable.
+     * A database neither the server nor this machine has is created, an
+     * empty file at path; existing refuses it with not_found instead.
      *
      * @param string $name
      * @param string|\Stringable|\SplFileInfo|null $path
@@ -175,6 +177,7 @@ final class Databases extends Group
      * @param int|float|null $lockTimeout seconds
      * @param int|null $umask
      * @param bool $discardLocal
+     * @param bool $existing
      */
     public function acquire(
         mixed $name,
@@ -187,6 +190,7 @@ final class Databases extends Group
         mixed $lockTimeout = null,
         mixed $umask = null,
         mixed $discardLocal = false,
+        mixed $existing = false,
     ): AcquireResult {
         return $this->client->call(Wire::acquire(
             $name,
@@ -199,6 +203,7 @@ final class Databases extends Group
             $lockTimeout,
             $umask,
             $discardLocal,
+            $existing,
         ));
     }
 

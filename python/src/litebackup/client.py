@@ -137,7 +137,7 @@ class Litebackup:
             raise _closed_error()
 
     def connect(self) -> None:
-        """Connects, starting the daemon when needed; fails with daemon_unsupported for a daemon older than 1.17.0."""
+        """Connects, starting the daemon when needed; fails with daemon_unsupported for a daemon older than 1.19.0."""
         self._ensure_open()
         with self._connect_lock:
             if self._connected:
@@ -390,9 +390,12 @@ class Databases(_Group):
         lock_timeout: Duration | None = None,
         umask: int | None = None,
         discard_local: bool = False,
+        existing: bool = False,
     ) -> models.AcquireResult:
         """Takes the write lock and makes the local file the server's head. A ``pool()`` lease also opens, keeps, and releases it.
 
+        A name that neither the server nor this machine has becomes a new database, an empty file at ``path``;
+        ``existing`` refuses it with ``not_found`` instead.
         A local file that diverged from the head is refused with ``conflict`` and left untouched; ``discard_local``
         replaces it with the head instead, discarding its writes the head lacks. While another machine holds
         the write lock, the daemon asks again for up to ``lock_timeout``; without it the acquire fails at once
@@ -410,6 +413,7 @@ class Databases(_Group):
                 lock_timeout=lock_timeout,
                 umask=umask,
                 discard_local=discard_local,
+                existing=existing,
             )
         )
 
@@ -631,7 +635,7 @@ class AsyncLitebackup:
             raise _closed_error()
 
     async def connect(self) -> None:
-        """Connects, starting the daemon when needed; fails with daemon_unsupported for a daemon older than 1.17.0."""
+        """Connects, starting the daemon when needed; fails with daemon_unsupported for a daemon older than 1.19.0."""
         self._ensure_open()
         if self._connect_lock is None:
             self._connect_lock = asyncio.Lock()
@@ -864,6 +868,7 @@ class AsyncDatabases(_AsyncGroup):
         lock_timeout: Duration | None = None,
         umask: int | None = None,
         discard_local: bool = False,
+        existing: bool = False,
     ) -> models.AcquireResult:
         return await self._client._call(
             _wire.acquire(
@@ -877,6 +882,7 @@ class AsyncDatabases(_AsyncGroup):
                 lock_timeout=lock_timeout,
                 umask=umask,
                 discard_local=discard_local,
+                existing=existing,
             )
         )
 

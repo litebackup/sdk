@@ -32,6 +32,11 @@ def daemon() -> Iterator[ContractDaemon]:
     def reply(received: Received) -> Reply:
         body = received.json()
         assert isinstance(body, dict)
+        if received.path == "/v1/databases/acquire":
+            database = {"name": body["name"], "path": body["path"], "role": "origin", "state": "syncing", "acquired": True}
+            return 200, "application/json", json.dumps({"database": database, "decision": "created"}).encode()
+        if received.path == "/v1/session/shutdown":
+            return 200, "application/json", json.dumps({"released_count": 1, "failures": []}).encode()
         return 200, "application/json", json.dumps({**RULE, "path": body["path"]}).encode()
 
     started = ContractDaemon(reply)
@@ -40,12 +45,14 @@ def daemon() -> Iterator[ContractDaemon]:
     started.close()
 
 
-def setup_django(cwd: str, settings: str) -> subprocess.CompletedProcess[str]:
+def setup_django(
+    cwd: str, settings: str, script: str = "import django; django.setup(); print('ready')"
+) -> subprocess.CompletedProcess[str]:
     with open(os.path.join(cwd, "project_settings.py"), "w") as file:
         file.write(textwrap.dedent(settings))
     environment = {**os.environ, "DJANGO_SETTINGS_MODULE": "project_settings", "PYTHONPATH": cwd}
     return subprocess.run(
-        [sys.executable, "-c", "import django; django.setup(); print('ready')"],
+        [sys.executable, "-c", script],
         cwd=cwd,
         env=environment,
         capture_output=True,
@@ -93,6 +100,39 @@ def test_django_rejects_memory_databases_and_accepts_disabled_backups(cwd: str, 
     assert daemon.received == []
 
 
+def test_django_acquires_on_startup_and_drains_on_sigterm(cwd: str, daemon: ContractDaemon) -> None:
+    litebackup = '{"acquire": {"jobs.sqlite": BASE / "data" / "jobs.sqlite"}, "drain_on_shutdown": True, "databases": {"default": {}}}'
+    settings = django_settings(daemon, "BASE / 'data' / 'app.sqlite'", litebackup)
+    settings = "from pathlib import Path\nBASE = Path(__file__).resolve().parent\n" + textwrap.dedent(settings)
+    os.mkdir(os.path.join(cwd, "data"))
+    # SIGTERM under the default disposition exits through atexit, which drains; the exit writes stdout out.
+    script = "import django, os, signal, time; django.setup(); print('ready'); os.kill(os.getpid(), signal.SIGTERM); time.sleep(30)"
+    completed = setup_django(cwd, settings, script)
+    assert completed.returncode == 143, completed.stderr
+    assert "ready" in completed.stdout
+    path, jobs = os.path.join(cwd, "data", "app.sqlite"), os.path.join(cwd, "data", "jobs.sqlite")
+    umask = os.umask(0)
+    os.umask(umask)
+    assert [(received.path, received.json()) for received in daemon.received] == [
+        ("/v1/databases/acquire", {"name": "jobs.sqlite", "path": jobs, "umask": umask, "lock_timeout_millis": 300000}),
+        ("/v1/backup-rules/start", {"path": path}),
+        ("/v1/session/shutdown", {}),
+    ]
+
+
+def test_django_leaves_a_servers_sigterm_trap_in_place(cwd: str, daemon: ContractDaemon) -> None:
+    # The server's own SIGTERM function is installed before django.setup(), as a gunicorn worker installs its own;
+    # it keeps handling SIGTERM, and the drain runs when the process exits.
+    script = (
+        "import django, os, signal; signal.signal(signal.SIGTERM, lambda *_: print('server')); "
+        "django.setup(); os.kill(os.getpid(), signal.SIGTERM); print('exiting')"
+    )
+    completed = setup_django(cwd, django_settings(daemon, "'app.sqlite'", '{"drain_on_shutdown": True}'), script)
+    assert completed.returncode == 0, completed.stderr
+    assert completed.stdout.split() == ["server", "exiting"]
+    assert [received.path for received in daemon.received] == ["/v1/session/shutdown"]
+
+
 def free_port() -> int:
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
@@ -100,7 +140,7 @@ def free_port() -> int:
         return port
 
 
-def test_fastapi_lifespan_registers_then_runs_the_app_lifespan(cwd: str, daemon: ContractDaemon) -> None:
+def test_fastapi_lifespan_acquires_registers_and_drains(cwd: str, daemon: ContractDaemon) -> None:
     with open(os.path.join(cwd, "service.py"), "w") as file:
         file.write(
             textwrap.dedent(
@@ -117,7 +157,15 @@ def test_fastapi_lifespan_registers_then_runs_the_app_lifespan(cwd: str, daemon:
                     open("data/main.sqlite", "a").close()  # the app creates its database before registration
                     yield {{"own": "ran"}}
 
-                app = FastAPI(lifespan=backup_lifespan("data/main.sqlite", socket_path={daemon.socket_path!r}, lifespan=own_lifespan))
+                app = FastAPI(
+                    lifespan=backup_lifespan(
+                        "data/main.sqlite",
+                        socket_path={daemon.socket_path!r},
+                        lifespan=own_lifespan,
+                        acquire={{"jobs.sqlite": "data/jobs.sqlite"}},
+                        drain_on_shutdown=True,
+                    )
+                )
 
                 @app.get("/state")
                 async def state(request: Request):
@@ -151,3 +199,9 @@ def test_fastapi_lifespan_registers_then_runs_the_app_lifespan(cwd: str, daemon:
         server.terminate()
         output, _ = server.communicate(timeout=30)
     assert "Application shutdown complete" in output, output
+    # Acquire before the app's startup and registration; the drain after the app's shutdown.
+    assert [received.path for received in daemon.received] == [
+        "/v1/databases/acquire",
+        "/v1/backup-rules/start",
+        "/v1/session/shutdown",
+    ]

@@ -23,7 +23,7 @@ final class WorkerBackupsTest extends BundleTestCase
         $daemon = $this->startDaemon([
             FakeDaemon::json(['path' => '/v1/backup-rules/start'], self::savedRule($this->databasePath()), 200, ['uses' => 0]),
         ]);
-        $kernel = $this->bootApp(['socket_path' => $daemon->socketPath, 'connections' => ['default' => null]]);
+        $kernel = $this->startApp(['socket_path' => $daemon->socketPath, 'connections' => ['default' => null]]);
         $workerInput = ['command' => 'messenger:consume', 'receivers' => ['memory'], '--limit' => '1', '--time-limit' => '1'];
 
         $first = self::console($kernel, $workerInput);
@@ -39,7 +39,7 @@ final class WorkerBackupsTest extends BundleTestCase
     public function testRegistrationFailureStopsWorker(): void
     {
         $daemon = $this->startDaemon([]);
-        $kernel = $this->bootApp(['socket_path' => $daemon->socketPath, 'connections' => ['missing' => null]]);
+        $kernel = $this->startApp(['socket_path' => $daemon->socketPath, 'connections' => ['missing' => null]]);
 
         $tester = self::console($kernel, ['command' => 'messenger:consume', 'receivers' => ['memory'], '--time-limit' => '1']);
 
@@ -52,7 +52,7 @@ final class WorkerBackupsTest extends BundleTestCase
     public function testADisabledWorkerRegistersNothing(): void
     {
         $daemon = $this->startDaemon([]);
-        $kernel = $this->bootApp(['enabled' => false, 'socket_path' => $daemon->socketPath, 'connections' => ['default' => null]]);
+        $kernel = $this->startApp(['enabled' => false, 'socket_path' => $daemon->socketPath, 'connections' => ['default' => null]]);
 
         $tester = self::console($kernel, ['command' => 'messenger:consume', 'receivers' => ['memory'], '--time-limit' => '1']);
 
@@ -63,7 +63,7 @@ final class WorkerBackupsTest extends BundleTestCase
     public function testRequestsAndOrdinaryCommandsNeverCallTheDaemon(): void
     {
         $daemon = $this->startDaemon([]);
-        $kernel = $this->bootApp(['socket_path' => $daemon->socketPath, 'connections' => ['default' => null]]);
+        $kernel = $this->startApp(['socket_path' => $daemon->socketPath, 'connections' => ['default' => null]]);
 
         $request = Request::create('/ping');
         $response = $kernel->handle($request);

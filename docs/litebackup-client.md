@@ -179,6 +179,69 @@ check `failures`: it is empty only when every database was synced as asked
 and released.
 A service install handles daemon restarts and reboot startup through systemd or launchd.
 
+## Run your app under litebackup run
+
+In a container or on an autoscaled machine, the platform's SIGTERM goes to
+your app, not to Litebackup. `litebackup run` is an init for your app with
+Litebackup's lifecycle around it:
+
+```sh
+litebackup run --acquire app=/data/app.sqlite -- ./server --port 8080
+```
+
+1. It starts a daemon of its own on the session `run` (or `--session`,
+   `LITEBACKUP_SESSION`) and refuses a session another daemon serves.
+2. It acquires each `--acquire NAME=PATH`, waiting up to `--lock-timeout`
+   (5 minutes) for the lock of a predecessor that stopped without a drain. A
+   database neither the server nor this machine has is created;
+   `--existing` refuses it.
+3. It starts the command in a process group of its own, with
+   `LITEBACKUP_SESSION` naming run's session, so its SDK uses run's daemon,
+   and without `LITEBACKUP_API_KEY`.
+4. It forwards TERM, INT, HUP, QUIT, USR1, USR2, and WINCH to the group and
+   reaps every orphan, as PID 1 must. Once the command exits it waits up to
+   `--stop-timeout` (30 seconds) for the rest of the group, then kills it.
+5. It drains every database the session holds, the ones your SDK acquired or
+   started included, as `--drain-durability` asks, and stops the daemon.
+
+The next instance then acquires at once instead of waiting out the lease.
+If the daemon stops, or the write lock of an `--acquire` database is lost,
+run stops the command and fails; a lease your SDK took reports `lock_lost`
+to your app itself. A daemon your SDK's drain stopped is no failure. A
+process the command moved into a session or process group of its own is
+not waited for; keep workers in the command's group. The terminal stays
+with run: Ctrl-C reaches the command through run, and Ctrl-Z stops run.
+run exits with the command's status, 128 plus the signal that ended it, 125
+when run itself or the drain fails, 126 when the command cannot run, and 127
+when it does not exist. Its events (`acquire`, `started`, `signal`,
+`exited`, `drain`) go to stderr; stdout is the command's.
+
+An SDK integration's own drain on shutdown is harmless under run: run's
+drain then finds no lock to release. The SDK's drain waits only for the
+server, so with `--drain-durability cloud` leave the SDK's drain off.
+
+## Ephemeral machines
+
+Autoscaled, spot, and container machines come and go. Join them with an
+ephemeral token, from **Machines → Add machine** or:
+
+```sh
+litebackup server join-token create --name web --ephemeral --uses 0 --lifetime 30d
+```
+
+- A drain removes the machine: the server deletes its key and the client
+  its saved credentials.
+- A machine that vanishes without a drain is removed once it stays offline
+  past the server's `--ephemeral-machine-expiry` (15 minutes by default,
+  also on the console's Settings page; longer than the session lease).
+- A machine that comes back after that finds its key gone
+  (`credential_expired`) and joins again with the join token in
+  `LITEBACKUP_API_KEY`, which uses the token once more. A daemon that still
+  held write locks stops instead, because those locks went with the key; its
+  next start joins again, and `litebackup run` stops the app with it. A removed machine is
+  refused as `unauthenticated` and never joins again by itself.
+- Ephemeral machines have full machine access, unlike a job's identity.
+
 ## Containers and short-lived jobs
 
 For a working app with persistent volumes, see [SQLite backup in Docker](sqlite-docker.md).

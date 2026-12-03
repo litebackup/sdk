@@ -658,6 +658,8 @@ export interface components {
             path?: string;
             /** @description checkpoint and, past the freelist threshold, VACUUM on release */
             maintenance?: boolean;
+            /** @description refuse a name with no version on the server and no local file with 404 not_found; without it the acquire creates the database, an empty file at path */
+            existing?: boolean;
             /** @description replace a local file that diverged from the server head with the head, discarding its writes the head lacks; without it such a file is refused with 409 conflict and left untouched */
             discard_local?: boolean;
             /** @description lets Litebackup delete the released copy once offload_durability holds it */

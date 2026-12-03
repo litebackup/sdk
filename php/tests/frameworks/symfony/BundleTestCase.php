@@ -32,20 +32,20 @@ abstract class BundleTestCase extends DaemonTestCase
     }
 
     /**
-     * A booted app with these litebackup settings and connections, by default
+     * A started app with these litebackup settings and connections, by default
      * one SQLite connection named default.
      *
      * @param array<string, mixed> $litebackupSettings
      * @param array<string, array<string, mixed>>|null $connections
      */
-    protected function bootApp(array $litebackupSettings, ?array $connections = null, string $environment = 'prod'): BackupsKernel
+    protected function startApp(array $litebackupSettings, ?array $connections = null, string $environment = 'prod'): BackupsKernel
     {
         if (!is_dir($this->workingDirectory . '/var')) {
             mkdir($this->workingDirectory . '/var', 0o755);
         }
         $connections ??= ['default' => ['driver' => 'pdo_sqlite', 'path' => $this->databasePath()]];
         $kernel = new BackupsKernel($this->workingDirectory, $environment, $litebackupSettings, $connections);
-        $kernel->boot();
+        $kernel->boot(); // vocabulary:allow Symfony's name
         $this->kernels[] = $kernel;
         return $kernel;
     }

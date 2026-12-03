@@ -1,0 +1,54 @@
+{
+  "description": "Without drain_on_shutdown the integration acquires at startup and sends nothing at shutdown: the databases stay acquired by the session, as a later drain or litebackup run releases them.",
+  "options": {
+    "acquire": [
+      {
+        "name": "app.sqlite",
+        "path": "data/app.sqlite"
+      }
+    ]
+  },
+  "start": [
+    {
+      "request": {
+        "method": "POST",
+        "path": "/v1/databases/acquire",
+        "query": {},
+        "body": {
+          "name": "app.sqlite",
+          "path": "{cwd}/data/app.sqlite",
+          "umask": "{umask}",
+          "lock_timeout_millis": 300000
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "database": {
+            "name": "app.sqlite",
+            "path": "{cwd}/data/app.sqlite",
+            "role": "origin",
+            "state": "syncing",
+            "acquired": true,
+            "failover": false,
+            "local_changed": false,
+            "synced_server": {
+              "version": 0,
+              "state_digest": "0000000000000000"
+            },
+            "synced_cloud": {
+              "version": 0
+            },
+            "journal_mode": "wal",
+            "page_count": 0,
+            "sync_count": 1,
+            "hint_misses": 0
+          },
+          "decision": "created"
+        }
+      }
+    }
+  ],
+  "shutdown": [],
+  "raised": null
+}

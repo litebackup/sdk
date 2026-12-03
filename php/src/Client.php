@@ -104,7 +104,7 @@ final class Client
 
     /**
      * Connects, starting the daemon when needed; fails with
-     * daemon_unsupported for a daemon older than 1.17.0.
+     * daemon_unsupported for a daemon older than Version::MINIMUM_DAEMON_VERSION.
      */
     public function connect(): void
     {

@@ -82,6 +82,56 @@ await pool.lease("agents/42.sqlite", { path: "data/agents/42.sqlite" },
 await pool.close();
 ```
 
+An acquire creates a database neither the server nor this machine has, an
+empty file at its path. `databases.acquire(name, { existing: true })`, and a
+lease with `requireExisting: true`, refuse it with `not_found` instead.
+
+An app that owns its databases outright acquires them at startup and drains its
+session at shutdown with `Lifecycle`:
+
+```ts
+import { mkdirSync } from "node:fs";
+import { createServer, type Server } from "node:http";
+import { DatabaseSync } from "node:sqlite";
+import { Lifecycle, Litebackup } from "@litebackup/sdk";
+
+mkdirSync("data", { recursive: true });
+let db: DatabaseSync | undefined;
+let server: Server | undefined;
+const litebackup = new Litebackup();
+const lifecycle = new Lifecycle(litebackup, {
+  acquire: [{ name: "app.sqlite", path: "data/app.sqlite" }],
+  drainOnShutdown: true,
+  close: async () => {
+    await new Promise((done) => (server ? server.close(done) : done(undefined)));
+    db?.close();
+  },
+});
+await lifecycle.start(); // before the app opens data/app.sqlite
+db = new DatabaseSync("data/app.sqlite");
+server = createServer((_request, response) => response.end("ok")).listen(8080);
+```
+
+`start()` acquires each `{ name, path }` in order, waiting up to five minutes
+for the lock of a predecessor that stopped without a drain; a refused acquire
+rejects with the daemon's error. A database in `acquire` must not also be a
+`backups.start` source: the rule keeps its lock, so `start()` refuses it with
+`invalid_argument`. `shutdown()` runs `close`, then, with
+`drainOnShutdown` (default false), calls `session.shutdown()`: it syncs every
+database, releases each lock, and stops the session's daemon, which other
+processes may share. A drain with failures rejects with `unavailable`
+(`drain incomplete: <name>: <code>: <message>; ...`).
+
+With `drainOnShutdown`, `start()` listens for SIGTERM and SIGINT once every
+database is acquired; a signal before then ends the process as Node does by
+default. When the app has no listener of its own (another `Lifecycle`'s does
+not count), the signal runs `shutdown()`, writes a failure to stderr, and ends
+the process with the signal; a second signal ends it at once. When the app
+listens itself, its listener calls `await lifecycle.shutdown()` and exits.
+Under `litebackup run`, which drains after the app exits, the second drain is
+harmless. Under `litebackup run --drain-durability cloud`, leave
+`drainOnShutdown` off: the SDK's drain waits only for the server.
+
 `pool.use(name, work)` keeps a backup rule's database open between calls
 instead, and brings it back first when the rule offloaded it. Under a rule
 saved with `offloadRollbackJournal`, a rollback-journal database closes as

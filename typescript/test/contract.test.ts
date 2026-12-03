@@ -9,7 +9,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { test, type TestContext } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-import { ErrorCode, LeaseCleanupError, Litebackup, LitebackupError, minimumDaemonVersion, sdkVersion, type Adapter, type Pool } from "../src/index.js";
+import { Lifecycle, ErrorCode, LeaseCleanupError, Litebackup, LitebackupError, minimumDaemonVersion, sdkVersion, type Adapter, type Pool } from "../src/index.js";
 import { startFailure } from "../src/backup.js";
 import { credentialType, litebackupBinary, type CredentialType } from "../src/launch.js";
 
@@ -45,7 +45,7 @@ function readFixture<T>(fixtureDirectory: string, name: string, cwd = "/"): T {
 }
 
 /** A daemon on a unix socket that answers the connect probe itself and hands every other request to reply. */
-async function contractDaemon(t: TestContext, reply: (request: Received) => Reply | Promise<Reply>, clientVersion: string | null = "1.17.0") {
+async function contractDaemon(t: TestContext, reply: (request: Received) => Reply | Promise<Reply>, clientVersion: string | null = "1.19.0") {
   const directory = await mkdtemp(join(tmpdir(), "lbc-"));
   const socketPath = join(directory, "client.sock");
   const received: Received[] = [];
@@ -59,7 +59,7 @@ async function contractDaemon(t: TestContext, reply: (request: Received) => Repl
       if (clientVersion !== null) res.setHeader("litebackup-client-version", clientVersion);
       if (request.method === "GET" && request.path === "/v1/status/show" && JSON.stringify(request.query) === JSON.stringify({ limit: "1" })) {
         res.setHeader("content-type", "application/json");
-        res.end(JSON.stringify({ session: "contract", server: "http://example", client_version: "1.17.0", session_id: "s", watch: "inotify", databases: [] }));
+        res.end(JSON.stringify({ session: "contract", server: "http://example", client_version: "1.19.0", session_id: "s", watch: "inotify", databases: [] }));
         return;
       }
       received.push(request);
@@ -139,6 +139,7 @@ async function invoke(client: Litebackup, operation: string, args: Args, cwd: st
         lockTimeout: args.lock_timeout as string | undefined,
         umask: number("umask"),
         discardLocal: args.discard_local as boolean | undefined,
+        existing: args.existing as boolean | undefined,
       });
     case "databases.release":
       return client.databases.release(text("name"), { durability: args.durability as "cloud" | undefined, offload: args.offload as boolean | undefined, timeout: args.timeout as string | undefined });
@@ -472,6 +473,69 @@ for (const name of fixtureNames("lifecycle")) {
       };
       requireRaised("the lease", leaseError, fixture.expect.raised);
       requireRaised("closing the pool", closeRaisedError, fixture.expect.close_raised);
+    });
+  });
+}
+
+interface IntegrationExchange {
+  request: { method: string; path: string; query: Record<string, string>; body: Json };
+  response: { status: number; body: Json };
+}
+
+interface IntegrationFixture {
+  options: { acquire?: { name: string; path: Json }[]; drain_on_shutdown?: boolean };
+  start: IntegrationExchange[];
+  shutdown: IntegrationExchange[];
+  raised: { phase: "start" | "shutdown"; code: string } | null;
+  skip?: Record<string, string>;
+}
+
+// Each fixture starts a Lifecycle with the fixture's options, then shuts it down, as an app does even after a failed start.
+for (const name of fixtureNames("integrations")) {
+  const skip = readFixture<IntegrationFixture>("integrations", name).skip?.typescript;
+  test(`contract integration ${name}`, { skip }, async (t) => {
+    await inDirectory(t, async (cwd) => {
+      const fixture = readFixture<IntegrationFixture>("integrations", name, cwd);
+      let expected: IntegrationExchange[] = fixture.start;
+      let index = 0;
+      const daemon = await contractDaemon(t, () => {
+        const exchange = expected[index++];
+        if (!exchange) return [500, "application/json", JSON.stringify({ code: "internal", message: "the fixture lists no more requests" })];
+        return [exchange.response.status, "application/json", JSON.stringify(exchange.response.body)];
+      });
+      await daemon.client.connect();
+      const lifecycle = new Lifecycle(daemon.client, {
+        acquire: fixture.options.acquire?.map((database) => ({ name: database.name, path: pathArg(database.path, cwd)! })),
+        drainOnShutdown: fixture.options.drain_on_shutdown,
+      });
+      const listeners = process.listenerCount("SIGTERM");
+      const phase = async (phaseName: "start" | "shutdown", phaseCall: () => Promise<unknown>) => {
+        let raised: unknown;
+        try {
+          await phaseCall();
+        } catch (error) {
+          raised = error;
+        }
+        const sent = daemon.received.splice(0);
+        assert.equal(sent.length, expected.length, `${phaseName} sent ${sent.map((request) => request.path).join(", ")}`);
+        sent.forEach((request, position) => {
+          const want = expected[position]!.request;
+          assert.equal(request.method, want.method);
+          assert.equal(request.path, want.path);
+          assert.deepEqual(request.query, want.query);
+          assert.deepEqual(decoded(request.body), want.body, `${phaseName} request ${position}`);
+        });
+        if (fixture.raised?.phase === phaseName) {
+          assert.ok(raised instanceof LitebackupError && raised.code === fixture.raised.code, `${phaseName} raised ${String(raised)}, want ${fixture.raised.code}`);
+        } else {
+          assert.equal(raised, undefined, `${phaseName} raised ${String(raised)}`);
+        }
+      };
+      await phase("start", () => lifecycle.start());
+      expected = fixture.shutdown;
+      index = 0;
+      await phase("shutdown", () => lifecycle.shutdown());
+      assert.equal(process.listenerCount("SIGTERM"), listeners, "shutdown leaves no signal handler");
     });
   });
 }

@@ -1,0 +1,98 @@
+{
+  "description": "A refused acquire fails the startup with the daemon's error, so the app never opens a database it does not hold; the databases acquired before it stay for the drain.",
+  "options": {
+    "acquire": [
+      {
+        "name": "app.sqlite",
+        "path": "data/app.sqlite"
+      },
+      {
+        "name": "jobs.sqlite",
+        "path": "data/jobs.sqlite"
+      }
+    ],
+    "drain_on_shutdown": true
+  },
+  "start": [
+    {
+      "request": {
+        "method": "POST",
+        "path": "/v1/databases/acquire",
+        "query": {},
+        "body": {
+          "name": "app.sqlite",
+          "path": "{cwd}/data/app.sqlite",
+          "umask": "{umask}",
+          "lock_timeout_millis": 300000
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "database": {
+            "name": "app.sqlite",
+            "path": "{cwd}/data/app.sqlite",
+            "role": "origin",
+            "state": "syncing",
+            "acquired": true,
+            "failover": false,
+            "local_changed": false,
+            "synced_server": {
+              "version": 0,
+              "state_digest": "0000000000000000"
+            },
+            "synced_cloud": {
+              "version": 0
+            },
+            "journal_mode": "wal",
+            "page_count": 0,
+            "sync_count": 1,
+            "hint_misses": 0
+          },
+          "decision": "created"
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "/v1/databases/acquire",
+        "query": {},
+        "body": {
+          "name": "jobs.sqlite",
+          "path": "{cwd}/data/jobs.sqlite",
+          "umask": "{umask}",
+          "lock_timeout_millis": 300000
+        }
+      },
+      "response": {
+        "status": 423,
+        "body": {
+          "code": "lock_unavailable",
+          "message": "another machine holds the write lock of jobs.sqlite (worker-2)"
+        }
+      }
+    }
+  ],
+  "shutdown": [
+    {
+      "request": {
+        "method": "POST",
+        "path": "/v1/session/shutdown",
+        "query": {},
+        "body": {}
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "released_count": 2,
+          "failures": []
+        }
+      }
+    }
+  ],
+  "raised": {
+    "phase": "start",
+    "code": "lock_unavailable"
+  }
+}

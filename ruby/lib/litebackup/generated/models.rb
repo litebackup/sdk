@@ -460,10 +460,12 @@ module Litebackup
       }.freeze
     end
 
-    class AcquireRequest < Data.define(:name, :path, :maintenance, :discard_local, :offload_on_release, :offload_durability, :machine_label, :timeout_millis, :lock_timeout_millis, :umask)
+    class AcquireRequest < Data.define(:name, :path, :maintenance, :existing, :discard_local, :offload_on_release, :offload_durability, :machine_label, :timeout_millis, :lock_timeout_millis, :umask)
       extend WireModel
       # path: absolute path of the local file; defaults to the path this machine uses
       # maintenance: checkpoint and, past the freelist threshold, VACUUM on release
+      # existing: refuse a name with no version on the server and no local file with 404 not_found;
+      # without it the acquire creates the database, an empty file at path
       # discard_local: replace a local file that diverged from the server head with the head,
       # discarding its writes the head lacks; without it such a file is refused with 409 conflict
       # and left untouched
@@ -486,6 +488,7 @@ module Litebackup
         name: [:string, true],
         path: [:string, false],
         maintenance: [:boolean, false],
+        existing: [:boolean, false],
         discard_local: [:boolean, false],
         offload_on_release: [:boolean, false],
         offload_durability: [:string, false],

@@ -79,6 +79,23 @@ with Litebackup() as litebackup:
 | `litebackup.integrations.fastapi` | | `FastAPI(lifespan=backup_lifespan("/var/lib/app/main.sqlite"))` |
 | `litebackup.release` | `release` | `find_release(metadata)` verifies signed release metadata |
 
+The Django app and `backup_lifespan` also take `acquire`, databases to acquire
+at startup in order (a dict of name to path, or `(name, path)` pairs), and
+`drain_on_shutdown` (default false), which calls `session.shutdown()` once the
+app stopped serving and closed its databases. Each acquire waits up to five
+minutes for the lock of a predecessor that stopped without a drain; a refused
+one fails startup with the daemon's error. A drain with failures raises
+`unavailable`, `drain incomplete: <name>: <code>: <message>; ...`. A database
+in `acquire` must not also be a backup source: an acquire answered without the
+write lock fails startup with `invalid_argument`. The drain stops the session's
+daemon, which other processes may share. Django sets them
+as `LITEBACKUP` keys and drains from `atexit`, turning SIGTERM under the
+default disposition into an exit; `backup_lifespan` acquires before the
+wrapped `lifespan` starts and drains after it stops. Under `litebackup run`,
+which drains after the app exits, the second drain is harmless; with
+`--drain-durability cloud`, leave `drain_on_shutdown` off, because the SDK's
+drain waits only for the server.
+
 ## Lease a database that moves between machines
 
 ```python
@@ -93,7 +110,9 @@ with Litebackup() as litebackup, litebackup.databases.pool(adapter=adapter()) as
 ```
 
 The first lease acquires the database's write lock, creating an empty file at
-`path` when nothing is there, and opens it. The pool keeps the lock and the
+`path` when nothing is there, and opens it. With `require_existing=True` it
+creates nothing and acquires with `existing=True`, so a database neither the
+server nor this machine has fails with `not_found`. The pool keeps the lock and the
 open connection for later leases of the same name, which run one at a time,
 until no lease used it for `idle_release` (a minute by default; 0 keeps it), or
 you call `pool.release(name)` or `pool.close()`. Each release closes the

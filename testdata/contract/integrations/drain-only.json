@@ -1,0 +1,25 @@
+{
+  "description": "drain_on_shutdown without acquire drains whatever the app's backups and leases hold.",
+  "options": {
+    "drain_on_shutdown": true
+  },
+  "start": [],
+  "shutdown": [
+    {
+      "request": {
+        "method": "POST",
+        "path": "/v1/session/shutdown",
+        "query": {},
+        "body": {}
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "released_count": 2,
+          "failures": []
+        }
+      }
+    }
+  ],
+  "raised": null
+}

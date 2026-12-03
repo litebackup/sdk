@@ -11,6 +11,7 @@ import json
 import os
 import re
 from collections.abc import AsyncIterator, Callable, Iterator
+from contextlib import AbstractAsyncContextManager
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -37,6 +38,8 @@ from litebackup._credential import credential_type
 from litebackup._decode import decode
 from litebackup._foreground import start_failure
 from litebackup._generated import models
+from litebackup.integrations import _startup
+from litebackup.integrations.fastapi import backup_lifespan
 
 from .contract_daemon import ContractDaemon, Received, Reply
 
@@ -116,7 +119,7 @@ def operation_call(operation: str, args: dict[str, Any]) -> tuple[str, str, list
     elif operation == "databases.acquire":
         positional = [args["name"]]
         pass_keywords("path", convert=path_argument)
-        pass_keywords("maintenance", "offload_on_release", "offload_durability", "machine_label", "discard_local")
+        pass_keywords("maintenance", "offload_on_release", "offload_durability", "machine_label", "discard_local", "existing")
         pass_keywords("timeout", convert=duration)
         pass_keywords("lock_timeout", convert=duration)
         pass_keywords("umask")
@@ -194,7 +197,7 @@ def daemons() -> Iterator[list[ContractDaemon]]:
 
 
 def start_daemon(
-    daemons: list[ContractDaemon], reply: Callable[[Received], Reply], client_version: str | None = "1.17.0"
+    daemons: list[ContractDaemon], reply: Callable[[Received], Reply], client_version: str | None = "1.19.0"
 ) -> ContractDaemon:
     daemon = ContractDaemon(reply, client_version)
     daemons.append(daemon)
@@ -753,3 +756,71 @@ def test_nullable_response_families() -> None:
                 assert actual == datetime.fromisoformat(expected), (name, field)
             elif not isinstance(expected, dict):
                 assert actual == expected, (name, field)
+
+
+def integration_daemon(daemons: list[ContractDaemon], exchanges: list[dict[str, Any]]) -> ContractDaemon:
+    """Answers each request with the next exchange's response; the test compares the requests afterwards."""
+    responses = iter(exchange["response"] for exchange in exchanges)
+
+    def reply(_received: Received) -> Reply:
+        response = next(responses, None)
+        if response is None:
+            return 500, "application/json", b'{"code":"unexpected","message":"no more exchanges"}'
+        return response["status"], "application/json", json.dumps(response["body"]).encode()
+
+    return start_daemon(daemons, reply)
+
+
+def integration_raised(phase: str, error: LitebackupError) -> dict[str, str]:
+    if phase == "shutdown":
+        assert error.message.startswith("drain incomplete: "), error.message
+    return {"phase": phase, "code": error.code}
+
+
+@pytest.mark.parametrize("name", fixture_names("integrations"))
+async def test_integrations(name: str, client_mode: str, cwd: str, daemons: list[ContractDaemon]) -> None:
+    """The sync mode runs the startup and shutdown steps the Django app runs, with acquire as pairs;
+    the async mode runs the FastAPI lifespan itself, with acquire as a dict."""
+    fixture = read_fixture("integrations", name, cwd)
+    options = fixture["options"]
+    pairs = [(entry["name"], path_argument(entry["path"])) for entry in options.get("acquire", [])]
+    drain_on_shutdown = options.get("drain_on_shutdown", False)
+    exchanges = fixture["start"] + fixture["shutdown"]
+    daemon = integration_daemon(daemons, exchanges)
+    raised: dict[str, str] | None = None
+    if client_mode == "sync":
+
+        def start_and_drain() -> dict[str, str] | None:
+            with Litebackup(socket_path=daemon.socket_path) as client:
+                try:
+                    _startup.acquire_databases(client, _startup.acquire_pairs(pairs))
+                except LitebackupError as error:
+                    start_raised: dict[str, str] | None = integration_raised("start", error)
+                else:
+                    start_raised = None
+                if drain_on_shutdown:
+                    try:
+                        _startup.drain(client)
+                    except LitebackupError as error:
+                        return start_raised or integration_raised("shutdown", error)
+                return start_raised
+
+        raised = await asyncio.to_thread(start_and_drain)
+    else:
+        lifespan: Callable[[object], AbstractAsyncContextManager[dict[str, Any]]] = backup_lifespan(
+            acquire=dict(pairs) if pairs else None, drain_on_shutdown=drain_on_shutdown, socket_path=daemon.socket_path
+        )
+        started = lifespan(object())
+        try:
+            state = await started.__aenter__()
+        except LitebackupError as error:
+            raised = integration_raised("start", error)
+        else:
+            assert isinstance(state["litebackup"], AsyncLitebackup)
+            try:
+                await started.__aexit__(None, None, None)
+            except LitebackupError as error:
+                raised = integration_raised("shutdown", error)
+    assert raised == fixture["raised"]
+    sent = [{"method": r.method, "path": r.path, "query": r.query, "body": r.json()} for r in daemon.received]
+    assert sent == [exchange["request"] for exchange in exchanges]

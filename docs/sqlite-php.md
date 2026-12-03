@@ -111,7 +111,10 @@ try {
 
 The first lease of a name locks the database for this machine and opens it,
 creating an empty file when none is there unless `requireExisting: true`.
-Later leases reuse the lock and the open database. `lockTimeout:` is how long
+With `requireExisting: true` the acquire sends `existing`, so a database
+neither the server nor this machine has fails with `not_found` instead of
+being created. `$litebackup->databases->acquire($name, path: $path, existing:
+true)` does the same without a pool. Later leases reuse the lock and the open database. `lockTimeout:` is how long
 the first lease waits while another machine has the write lock; without it
 the lease fails at once with `lock_unavailable`. With `durability`, work that
 returns comes back once the server, or with `'cloud'` the bucket, has what it
@@ -213,9 +216,9 @@ resolves against the app's base path. Its options are those of
 
 Run `php artisan litebackup:start` at every deploy: it registers each named
 connection's database and prints its path. Workers register once when they
-start, each Horizon child and each Octane worker boot included; `queue:listen`
+start, each Horizon child and each Octane worker start included; `queue:listen`
 registers in each job's process. HTTP requests, migrations, and other
-commands never call the daemon.
+commands never register.
 
 A database file that does not exist yet is created empty, the database
 SQLite would create on first connect. Registration stops with
@@ -225,6 +228,57 @@ directory does not exist, an unknown key, the testing environment, or a
 backup the daemon refuses. The same settings register again safely; changed
 settings raise `rule_exists` until the old rule is stopped with
 `$litebackup->rules->stop($id)`.
+
+### Acquire at startup, drain at shutdown
+
+```php
+// config/litebackup.php
+return [
+    'acquire' => ['app/main.sqlite' => 'database/database.sqlite'],
+    'drain_on_shutdown' => true,
+];
+```
+
+| Setting | Default | What happens |
+| --- | --- | --- |
+| `acquire` | none | Each database, in order, is acquired before the app opens it: in each HTTP request before the service providers start, in each Octane worker, and in each outermost console command. A relative path resolves against the base path |
+| `drain_on_shutdown` | false | When the outermost console command finishes, `queue:work` included, the app's connections are closed and the session drained; the next command acquires again |
+
+Each acquire waits up to five minutes for a lock a stopped predecessor still
+holds; a database neither the server nor this machine has is created. A
+refused acquire throws the daemon's `LitebackupError`, and a backup rule's
+database, which takes no write lock, throws `invalid_argument`; the request
+or command fails before it opens the database. A console command starts
+after the service providers do, so a provider must not open a database as
+it starts. PHP-FPM keeps nothing between requests, so each request acquires
+again; the daemon answers an acquire the session already holds at once,
+and `litebackup run --acquire` below saves the call. A command that
+`Artisan::call()` runs inside another neither acquires again nor drains.
+The drain is
+`$litebackup->session->shutdown()`: it syncs and releases every database the
+session holds and stops its daemon, which other processes, such as Horizon's
+other children, may share. A drain that leaves a database throws
+`unavailable`, `drain incomplete: <name>: <code>: <message>; ...`. Commands that
+build caches or install the app (`package:discover`, `config:cache`,
+`optimize`, `litebackup:start`, and the like) neither acquire nor drain, nor
+does anything in the testing environment unless `enabled` is true.
+
+PHP runs no code on SIGTERM, so nothing drains after an HTTP request or when
+PHP-FPM, Octane, or another server stops. Run the server under
+`litebackup run`, which acquires before it starts the server, sets
+`LITEBACKUP_SESSION` for it, forwards signals, and drains after it exits:
+
+```dockerfile
+ENTRYPOINT ["litebackup", "run", "--acquire", "app/main.sqlite=/var/www/database/database.sqlite", "--"]
+CMD ["php-fpm", "--nodaemonize"]
+```
+
+The integration's acquire then finds the database already held, and an
+integration drain followed by run's is harmless: the second finds no lock to
+release. Under `litebackup run --drain-durability cloud` leave
+`drain_on_shutdown` off: the integration's drain releases every lock once
+the server has the data, and run's drain then has nothing left to wait for
+in the bucket.
 
 ## Symfony
 
@@ -256,9 +310,24 @@ false in the test environment and true otherwise; while it is false,
 Run `bin/console litebackup:start` at every deploy: it registers each named
 connection's database and prints its path. Each `messenger:consume` worker
 registers once before it consumes its first message, and stops with the
-`ConfigurationError` when registration fails. The bundle does nothing at
-boot: HTTP requests, `cache:clear`, `doctrine:migrations:migrate`, and other
-commands never call the daemon.
+`ConfigurationError` when registration fails. HTTP requests, `cache:clear`, `doctrine:migrations:migrate`, and other
+commands never register.
+
+`acquire` and `drain_on_shutdown` work as in Laravel: the databases are
+acquired before each main request and before the outermost console command,
+and the session drains after the outermost console command terminates, a
+`messenger:consume` worker included, once the Doctrine connections are
+closed. A relative path resolves against the working directory; use
+`%kernel.project_dir%`. `cache:clear`, `cache:warmup`, `assets:install`, and
+`litebackup:start` neither acquire nor drain. Run PHP-FPM under
+`litebackup run`, as above.
+
+```yaml
+litebackup:
+    acquire:
+        app/main.sqlite: '%kernel.project_dir%/var/app.sqlite'
+    drain_on_shutdown: true
+```
 
 ## Errors
 

@@ -57,10 +57,20 @@ end
 ```
 
 The backups are registered after the app initializes, in every process that
-boots it, with the same settings each time. Registration is off in the test
+starts it, with the same settings each time. Registration is off in the test
 environment and in Rake tasks such as `assets:precompile` and `db:migrate`;
-set `config.litebackup.enabled` to choose. The [Ruby guide](../docs/sqlite-ruby.md)
-has the options.
+set `config.litebackup.enabled` to choose.
+
+`config.litebackup.acquire = { "app.sqlite" => "storage/production.sqlite3" }`
+acquires each database at startup, before Active Record opens it, waiting up to
+five minutes for a predecessor's lock. `config.litebackup.drain_on_shutdown =
+true` drains the session from an `at_exit` hook once Puma stopped serving;
+an incomplete drain is logged to `Rails.logger`. Under `litebackup run` the
+second drain is harmless; with `litebackup run --drain-durability cloud`, leave
+`drain_on_shutdown` off, as the app's drain would release with server
+durability first. A database is in `acquire` or in `databases`, not both: the
+daemon refuses a backup of an acquired file. The [Ruby guide](../docs/sqlite-ruby.md) has the
+options.
 
 ## Move a database between machines
 
@@ -86,6 +96,10 @@ The adapter never commits: SQLite commits each statement outside a
 transaction, and a transaction the block leaves open is rolled back when the
 pool closes the database. A block that raises, or that it leaves with
 `break` or `return`, keeps the lease and never offloads.
+
+An acquire creates a database neither the server nor this machine has, an
+empty file at its path. `databases.acquire(name, path:, existing: true)` and
+`pool.lease(name, path:, require_existing: true)` refuse it with `not_found`.
 
 ## Errors
 

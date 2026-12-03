@@ -34,6 +34,7 @@ can recognize the earlier commit.
 | `lifecycle/` | a pool lease scenario: which steps fail, the daemon calls, and the errors the lease and closing the pool raise | every SDK; those with `cancel` only against async clients, Rust's included |
 | `binary/` | platforms and their npm package, release file, wheel platform, and gem platforms | TypeScript, Python, Ruby, wheel and gem builds; PHP and Rust bundle no binary |
 | `credentials/` | a `LITEBACKUP_API_KEY` value and whether it is an API key, a join token, none, or refused | every SDK |
+| `integrations/` | a framework integration's `acquire` and `drain_on_shutdown`: the requests at startup and at shutdown, and the error either phase raises | every SDK's integrations |
 
 Arguments in fixtures are snake_case and language-neutral:
 
@@ -91,7 +92,7 @@ acquire; an explicit acquire retries immediately.
   or directory matched by any pattern. Rule identity ignores their order and duplicates.
 - **Defaults are omitted.** An option left out, or set to the daemon's
   default (`maintenance: false`, `offload_on_release: false`, `offload: false`,
-  `offload_durability: "server"`, a zero duration), is not
+  `offload_durability: "server"`, `existing: false`, a zero duration), is not
   sent; the `durability` of release and offload is sent as given. Only settings
   that differ from the default go on the wire, so the three SDKs send
   identical bodies.
@@ -190,7 +191,7 @@ Every call sends `Litebackup-SDK-Version: <language>/<version>`, such as
 
 Connecting sends `GET /v1/status/show?limit=1`. When the answer's
 `Litebackup-Client-Version` is missing or older than the SDK's minimum
-daemon version (1.17.0), the connect fails with `daemon_unsupported`. The
+daemon version (1.19.0), the connect fails with `daemon_unsupported`. The
 message names both versions and, in the same words in every SDK
 (`version/older.json`), requires upgrading the server and all clients together.
 Version comparison is numeric per dotted part and ignores any `-suffix`.
@@ -465,8 +466,8 @@ machine no longer holds it. A fixture's `expect.raised` are the lease call's err
   there, the first lease creates an empty file (and missing directories)
   before acquiring. The daemon treats an empty file as no copy: it becomes a
   new database when the server has none and is replaced by the server's head
-  otherwise. With it, a database neither the server nor this machine has
-  fails with `not_found`.
+  otherwise. With it, the acquire sends `existing`, and a database neither
+  the server nor this machine has fails with `not_found`.
 - `durability` is `server` or `cloud`; any other value is `invalid_argument`
   before anything is created. With it, a call that succeeded syncs and
   returns once the server, or the bucket, holds the version. The release that
@@ -537,6 +538,40 @@ differ: Go's zero values mean defaults, so a Go `Limit` or `CleanupTimeout` of
 0 cannot mean zero. Rust's `Duration` and `u32` umask cannot be negative, so
 `requests/acquire-negative-timeout.json` and
 `requests/restore-umask-negative.json` carry `skip.rust`.
+
+## Startup and shutdown in framework integrations
+
+Every framework integration (the Rails Railtie, Laravel and Symfony, the
+Django app and FastAPI's `backup_lifespan`, the Node helpers, Go's, and
+Rust's) takes two options, in the language's spelling, besides the paths it
+registers with `backups.start`:
+
+- `acquire`: databases to acquire at startup, in order, as name and path pairs.
+  Each is acquired before the app opens a database, with a lock timeout of
+  five minutes, so a new instance waits out the lease of a predecessor that
+  stopped without a drain, and otherwise the acquire defaults: a database
+  neither the server nor this machine has is created, an empty file at its
+  path. A refused acquire fails the startup with the daemon's error, so the app
+  never serves from a database it does not hold.
+- `drain_on_shutdown` (default false): when the framework shuts down, or on
+  SIGTERM where the language can run code then, the integration first lets
+  the app stop serving and close its databases, then calls
+  `session.shutdown()` with its defaults. The drain syncs every database the
+  session holds, releases its lock, and stops the daemon. A drain that
+  names failures is reported as an `unavailable` error, `drain incomplete:
+  <name>: <code>: <message>; ...`, as `litebackup drain` reports it, and the
+  process still exits. It is off by default because a drain stops the
+  session's daemon, which other processes may share.
+
+Under `litebackup run`, `LITEBACKUP_SESSION` names run's own session and
+daemon, and run drains after the app exits. An integration's drain followed
+by run's is harmless: the second finds no lock to release and succeeds.
+
+PHP runs no shutdown function on SIGTERM (see Pools and leases), so the PHP
+integrations drain only when the framework itself shuts down, as a queue
+worker or a console command does; PHP-FPM and other servers stopped with a
+signal use `litebackup run` instead. The `integrations/` fixtures give the
+requests each phase sends and the error it raises.
 
 ## Status summary
 

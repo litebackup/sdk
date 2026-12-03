@@ -131,6 +131,7 @@ option_setters!(OffloadOptions {
 /// Options of [`Databases::acquire`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[non_exhaustive]
+#[allow(clippy::struct_excessive_bools, reason = "each flag is a request field of its own, as every SDK spells it")]
 pub struct AcquireOptions {
     /// The local file; the path this machine already uses when unset, which
     /// brings an offloaded database back.
@@ -158,6 +159,10 @@ pub struct AcquireOptions {
     /// head, discarding its writes the head lacks. Without it such a file is
     /// refused with `conflict` and left untouched.
     pub discard_local: bool,
+    /// Refuses a database neither the server nor this machine has with
+    /// `not_found`; without it the acquire creates the database, an empty
+    /// file at its path.
+    pub existing: bool,
 }
 
 option_setters!(AcquireOptions {
@@ -170,6 +175,7 @@ option_setters!(AcquireOptions {
     lock_timeout: Duration => Some(lock_timeout),
     umask: u32 => Some(umask),
     discard_local: bool => discard_local,
+    existing: bool => existing,
 });
 
 /// Options of [`Databases::release`].
@@ -437,13 +443,15 @@ impl<'c> Databases<'c> {
 
     /// Takes the write lock on a database and makes the local file the
     /// server's head, for worker pools that move databases between machines.
-    /// A pool acquires, opens, closes, and releases around a closure.
+    /// A database neither the server nor this machine has is created, an
+    /// empty file at its path, unless `existing` is set. A pool acquires,
+    /// opens, closes, and releases around a closure.
     ///
     /// # Errors
     ///
     /// `lock_unavailable` while another machine writes it, `conflict` for a
-    /// local file that diverged, and `invalid_argument` for a bad umask or
-    /// offload durability.
+    /// local file that diverged, `not_found` with `existing` for a database
+    /// nowhere, and `invalid_argument` for a bad umask or offload durability.
     pub async fn acquire(&self, name: &str, options: AcquireOptions) -> Result<AcquireResult> {
         let offload_durability = checked_durability(options.offload_durability.as_ref())?
             .filter(|durability| *durability != Durability::SERVER);
@@ -457,6 +465,7 @@ impl<'c> Databases<'c> {
             .optional_text("path", path.as_deref())
             .flag("maintenance", options.maintenance)
             .flag("discard_local", options.discard_local)
+            .flag("existing", options.existing)
             .flag("offload_on_release", options.offload_on_release)
             .optional_text("offload_durability", offload_durability.as_ref().map(Durability::as_str))
             .optional_text("machine_label", options.machine_label.as_deref())

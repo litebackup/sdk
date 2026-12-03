@@ -78,7 +78,7 @@ module ContractFixtures
       positional = [args["name"]]
       pass_keywords.call("path", convert: method(:path_argument))
       pass_keywords.call("maintenance", "offload_on_release", "offload_durability", "machine_label", "discard_local",
-                         "umask")
+                         "existing", "umask")
       pass_keywords.call("timeout", "lock_timeout", convert: method(:duration))
     when "databases.release"
       positional = [args["name"]]
@@ -135,7 +135,7 @@ module ContractDaemons
     super
   end
 
-  def start_daemon(client_version: "1.17.0", &reply)
+  def start_daemon(client_version: "1.19.0", &reply)
     daemon = ContractDaemon.new(client_version: client_version, &reply)
     @daemons << daemon
     daemon
@@ -478,6 +478,107 @@ class LifecycleContractTest < Minitest::Test
     end
     check_raised("the lease", raised, expect["raised"], sources)
     check_raised("closing the pool", close_raised, expect["close_raised"], sources)
+  end
+end
+
+# Drives Litebackup::Integrations::Lifecycle, which the Railtie runs at startup
+# and at exit, through each phase's exchanges in order.
+class IntegrationsContractTest < Minitest::Test
+  include WorkingDirectory
+  include ContractDaemons
+
+  def setup
+    super
+    require "litebackup/integrations/lifecycle"
+  end
+
+  # Answers the exchanges of both phases in order; a request out of order gets a 500.
+  def phase_daemon(exchanges)
+    position = exchanges.each
+    start_daemon do
+      exchange = begin
+        position.next
+      rescue StopIteration
+        nil
+      end
+      next json_answer({ "code" => "unexpected", "message" => "no more exchanges" }, 500) if exchange.nil?
+
+      json_answer(exchange["response"]["body"], exchange["response"]["status"])
+    end
+  end
+
+  # Runs one phase; returns its Litebackup::Error, or nil.
+  def exchange_phase
+    yield
+    nil
+  rescue Litebackup::Error => e
+    e
+  end
+
+  ContractFixtures.names("integrations").each do |name|
+    define_method("test_#{name.tr("-", "_")}") do
+      fixture = ContractFixtures.read("integrations", name, @working_directory)
+      skip(fixture["skip"]["ruby"]) if fixture.fetch("skip", {}).key?("ruby")
+      options = fixture["options"]
+      acquire = options.fetch("acquire", []).map do |entry|
+        [entry["name"], ContractFixtures.path_argument(entry["path"])]
+      end
+      lifecycle = Litebackup::Integrations::Lifecycle.new(acquire: acquire,
+                                                          drain_on_shutdown: options.fetch("drain_on_shutdown", false))
+      exchanges = fixture["start"] + fixture["shutdown"]
+      daemon = phase_daemon(exchanges)
+      client = client_to(daemon)
+      raised = {}
+      begin
+        start_error = exchange_phase { lifecycle.start(client) }
+        raised["start"] = start_error unless start_error.nil?
+        # A start that failed still drains what it acquired.
+        shutdown_error = exchange_phase { lifecycle.shutdown(client) }
+        raised["shutdown"] = shutdown_error unless shutdown_error.nil?
+      ensure
+        client.close
+      end
+      sent = daemon.requests.map do |received|
+        { "method" => received.http_method, "path" => received.path, "query" => received.query,
+          "body" => received.json }
+      end
+      assert_equal(exchanges.map { |exchange| exchange["request"] }, sent)
+      expected = fixture["raised"]
+      if expected.nil?
+        assert_empty(raised)
+      else
+        assert_equal([expected["phase"]], raised.keys, raised.inspect)
+        assert_equal(expected["code"], raised[expected["phase"]].code)
+      end
+      drain_failures = fixture["shutdown"].flat_map { |exchange| exchange["response"]["body"].fetch("failures", []) }
+      next if drain_failures.empty?
+
+      described = drain_failures.map { |failure| "#{failure["name"]}: #{failure["code"]}: #{failure["message"]}" }
+      assert_equal("drain incomplete: #{described.join("; ")}", raised["shutdown"].message)
+    end
+  end
+end
+
+# A path a backup rule tracks answers without the lock; Lifecycle#start stops there.
+class LifecycleStartTest < Minitest::Test
+  include ContractDaemons
+
+  def test_an_acquire_answered_without_the_lock_raises_invalid_argument
+    require "litebackup/integrations/lifecycle"
+    daemon = start_daemon do |received|
+      body = received.json
+      json_answer({ "database" => { "name" => body["name"], "path" => body["path"], "role" => "origin",
+                                    "state" => "synced", "acquired" => false }, "decision" => "matched" })
+    end
+    lifecycle = Litebackup::Integrations::Lifecycle.new(acquire: [["app.sqlite", "/data/app.sqlite"],
+                                                                  ["jobs.sqlite", "/data/jobs.sqlite"]])
+    client = client_to(daemon)
+    error = assert_raises(Litebackup::Error) { lifecycle.start(client) }
+    assert_equal("invalid_argument", error.code)
+    assert_includes(error.message, "app.sqlite was not acquired (decision matched)")
+    assert_equal(["/v1/databases/acquire"], daemon.requests.map(&:path))
+  ensure
+    client&.close
   end
 end
 

@@ -145,7 +145,7 @@ module Litebackup
         "the litebackup daemon #{reported}, and this SDK needs #{MINIMUM_DAEMON_VERSION} or later. " \
         "Upgrade the server and all clients together. First stop the daemon with `#{drain}`, " \
         "or stop the service if `litebackup install service` runs it; " \
-        "then install litebackup 1.17.0 on the server and all clients " \
+        "then install litebackup #{MINIMUM_DAEMON_VERSION} on the server and all clients " \
         "and restart them"
       )
     end
@@ -318,13 +318,14 @@ module Litebackup
     end
 
     def acquire(name, path: nil, maintenance: false, offload_on_release: false, offload_durability: Durability::SERVER,
-                machine_label: nil, timeout: nil, lock_timeout: nil, umask: nil, discard_local: false)
+                machine_label: nil, timeout: nil, lock_timeout: nil, umask: nil, discard_local: false, existing: false)
       timeout_seconds = seconds(timeout, "the acquire timeout")
       lock_timeout_seconds = seconds(lock_timeout, "the lock timeout")
       # name is required, so it is sent even when empty and the daemon answers for it.
       body = { "name" => name }.merge(compact_body(
                                         "path" => supplied?(path) ? absolute_path(path) : nil,
                                         "maintenance" => maintenance,
+                                        "existing" => existing,
                                         "discard_local" => discard_local,
                                         "offload_on_release" => offload_on_release,
                                         "offload_durability" => offload_durability_choice(offload_durability),

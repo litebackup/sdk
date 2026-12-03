@@ -16,7 +16,7 @@ final class StartCommandTest extends BundleTestCase
         $daemon = $this->startDaemon([
             FakeDaemon::json(['path' => '/v1/backup-rules/start'], self::savedRule($this->databasePath()), 200, ['uses' => 0]),
         ]);
-        $kernel = $this->bootApp([
+        $kernel = $this->startApp([
             'socket_path' => $daemon->socketPath,
             'connections' => ['default' => ['name' => 'app/main.sqlite', 'maximum_local_databases' => 3, 'offload_durability' => 'cloud']],
         ]);
@@ -47,7 +47,7 @@ final class StartCommandTest extends BundleTestCase
         $daemon = $this->startDaemon([
             FakeDaemon::json(['path' => '/v1/backup-rules/start'], self::savedRule($this->databasePath()), 200, ['uses' => 0]),
         ]);
-        $kernel = $this->bootApp(['socket_path' => $daemon->socketPath, 'connections' => ['default' => null]]);
+        $kernel = $this->startApp(['socket_path' => $daemon->socketPath, 'connections' => ['default' => null]]);
         file_put_contents($this->databasePath(), 'existing');
 
         $first = self::console($kernel, ['command' => 'litebackup:start']);
@@ -71,7 +71,7 @@ final class StartCommandTest extends BundleTestCase
                 409,
             ),
         ]);
-        $kernel = $this->bootApp(['socket_path' => $daemon->socketPath, 'connections' => ['default' => ['prefix' => 'changed/']]]);
+        $kernel = $this->startApp(['socket_path' => $daemon->socketPath, 'connections' => ['default' => ['prefix' => 'changed/']]]);
 
         $tester = self::console($kernel, ['command' => 'litebackup:start']);
 
@@ -85,7 +85,7 @@ final class StartCommandTest extends BundleTestCase
     public function testAnUnknownConnectionIsDenied(): void
     {
         $daemon = $this->startDaemon([]);
-        $kernel = $this->bootApp(['socket_path' => $daemon->socketPath, 'connections' => ['missing' => null]]);
+        $kernel = $this->startApp(['socket_path' => $daemon->socketPath, 'connections' => ['missing' => null]]);
 
         $tester = self::console($kernel, ['command' => 'litebackup:start']);
 
@@ -97,7 +97,7 @@ final class StartCommandTest extends BundleTestCase
     public function testAnotherDriverIsDenied(): void
     {
         $daemon = $this->startDaemon([]);
-        $kernel = $this->bootApp(
+        $kernel = $this->startApp(
             ['socket_path' => $daemon->socketPath, 'connections' => ['reporting' => null]],
             ['reporting' => ['driver' => 'pdo_mysql', 'host' => 'localhost', 'dbname' => 'app', 'server_version' => '8.0']],
         );
@@ -127,7 +127,7 @@ final class StartCommandTest extends BundleTestCase
     public function testMemoryDatabasesAreDenied(array $connectionSettings): void
     {
         $daemon = $this->startDaemon([]);
-        $kernel = $this->bootApp(
+        $kernel = $this->startApp(
             ['socket_path' => $daemon->socketPath, 'connections' => ['cache' => null]],
             ['cache' => $connectionSettings],
         );
@@ -146,7 +146,7 @@ final class StartCommandTest extends BundleTestCase
     {
         $daemon = $this->startDaemon([]);
         $path = $this->workingDirectory . '/absent/app.sqlite';
-        $kernel = $this->bootApp(
+        $kernel = $this->startApp(
             ['socket_path' => $daemon->socketPath, 'connections' => ['default' => null]],
             ['default' => ['driver' => 'pdo_sqlite', 'path' => $path]],
         );
@@ -164,7 +164,7 @@ final class StartCommandTest extends BundleTestCase
     public function testTheTestEnvironmentRegistersNothing(): void
     {
         $daemon = $this->startDaemon([]);
-        $kernel = $this->bootApp(['socket_path' => $daemon->socketPath, 'connections' => ['default' => null]], null, 'test');
+        $kernel = $this->startApp(['socket_path' => $daemon->socketPath, 'connections' => ['default' => null]], null, 'test');
 
         $tester = self::console($kernel, ['command' => 'litebackup:start']);
 
@@ -177,7 +177,7 @@ final class StartCommandTest extends BundleTestCase
     public function testAnEnabledTestEnvironmentIsDenied(): void
     {
         $daemon = $this->startDaemon([]);
-        $kernel = $this->bootApp(
+        $kernel = $this->startApp(
             ['enabled' => true, 'socket_path' => $daemon->socketPath, 'connections' => ['default' => null]],
             null,
             'test',

@@ -12,7 +12,7 @@ export LITEBACKUP_API_KEY='JOIN_TOKEN@your-instance.litebackup.cloud'
 The SDK starts the local client when needed. It uses `ConnectArgs.BinaryPath`,
 then `LITEBACKUP_PATH`, then `litebackup` on `PATH`, then
 `~/.local/bin/litebackup`, where the installer puts it for a user other than
-root. It refuses a client older than 1.17.0 with `daemon_unsupported`. Your
+root. It refuses a client older than 1.19.0 with `daemon_unsupported`. Your
 application can use any SQLite driver.
 
 ## Continuous backup
@@ -134,6 +134,100 @@ Registration is idempotent: starting the same path with the same settings
 returns the saved rule, so every start may call it. Other settings for a saved
 path fail with `rule_exists`, and `Attributes["rule"]` is the saved rule. A complete
 program is in [examples/goapp](../examples/goapp/main.go).
+
+## Acquire at startup, drain at shutdown
+
+An app whose database moves between machines, such as a container that
+another host may start next, acquires it before opening it and drains the
+session when it stops. `Lifecycle` does both. It installs no signal handler:
+`main` calls `Start` before opening its databases and `Shutdown` once it
+stopped serving and closed them.
+
+```go
+package main
+
+import (
+    "context"
+    "database/sql"
+    "log"
+    "net/http"
+    "os"
+    "os/signal"
+    "syscall"
+
+    "github.com/litebackup/sdk/litebackup"
+    _ "modernc.org/sqlite"
+)
+
+func main() {
+    if err := serve(); err != nil {
+        log.Fatal(err)
+    }
+}
+
+func serve() error {
+    ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+    defer stop()
+    client, err := litebackup.Connect(ctx, nil)
+    if err != nil {
+        return err
+    }
+    defer client.Close()
+    lifecycle, err := litebackup.NewLifecycle(client, &litebackup.LifecycleArgs{
+        Acquire:         []litebackup.LifecycleDatabase{{Name: "app.sqlite", Path: "data/app.sqlite"}},
+        DrainOnShutdown: true,
+    })
+    if err != nil {
+        return err
+    }
+    // Deferred before db.Close, so it runs after it, and after a failed Start too.
+    defer func() {
+        if err := lifecycle.Shutdown(context.WithoutCancel(ctx)); err != nil {
+            log.Print(err)
+        }
+    }()
+    if err := lifecycle.Start(ctx); err != nil {
+        return err
+    }
+    db, err := sql.Open("sqlite", "file:data/app.sqlite?_pragma=journal_mode(WAL)")
+    if err != nil {
+        return err
+    }
+    defer db.Close()
+    server := &http.Server{Addr: ":8080", Handler: handler(db)}
+    serving := make(chan error, 1)
+    go func() { serving <- server.ListenAndServe() }()
+    select {
+    case err := <-serving:
+        return err
+    case <-ctx.Done():
+    }
+    return server.Shutdown(context.WithoutCancel(ctx))
+}
+```
+
+`Start` acquires each database in order, waiting up to five minutes for a write
+lock a stopped predecessor still holds. A database neither the server nor this
+machine has is created, an empty file at its path. The first refusal is
+returned as the daemon's error, so the app never serves from a database it
+does not hold. Never list a backup rule's source in `Acquire`: an acquire takes
+the database for writing, `StartBackup` on the same path is refused, and
+`Start` refuses a database a rule already keeps with `invalid_argument`.
+
+With `DrainOnShutdown`, `Shutdown` calls `client.Shutdown(ctx, nil)`: every
+database the session holds is synced and released, and the daemon stops. A
+drain that leaves databases is an `unavailable` `*Error`, `drain incomplete:
+<name>: <code>: <message>; ...`. Without it `Shutdown` does nothing. It is off
+by default because other processes may share the session's daemon. Under
+[`litebackup run`](litebackup-client.md#run-your-app-under-litebackup-run),
+run drains again after the app exits; the second drain finds nothing to
+release and succeeds. `Shutdown` waits only for the server, so under
+`litebackup run --drain-durability cloud` leave `DrainOnShutdown` off and let
+run's drain wait for the bucket.
+
+To acquire one database directly, `client.Acquire` takes the same defaults.
+`AcquireArgs{Existing: true}` refuses a database neither the server nor this
+machine has with `not_found` instead of creating it.
 
 ## Serve many databases from a pool
 

@@ -214,6 +214,9 @@ func main() {
 ```
 
 Add the driver with `go get modernc.org/sqlite`.
+An app whose database moves between machines acquires it at startup and drains
+at shutdown with `litebackup.NewLifecycle`; see
+[Go](docs/sqlite-go.md#acquire-at-startup-drain-at-shutdown).
 </details>
 
 <details>
