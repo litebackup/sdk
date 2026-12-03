@@ -94,7 +94,7 @@ for RUBY_VERSION in "${SELECTED_RUBY_VERSIONS[@]}"; do
         DOCKER_MOUNTS+=(--volume "${LITEBACKUP_PATH}:${LITEBACKUP_PATH}:ro")
         DOCKER_ENVIRONMENT+=(
             --env "LITEBACKUP_PATH=${LITEBACKUP_PATH}"
-            --env LITEBACKUP_INTEGRATION=1
+            --env LITEBACKUP_INTEGRATION=true
         )
     fi
     if [[ "${#COMMAND[@]}" -gt 0 ]]; then

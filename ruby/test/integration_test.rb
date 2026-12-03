@@ -4,11 +4,11 @@ require_relative "test_helper"
 require "litebackup/integrations/sqlite3"
 require "socket"
 
-# Against a real server and daemons: set LITEBACKUP_INTEGRATION=1 and
+# Against a real server and daemons: set LITEBACKUP_INTEGRATION=true and
 # LITEBACKUP_PATH to a static litebackup binary from scripts/build, as
 # scripts/test --integration does.
 module Integration
-  ENABLED = ENV["LITEBACKUP_INTEGRATION"] == "1" && !ENV.fetch("LITEBACKUP_PATH", "").empty?
+  ENABLED = %w[true 1].include?(ENV.fetch("LITEBACKUP_INTEGRATION", nil)) && !ENV.fetch("LITEBACKUP_PATH", "").empty?
 
   # A litebackup server run --development with a local bucket, as the
   # Python, Go, and TypeScript suites use.
@@ -27,6 +27,7 @@ module Integration
       probe.close
       @environment = ENV.to_h.merge(
         "XDG_RUNTIME_DIR" => File.join(@directory, "run"), "XDG_STATE_HOME" => File.join(@directory, "state"),
+        "LITEBACKUP_DEVELOPMENT_HTTP" => "true",
         "LITEBACKUP_API_KEY" => "", "LITEBACKUP_SESSION" => ""
       )
       @clients = []
@@ -169,7 +170,7 @@ class IntegrationTest < Minitest::Test
   include Integration
 
   def setup
-    skip("set LITEBACKUP_INTEGRATION=1 and LITEBACKUP_PATH") unless Integration::ENABLED
+    skip("set LITEBACKUP_INTEGRATION=true and LITEBACKUP_PATH") unless Integration::ENABLED
     @server = DevelopmentServer.new
   end
 

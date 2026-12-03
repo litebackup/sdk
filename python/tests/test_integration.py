@@ -1,4 +1,4 @@
-"""Against a real server and daemons. Set LITEBACKUP_INTEGRATION=1 and LITEBACKUP_PATH."""
+"""Against a real server and daemons. Set LITEBACKUP_INTEGRATION=true and LITEBACKUP_PATH."""
 
 from __future__ import annotations
 
@@ -22,8 +22,8 @@ from litebackup.integrations import aiosqlite as aiosqlite_support
 from litebackup.integrations import sqlite3 as sqlite3_support
 
 pytestmark = pytest.mark.skipif(
-    os.environ.get("LITEBACKUP_INTEGRATION") != "1" or not os.environ.get("LITEBACKUP_PATH"),
-    reason="set LITEBACKUP_INTEGRATION=1 and LITEBACKUP_PATH",
+    os.environ.get("LITEBACKUP_INTEGRATION") not in ("true", "1") or not os.environ.get("LITEBACKUP_PATH"),
+    reason="set LITEBACKUP_INTEGRATION=true and LITEBACKUP_PATH",
 )
 SDK_ROOT = Path(__file__).resolve().parents[2]
 
@@ -43,6 +43,7 @@ class DevelopmentServer:
             **os.environ,
             "XDG_RUNTIME_DIR": os.path.join(self.directory, "run"),
             "XDG_STATE_HOME": os.path.join(self.directory, "state"),
+            "LITEBACKUP_DEVELOPMENT_HTTP": "true",
             "LITEBACKUP_API_KEY": "",
             "LITEBACKUP_SESSION": "",
         }

@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.18.0
+
+- **Changed.** Run the 1.18.0 daemon with any SDK to require TLS 1.3 with hybrid key exchange. Set `LITEBACKUP_DEVELOPMENT_HTTP=true` to connect to a plaintext development server.
+
 ## 1.17.0
 
 - **Server durability.** After committing a write, use sync with server durability to wait for a recoverable copy on the server. A timeout leaves durability unknown, and you can retry the wait.

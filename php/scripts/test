@@ -99,7 +99,7 @@ for PHP_VERSION in "${SELECTED_PHP_VERSIONS[@]}"; do
         DOCKER_MOUNTS+=(--volume "${LITEBACKUP_PATH}:${LITEBACKUP_PATH}:ro")
         DOCKER_ENVIRONMENT+=(
             --env "LITEBACKUP_PATH=${LITEBACKUP_PATH}"
-            --env LITEBACKUP_INTEGRATION=1
+            --env LITEBACKUP_INTEGRATION=true
         )
     fi
     INSTALL_STEP="composer install --no-interaction --no-progress --quiet"

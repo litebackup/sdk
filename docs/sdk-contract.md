@@ -384,6 +384,12 @@ every SDK and the daemon say in the same words. White space around the
 value, as Unicode defines white space, is ignored, and an empty value is
 none.
 
+All six SDKs use the daemon for network traffic to the backup server. A 1.18.0
+daemon requires verified TLS 1.3 with hybrid key exchange. To use an explicit
+`http://` address on an isolated development network, pass
+`LITEBACKUP_DEVELOPMENT_HTTP=true` in the daemon environment. The credential
+fixtures set `development_http` for these cases.
+
 The SDK passes the credential to `litebackup launch` and to foreground
 backups as `LITEBACKUP_API_KEY`. The daemon decides when it starts:
 

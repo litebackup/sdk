@@ -23,5 +23,5 @@ DATABASES = {
 LITEBACKUP = {
     "databases": {"default": {"name": "example/db.sqlite3"}},
     # Tests and image builds run without the daemon.
-    "enabled": os.environ.get("LITEBACKUP_ENABLED", "1") == "1",
+    "enabled": os.environ.get("LITEBACKUP_ENABLED", "true") in ("true", "1"),
 }

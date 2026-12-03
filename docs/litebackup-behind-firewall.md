@@ -17,7 +17,7 @@ docker load -i litebackup-server-VERSION-linux-amd64.tar
 docker tag ghcr.io/litebackup/server:VERSION-amd64 ghcr.io/litebackup/server:VERSION
 ```
 
-Replace `VERSION` with the release, such as `1.17.0`, here and in the
+Replace `VERSION` with the release, such as `1.18.0`, here and in the
 examples below.
 
 ## Get a license
@@ -102,9 +102,17 @@ backup.example.com {
 Caddy sends X-Forwarded-For on its own. Raise the proxy's timeouts to 15
 minutes, because syncs and waiting polls hold requests open. With HAProxy,
 use `proto h2` on the server line and `option forwardfor`, or it sends no
-client address. A plain `http://` URL works, for a closed lab network, but
-every console page then warns that passwords and keys cross the network
-unencrypted.
+client address.
+
+Backup clients verify the proxy's certificate and require TLS 1.3 with
+X25519MLKEM768, SecP256r1MLKEM768, or SecP384r1MLKEM1024. The shipped
+Caddy image supports X25519MLKEM768. If the proxy uses a private CA,
+install its root certificate on each client machine before joining.
+
+For a closed development network with a plain `http://` server URL, set
+`LITEBACKUP_DEVELOPMENT_HTTP=true` in each backup client process. Join tokens,
+API keys, and database pages then cross that network unencrypted. The
+console also warns when passwords and keys travel over HTTP.
 
 ## Set it up
 

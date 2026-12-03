@@ -42,16 +42,17 @@ type developmentServer struct {
 }
 
 // startDevelopmentServer runs a local server, adds a local bucket, and
-// completes setup. It skips unless LITEBACKUP_INTEGRATION=1 and
+// completes setup. It skips unless LITEBACKUP_INTEGRATION=true and
 // LITEBACKUP_PATH names the binary.
 func startDevelopmentServer(t *testing.T) *developmentServer {
 	t.Helper()
-	if os.Getenv("LITEBACKUP_INTEGRATION") != "1" {
-		t.Skip("set LITEBACKUP_INTEGRATION=1 and LITEBACKUP_PATH")
+	integration := os.Getenv("LITEBACKUP_INTEGRATION")
+	if integration != "true" && integration != "1" {
+		t.Skip("set LITEBACKUP_INTEGRATION=true and LITEBACKUP_PATH")
 	}
 	binary := os.Getenv(BinaryPathEnvironment)
 	if binary == "" {
-		t.Fatal("LITEBACKUP_INTEGRATION=1 needs LITEBACKUP_PATH")
+		t.Fatal("LITEBACKUP_INTEGRATION=true needs LITEBACKUP_PATH")
 	}
 	if _, err := exec.LookPath("sqlite3"); err != nil {
 		t.Fatal("the integration test writes databases with the sqlite3 command")
@@ -71,6 +72,7 @@ func startDevelopmentServer(t *testing.T) *developmentServer {
 	// Every daemon this test starts keeps its sockets and state here.
 	t.Setenv("XDG_RUNTIME_DIR", filepath.Join(directory, "run"))
 	t.Setenv("XDG_STATE_HOME", filepath.Join(directory, "state"))
+	t.Setenv("LITEBACKUP_DEVELOPMENT_HTTP", "true")
 	t.Setenv(APIKeyEnvironment, "")
 	t.Setenv(SessionEnvironment, "")
 

@@ -16,7 +16,8 @@ import { SessionCleanup } from "./support/session-cleanup.js";
 
 const execFileAsync = promisify(execFile);
 const binary = process.env.LITEBACKUP_PATH;
-const skip = process.env.LITEBACKUP_INTEGRATION === "1" && binary ? false : "set LITEBACKUP_INTEGRATION=1 and LITEBACKUP_PATH";
+const integration = process.env.LITEBACKUP_INTEGRATION;
+const skip = (integration === "true" || integration === "1") && binary ? false : "set LITEBACKUP_INTEGRATION=true and LITEBACKUP_PATH";
 
 /** Returns a loopback port nothing listens on. */
 function freePort(): Promise<number> {
@@ -127,6 +128,7 @@ class DevelopmentServer {
     // Every daemon this test starts keeps its sockets and state here.
     process.env.XDG_RUNTIME_DIR = join(directory, "run");
     process.env.XDG_STATE_HOME = join(directory, "state");
+    process.env.LITEBACKUP_DEVELOPMENT_HTTP = "true";
     delete process.env.LITEBACKUP_API_KEY;
     delete process.env.LITEBACKUP_SESSION;
     t.after(async () => {

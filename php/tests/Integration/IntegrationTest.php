@@ -18,7 +18,7 @@ use SplFileInfo;
 use Throwable;
 
 /**
- * Against a real server and daemons: set LITEBACKUP_INTEGRATION=1 and
+ * Against a real server and daemons: set LITEBACKUP_INTEGRATION=true and
  * LITEBACKUP_PATH to a static litebackup binary from scripts/build, as
  * scripts/test --integration does. The server runs --development with a
  * local bucket, as the Python, Go, TypeScript, and Ruby suites use.
@@ -39,8 +39,8 @@ final class IntegrationTest extends TestCase
 
     protected function setUp(): void
     {
-        if (getenv('LITEBACKUP_INTEGRATION') !== '1' || (string) getenv('LITEBACKUP_PATH') === '') {
-            self::markTestSkipped('set LITEBACKUP_INTEGRATION=1 and LITEBACKUP_PATH');
+        if (!in_array(getenv('LITEBACKUP_INTEGRATION'), ['true', '1'], true) || (string) getenv('LITEBACKUP_PATH') === '') {
+            self::markTestSkipped('set LITEBACKUP_INTEGRATION=true and LITEBACKUP_PATH');
         }
         $this->binary = (string) getenv('LITEBACKUP_PATH');
         $this->directory = sys_get_temp_dir() . '/lbph' . bin2hex(random_bytes(3));
@@ -58,6 +58,7 @@ final class IntegrationTest extends TestCase
         $this->environment = array_merge($environment, [
             'XDG_RUNTIME_DIR' => $this->directory . '/run',
             'XDG_STATE_HOME' => $this->directory . '/state',
+            'LITEBACKUP_DEVELOPMENT_HTTP' => 'true',
             'LITEBACKUP_API_KEY' => '',
             'LITEBACKUP_SESSION' => '',
         ]);
@@ -159,9 +160,10 @@ final class IntegrationTest extends TestCase
     /** Stops a session's daemon with SIGKILL, so its lease runs out on the server. */
     private function kill(string $name): void
     {
-        foreach ($this->pids('/daemon --session ' . preg_quote($this->session($name), '/') . '$/') as $pid) {
-            posix_kill($pid, SIGKILL);
-        }
+        $command = $this->binary . ' daemon --session ' . $this->session($name);
+        $pids = $this->pids('/^' . preg_quote($command, '/') . '(?: |$)/');
+        self::assertCount(1, $pids, 'expected one daemon for the test session');
+        self::assertTrue(posix_kill($pids[0], SIGKILL));
     }
 
     private function path(string ...$elements): string
@@ -389,11 +391,17 @@ final class IntegrationTest extends TestCase
             self::assertSame('conflict', $error->errorCode);
         }
         self::eventually(60, function () use ($restarted, $firstPath): void {
-            $denied = array_filter(
-                $restarted->events->page(limit: 10_000)->events,
-                static fn($event): bool => $event->type === 'denied' && $event->name === 'shared.db' && $event->path === $firstPath,
-            );
-            self::assertNotSame([], $denied, 'no denied event naming the file yet');
+            $cursor = null;
+            do {
+                $page = $restarted->events->page(limit: 1000, cursor: $cursor);
+                foreach ($page->events as $event) {
+                    if ($event->type === 'denied' && $event->name === 'shared.db' && $event->path === $firstPath) {
+                        return;
+                    }
+                }
+                $cursor = $page->nextCursor;
+            } while ($cursor !== null && $cursor !== '');
+            self::fail('no denied event naming the file yet');
         });
         self::assertSame(8, self::countItems($firstPath));
         $secondFailover->follow(1.5);

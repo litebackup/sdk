@@ -2,7 +2,7 @@
 
 require "rake/testtask"
 
-# The unit and contract tests; integration_test.rb runs only with LITEBACKUP_INTEGRATION=1.
+# The unit and contract tests; integration_test.rb runs only with LITEBACKUP_INTEGRATION=true.
 Rake::TestTask.new(:test) do |task|
   task.libs << "lib" << "test"
   task.test_files = FileList["test/**/*_test.rb"]

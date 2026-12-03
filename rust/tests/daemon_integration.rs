@@ -1,4 +1,4 @@
-//! Against a real server and daemons: set `LITEBACKUP_INTEGRATION=1` and
+//! Against a real server and daemons: set `LITEBACKUP_INTEGRATION=true` and
 //! `LITEBACKUP_PATH` to a static litebackup binary from `scripts/build`, as
 //! `scripts/test --integration` does. The server runs `--development` with a
 //! local bucket, as the Python, Go, TypeScript, Ruby, and PHP suites use.
@@ -37,7 +37,7 @@ impl Server {
     /// Starts a server, or returns `None` outside an integration run.
     async fn start() -> Option<Self> {
         let binary = std::env::var("LITEBACKUP_PATH").ok().filter(|path| !path.is_empty())?;
-        if std::env::var("LITEBACKUP_INTEGRATION").as_deref() != Ok("1") {
+        if !matches!(std::env::var("LITEBACKUP_INTEGRATION").as_deref(), Ok("true" | "1")) {
             return None;
         }
         let directory = tempfile::Builder::new().prefix("lbrs").tempdir().unwrap();
@@ -50,13 +50,20 @@ impl Server {
         let root = directory.path().display().to_string();
         let mut environment: Vec<(String, String)> = std::env::vars()
             .filter(|(variable, _)| {
-                !["XDG_RUNTIME_DIR", "XDG_STATE_HOME", "LITEBACKUP_API_KEY", "LITEBACKUP_SESSION"]
-                    .contains(&variable.as_str())
+                ![
+                    "XDG_RUNTIME_DIR",
+                    "XDG_STATE_HOME",
+                    "LITEBACKUP_API_KEY",
+                    "LITEBACKUP_SESSION",
+                    "LITEBACKUP_DEVELOPMENT_HTTP",
+                ]
+                .contains(&variable.as_str())
             })
             .collect();
         environment.extend([
             ("XDG_RUNTIME_DIR".to_owned(), format!("{root}/run")),
             ("XDG_STATE_HOME".to_owned(), format!("{root}/state")),
+            ("LITEBACKUP_DEVELOPMENT_HTTP".to_owned(), "true".to_owned()),
             ("LITEBACKUP_API_KEY".to_owned(), String::new()),
             ("LITEBACKUP_SESSION".to_owned(), String::new()),
         ]);
@@ -274,7 +281,7 @@ fn count_items(path: &Path) -> i64 {
 #[tokio::test(flavor = "multi_thread")]
 async fn backs_up_registers_again_restores_replicates_acquires_and_releases() {
     let Some(mut server) = Server::start().await else {
-        eprintln!("skipping: set LITEBACKUP_INTEGRATION=1 and LITEBACKUP_PATH");
+        eprintln!("skipping: set LITEBACKUP_INTEGRATION=true and LITEBACKUP_PATH");
         return;
     };
     let web1 = server.connect("web-1").await;
@@ -360,7 +367,7 @@ async fn backs_up_registers_again_restores_replicates_acquires_and_releases() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_pool_lease_writes_rolls_back_what_it_did_not_commit_and_offloads_on_release() {
     let Some(mut server) = Server::start().await else {
-        eprintln!("skipping: set LITEBACKUP_INTEGRATION=1 and LITEBACKUP_PATH");
+        eprintln!("skipping: set LITEBACKUP_INTEGRATION=true and LITEBACKUP_PATH");
         return;
     };
     let worker = server.connect("worker").await;
@@ -414,7 +421,7 @@ impl Adapter for FirstCloseFails {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_failed_close_leaves_the_database_acquired_until_release() {
     let Some(mut server) = Server::start().await else {
-        eprintln!("skipping: set LITEBACKUP_INTEGRATION=1 and LITEBACKUP_PATH");
+        eprintln!("skipping: set LITEBACKUP_INTEGRATION=true and LITEBACKUP_PATH");
         return;
     };
     let worker = server.connect("close").await;
@@ -442,7 +449,7 @@ async fn a_failed_close_leaves_the_database_acquired_until_release() {
 #[tokio::test(flavor = "multi_thread")]
 async fn fails_over_and_denies_the_old_origins_diverged_file() {
     let Some(mut server) = Server::start().await else {
-        eprintln!("skipping: set LITEBACKUP_INTEGRATION=1 and LITEBACKUP_PATH");
+        eprintln!("skipping: set LITEBACKUP_INTEGRATION=true and LITEBACKUP_PATH");
         return;
     };
     let first = server.connect("first").await;
