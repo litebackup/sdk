@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.20.0
+
+- **No changes.** Published with litebackup client 1.20.0; works with client 1.19.0 or later.
+
 ## 1.19.0
 
 - **Startup and shutdown.** Framework integrations take `acquire` to acquire databases before the app opens them and `drain_on_shutdown` to drain when the app stops; Go and TypeScript have `Lifecycle` with `Start` and `Shutdown`, and Rust has `startup::start` and `startup::shutdown`.
