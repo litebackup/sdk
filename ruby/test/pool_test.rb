@@ -158,16 +158,16 @@ class PoolTest < Minitest::Test
 
   # break, next, and a return out of the block leave work unfinished: they
   # never offload, and never wait for durability.
-  def test_a_block_left_early_never_offloads
+  def test_a_block_left_before_its_end_never_offloads
     daemon = lease_daemon(acquired_status(path))
     with_pool(daemon) do |pool|
       broken = pool.lease(LEASED_NAME, path: path, offload: true, durability: "server") { break :left }
       assert_equal(:left, broken)
       pool.release(LEASED_NAME)
-      returned_early = lambda do
+      returned_from_block = lambda do
         pool.lease(LEASED_NAME, path: path, offload: true, durability: "server") { return :returned }
       end
-      assert_equal(:returned, returned_early.call)
+      assert_equal(:returned, returned_from_block.call)
       pool.release(LEASED_NAME)
       # next ends the block normally, with its value, so it counts as finished.
       assert_equal(:next, pool.lease(LEASED_NAME, path: path, offload: true) { next :next })

@@ -44,7 +44,7 @@ test("sends the SDK version, converts answers to camelCase, and maps errors", as
   for (const request of daemon.requests) {
     assert.equal(request.headers["litebackup-sdk-version"], `typescript/${sdkVersion}`);
   }
-  assert.equal(sdkVersion, "1.21.2");
+  assert.equal(sdkVersion, "1.21.3");
 });
 
 test("a GET that finds its connection closed is sent once more on a new one", async (t) => {
@@ -1057,10 +1057,10 @@ test("a stopped foreground backup settles even when a process it started holds i
 test("a foreground backup settles when the CLI exits while a process it started holds its output open", { timeout: 10_000 }, async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "lb-deadline-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
-  const early = join(directory, "early");
-  await writeFile(early, "#!/bin/sh\nsleep 30 >&2 &\nexit 0\n", { mode: 0o755 });
+  const exitingCli = join(directory, "exiting-cli");
+  await writeFile(exitingCli, "#!/bin/sh\nsleep 30 >&2 &\nexit 0\n", { mode: 0o755 });
   const started = Date.now();
-  await foregroundBackup(join(directory, "main.db"), { timeout: 50 }, { PATH: process.env.PATH }, "unit", early, { graceMillis: 100, killAfterMillis: 100, drainMillis: 100 });
+  await foregroundBackup(join(directory, "main.db"), { timeout: 50 }, { PATH: process.env.PATH }, "unit", exitingCli, { graceMillis: 100, killAfterMillis: 100, drainMillis: 100 });
   assert.ok(Date.now() - started < 5_000);
 });
 
