@@ -1,1 +1,1 @@
-litebackup[django]==1.21.0
+litebackup[django]==1.21.1

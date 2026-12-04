@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.21.1
+
+- **No changes.** Published with litebackup client 1.21.1; works with client 1.19.0 or later.
+
 ## 1.21.0
 
 - **No changes.** Published with litebackup client 1.21.0; works with client 1.19.0 or later.
