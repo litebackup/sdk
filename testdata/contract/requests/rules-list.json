@@ -20,7 +20,8 @@
         "maximum_local_databases": 0,
         "offload_durability": "server",
         "offload_rollback_journal": false,
-        "failover": false
+        "failover": false,
+        "latency_millis": null
       }
     ],
     "next_cursor": null

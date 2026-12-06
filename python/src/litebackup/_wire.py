@@ -45,6 +45,8 @@ WriteProtection = Literal["lock", "detect", "none"]
 DatabaseRole = Literal["origin", "replica"]
 DatabaseState = Literal["pending", "syncing", "retrying", "synced", "waiting", "offloading", "offloaded", "stopped", "conflicted", "error"]
 DURABILITY_SERVER: Final[Durability] = "server"
+#: The longest backup latency a rule may set: a day.
+MAXIMUM_LATENCY_SECONDS: Final = 86_400
 DURABILITY_CLOUD: Final[Durability] = "cloud"
 ROLE_ORIGIN: Final[DatabaseRole] = "origin"
 STATE_OFFLOADED: Final[DatabaseState] = "offloaded"
@@ -248,13 +250,8 @@ def database(name: str) -> Call[models.DatabaseStatus]:
     return Call("GET", "/v1/databases/status", {"name": name}, decode=model(models.DatabaseStatus))
 
 
-def sync(name: str, durability: Literal["server"] | None = None) -> Call[models.DatabaseStatus]:
-    body = {"name": name}
-    if durability is not None:
-        if durability != DURABILITY_SERVER:
-            raise invalid_argument("sync durability must be server")
-        body["durability"] = durability
-    return Call("POST", "/v1/databases/sync", body=body, decode=model(models.DatabaseStatus))
+def sync(name: str) -> Call[models.DatabaseStatus]:
+    return Call("POST", "/v1/databases/sync", body={"name": name}, decode=model(models.DatabaseStatus))
 
 
 def offload_durability_choice(durability: Durability | None) -> Durability | None:
@@ -369,11 +366,15 @@ def start_backup(
     maximum_local_databases: int | None = None,
     offload_durability: Durability = "server",
     offload_rollback_journal: bool = False,
+    latency: Duration | None = None,
 ) -> Call[models.BackupRule]:
     if source == "" or source is None:
         raise invalid_argument("backup needs a path")
     if name and prefix:
         raise invalid_argument("choose a name or a prefix")
+    latency_seconds = seconds(latency, "the backup latency")
+    if latency_seconds is not None and latency_seconds > MAXIMUM_LATENCY_SECONDS:
+        raise invalid_argument("a backup latency must be at most 24 hours")
     body = _body(
         path=absolute_path(source),
         name=name,
@@ -382,6 +383,7 @@ def start_backup(
         maximum_local_databases=maximum_local_databases or None,
         offload_durability=offload_durability_choice(offload_durability),
         offload_rollback_journal=offload_rollback_journal,
+        latency_millis=millis(latency_seconds),
     )
     return Call("POST", "/v1/backup-rules/start", body=body, decode=model(models.BackupRule))
 

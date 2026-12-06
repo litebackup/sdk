@@ -38,6 +38,16 @@ function changesRole(type: Event["type"]): boolean {
   return type === "role_changed" || type === "draining" || type === "denied";
 }
 
+/** The role a status read reports: unknown while the daemon drains the origin, as after a draining event, and while the failover's file is refused (conflicted), as after a denied event. */
+function statusRole(database: DatabaseStatus): FailoverRole {
+  return database.draining || database.state === "conflicted" ? roleUnknown : database.role;
+}
+
+/** The role a failover start reports: unknown when its database status would make a status read report it, as while the daemon still has to confirm the write lock, otherwise the role the start answered. */
+function startRole(status: FailoverStatus): FailoverRole {
+  return statusRole(status.database) === roleUnknown ? roleUnknown : status.role;
+}
+
 /**
  * How long a failover's long-poll waits, and the longest it keeps reporting a
  * role the daemon has not confirmed: 15 s, the default client heartbeat
@@ -114,7 +124,7 @@ export class Failover {
     this.status = status;
     this.name = status.name;
     this.path = status.path;
-    this.role = status.role;
+    this.role = startRole(status);
   }
 
   /** @internal */
@@ -317,9 +327,7 @@ export class Failover {
       progress.confirmed = performance.now();
       progress.roleReadPending = false;
       if (!this.controller.signal.aborted) {
-        // A drain says the role is unknown, as its draining event does, and
-        // so does a refused file, as its denied event does.
-        this.changeRole(database.draining || database.state === "conflicted" ? roleUnknown : database.role);
+        this.changeRole(statusRole(database));
       }
       return;
     }

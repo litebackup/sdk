@@ -48,6 +48,12 @@ def _status_role(status: models.DatabaseStatus) -> str:
     return ROLE_UNKNOWN if status.draining or status.state == "conflicted" else status.role
 
 
+def _start_role(status: models.Failover) -> str:
+    """The role a failover start reports: unknown when its database status would make a status read report it,
+    as while the daemon still has to confirm the write lock, otherwise the role the start answered."""
+    return ROLE_UNKNOWN if _status_role(status.database) == ROLE_UNKNOWN else status.role
+
+
 # Error codes the event reading never retries: they end following. An expired cursor is not one: a failover resumes at the log's end.
 FATAL_ERROR_CODES = (ErrorCode.SDK_UNSUPPORTED, ErrorCode.CLOSED, ErrorCode.CANCELLED, ErrorCode.INVALID_ARGUMENT)
 
@@ -86,7 +92,7 @@ class _FailoverState:
         self.status = status
         self.name = status.name
         self.path = status.path
-        self.role: str = status.role
+        self.role: str = _start_role(status)
         self._event_wait = FAILOVER_EVENT_WAIT_SECONDS
         self._confirmation_limit = ROLE_CONFIRMATION_LIMIT_SECONDS
         self._on_role_change = on_role_change

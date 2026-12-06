@@ -548,7 +548,7 @@ export class Pool<DB> {
 
   /** Syncs the database now and resolves once the server, or the bucket with cloud, holds the version the sync reached. */
   async #waitDurable(name: string, durability: Durability, signal: AbortSignal | undefined): Promise<void> {
-    let status = await this.#client.databases.sync(name, { durability: Durabilities.server, signal });
+    let status = await this.#client.databases.sync(name, { signal });
     if (durability !== Durabilities.cloud) return;
     const target = status.syncedServer?.version ?? 0;
     while ((status.syncedCloud?.version ?? 0) < target) {

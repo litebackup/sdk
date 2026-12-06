@@ -356,21 +356,6 @@ func (e ShutdownRequestDurability) Valid() bool {
 	}
 }
 
-// Defines values for SyncRequestDurability.
-const (
-	SyncRequestDurabilityServer SyncRequestDurability = "server"
-)
-
-// Valid indicates whether the value is a known member of the SyncRequestDurability enum.
-func (e SyncRequestDurability) Valid() bool {
-	switch e {
-	case SyncRequestDurabilityServer:
-		return true
-	default:
-		return false
-	}
-}
-
 // AcquireRequest defines model for AcquireRequest.
 type AcquireRequest struct {
 	// DiscardLocal replace a local file that diverged from the server head with the head, discarding its writes the head lacks; without it such a file is refused with 409 conflict and left untouched
@@ -435,6 +420,9 @@ type BackupRequest struct {
 	// Exclude File or directory patterns to skip, absolute or relative to the fixed directory of the source. ** matches zero or more components.
 	Exclude []string `json:"exclude,omitempty,omitzero"`
 
+	// LatencyMillis how long a change to the rule's databases may wait before the daemon sends it to the server, from 1 millisecond to a day; omitted uses the server's backup latency
+	LatencyMillis int64 `json:"latency_millis,omitempty,omitzero"`
+
 	// MaximumLocalDatabases when positive, offload the least recently changed idle databases past this count once offload_durability holds them
 	MaximumLocalDatabases int64 `json:"maximum_local_databases,omitempty,omitzero"`
 
@@ -461,10 +449,13 @@ type BackupRequestWatch string
 // BackupRule defines model for BackupRule.
 type BackupRule struct {
 	// Exclude File or directory patterns to skip, absolute or relative to the fixed directory of the source. ** matches zero or more components.
-	Exclude               []string `json:"exclude,omitempty,omitzero"`
-	Failover              bool     `json:"failover"`
-	ID                    string   `json:"id"`
-	MaximumLocalDatabases int64    `json:"maximum_local_databases"`
+	Exclude  []string `json:"exclude,omitempty,omitzero"`
+	Failover bool     `json:"failover"`
+	ID       string   `json:"id"`
+
+	// LatencyMillis the rule's own backup latency, or null when it uses the server's
+	LatencyMillis         *int64 `json:"latency_millis"`
+	MaximumLocalDatabases int64  `json:"maximum_local_databases"`
 
 	// Name the resolved remote name for a single file, or empty for a directory or glob
 	Name string `json:"name"`
@@ -497,7 +488,10 @@ type DatabaseStatus struct {
 
 	// FullScanReason why the newest sync read every page; null when it did not
 	FullScanReason *string `json:"full_scan_reason"`
-	HintMisses     int64   `json:"hint_misses"`
+
+	// FullScans the syncs and checks that read every page of this database in this client session, by reason, empty when there were none. Null unless the request set include_full_scans, and from a daemon before 1.22, which does not count them; an SDK reads it as null when absent
+	FullScans  *[]FullScanCount `json:"full_scans"`
+	HintMisses int64            `json:"hint_misses"`
 
 	// JournalMode wal, rollback, or unknown before the first scan. A full scan of a rollback-journal database holds a read lock that blocks the app's writers until it ends, so it runs at full speed rather than at --scan-bytes-per-second, and the first scan past 256 MB records a rollback_scan event with its duration. Switch such a database to WAL mode (PRAGMA journal_mode = WAL), where scans never block writers; Litebackup never changes the journal mode itself.
 	JournalMode  string `json:"journal_mode"`
@@ -626,6 +620,19 @@ type FailoverRequest struct {
 
 	// TimeoutMillis bound on the first download of a replica
 	TimeoutMillis int64 `json:"timeout_millis,omitempty,omitzero"`
+}
+
+// FullScanCount the full scans of one database for one reason in this client session
+type FullScanCount struct {
+	// Bytes the pages read times the page size, summed over the scans
+	Bytes int64 `json:"bytes"`
+	Count int64 `json:"count"`
+
+	// Reason why every page was read, such as first_sync, verify, hints_lost, hints_lost_in_background, staged_resume, head_match, file_replaced, or unchanged_check; a reason this list does not name may appear
+	Reason string `json:"reason"`
+
+	// Scanned when the newest of these scans ended
+	Scanned time.Time `json:"scanned"`
 }
 
 // OffloadRequest defines model for OffloadRequest.
@@ -798,9 +805,12 @@ type Status struct {
 
 	// OpenFileLimit The soft limit on open files the daemon runs with. Each active backup holds about four, and the daemon lowers its default number of active backups to fit.
 	OpenFileLimit *int64 `json:"open_file_limit"`
-	Server        string `json:"server"`
-	Session       string `json:"session"`
-	SessionID     string `json:"session_id"`
+
+	// Paused why the client does no work with the server, such as a server that needs a newer client protocol, or one this client session has not reached; local changes stay pending, and the client resumes on its own once the server answers with a protocol it shares. Null while it is not paused
+	Paused    *string `json:"paused"`
+	Server    string  `json:"server"`
+	Session   string  `json:"session"`
+	SessionID string  `json:"session_id"`
 
 	// UnreadablePaths the paths a backup rule cannot read, most recent first; the events API has the history
 	UnreadablePaths []Event `json:"unreadable_paths"`
@@ -846,13 +856,8 @@ type StopReplicaRequest struct {
 
 // SyncRequest defines model for SyncRequest.
 type SyncRequest struct {
-	// Durability wait for a fresh origin capture confirmed by the server
-	Durability SyncRequestDurability `json:"durability,omitempty,omitzero"`
-	Name       string                `json:"name"`
+	Name string `json:"name"`
 }
-
-// SyncRequestDurability wait for a fresh origin capture confirmed by the server
-type SyncRequestDurability string
 
 // SyncedState A version the server acknowledged. Clients decide what durability is enough.
 type SyncedState struct {

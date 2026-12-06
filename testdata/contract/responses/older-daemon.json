@@ -1,0 +1,98 @@
+{
+  "description": "Answers of a 1.21 daemon, which leaves out the fields 1.22 added: Status.paused and DatabaseStatus.full_scans. An SDK reads both as null.",
+  "status": {
+    "next": null,
+    "session": "default",
+    "server": "https://litebackup.example",
+    "client_version": "1.21.3",
+    "session_id": "s",
+    "lease_expires": null,
+    "watch": "inotify",
+    "open_file_limit": null,
+    "unreadable_paths": [],
+    "databases": [
+      {
+        "name": "app.sqlite",
+        "path": "/data/app.sqlite",
+        "role": "origin",
+        "state": "pending",
+        "acquired": false,
+        "failover": false,
+        "backup_rule_id": null,
+        "local_changed": false,
+        "synced_server": {
+          "version": 0,
+          "state_digest": "0000000000000000",
+          "time": null
+        },
+        "synced_cloud": {
+          "version": 0,
+          "archived": null
+        },
+        "journal_mode": "",
+        "page_count": 0,
+        "sync_count": 0,
+        "hint_misses": 0,
+        "full_scan_reason": null,
+        "writer_machine_label": null,
+        "error": null,
+        "failed": null,
+        "syncing": null,
+        "retrying": null,
+        "synced": null,
+        "pending": null,
+        "released": null,
+        "offloaded": null,
+        "next_retry": null,
+        "draining": null,
+        "machine_label": null,
+        "maintenance": null,
+        "offload_on_release": null,
+        "offload_durability": null
+      }
+    ]
+  },
+  "database_status": {
+    "name": "app.sqlite",
+    "path": "/data/app.sqlite",
+    "role": "origin",
+    "state": "pending",
+    "acquired": false,
+    "failover": false,
+    "backup_rule_id": null,
+    "local_changed": false,
+    "synced_server": {
+      "version": 0,
+      "state_digest": "0000000000000000",
+      "time": null
+    },
+    "synced_cloud": {
+      "version": 0,
+      "archived": null
+    },
+    "journal_mode": "",
+    "page_count": 0,
+    "sync_count": 0,
+    "hint_misses": 0,
+    "full_scan_reason": null,
+    "writer_machine_label": null,
+    "error": null,
+    "failed": null,
+    "syncing": null,
+    "retrying": null,
+    "synced": null,
+    "pending": null,
+    "released": null,
+    "offloaded": null,
+    "next_retry": null,
+    "draining": null,
+    "machine_label": null,
+    "maintenance": null,
+    "offload_on_release": null,
+    "offload_durability": null
+  },
+  "expected": {
+    "paused": null,
+    "full_scans": null
+  }
+}

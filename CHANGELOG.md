@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.22.0
+
+- **Requirements.** Works with client 1.22.0 or later.
+- **Changed.** `sync(name)` always backs the database up now and returns once the server has it; it no longer takes a durability option, so remove `durability` from your sync calls. Leases, releases, offloads, and drains keep theirs.
+- **Backup latency.** `backups.start` takes a `latency` option, from 1 millisecond to a day, for how long a change may wait before it is backed up; without it the server's backup latency applies.
+- **Fixed.** A failover start reports the role `unknown`, not `origin`, while the daemon has not yet confirmed this machine's write lock, as after a pause, until a role change or role read says otherwise.
+- **Changed.** A database status's full-scan counts (`fullScans`, `full_scans`, `FullScans`) are null unless the status read asked for them.
+
 ## 1.21.3
 
 - **No changes.** Published with litebackup client 1.21.3; works with client 1.19.0 or later.

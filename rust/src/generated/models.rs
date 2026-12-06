@@ -5,8 +5,8 @@
 //! daemon leaves out or sends as null holds its type's default, so a newer
 //! daemon's answers keep decoding; a field of the wrong type is
 //! `invalid_response`. Optional and nullable fields are `Option`s, `None`
-//! when left out or null, lists are empty when left out, and enums are
-//! string newtypes, so values a newer daemon sends survive.
+//! when left out or null, lists are empty when left out unless nullable, and
+//! enums are string newtypes, so values a newer daemon sends survive.
 #![allow(clippy::doc_markdown, reason = "the descriptions are the spec's prose")]
 
 use std::borrow::Cow;
@@ -360,6 +360,27 @@ pub struct ArchivedVersion {
     pub archived: Option<jiff::Timestamp>,
 }
 
+/// The full scans of one database for one reason in this client session.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct FullScanCount {
+    /// Why every page was read, such as first_sync, verify, hints_lost, hints_lost_in_background,
+    /// staged_resume, head_match, file_replaced, or unchanged_check; a reason this list does not
+    /// name may appear.
+    #[serde(deserialize_with = "null_as_default")]
+    pub reason: String,
+    /// The daemon's `count`.
+    #[serde(deserialize_with = "null_as_default")]
+    pub count: i64,
+    /// The pages read times the page size, summed over the scans.
+    #[serde(deserialize_with = "null_as_default")]
+    pub bytes: i64,
+    /// When the newest of these scans ended.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scanned: Option<jiff::Timestamp>,
+}
+
 /// A `DatabaseStatus` the daemon answers with.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -486,6 +507,11 @@ pub struct DatabaseStatus {
     /// the database is not acquired.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub offload_durability: Option<Durability>,
+    /// The syncs and checks that read every page of this database in this client session, by
+    /// reason, empty when there were none. Null unless the request set include_full_scans, and from
+    /// a daemon before 1.22, which does not count them; an SDK reads it as null when absent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub full_scans: Option<Vec<FullScanCount>>,
 }
 
 /// A `Status` the daemon answers with.
@@ -518,6 +544,12 @@ pub struct Status {
     /// the daemon lowers its default number of active backups to fit.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub open_file_limit: Option<i64>,
+    /// Why the client does no work with the server, such as a server that needs a newer client
+    /// protocol, or one this client session has not reached; local changes stay pending, and the
+    /// client resumes on its own once the server answers with a protocol it shares. Null while it
+    /// is not paused.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub paused: Option<String>,
     /// The paths a backup rule cannot read, most recent first; the events API has the history.
     #[serde(deserialize_with = "null_as_default")]
     pub unreadable_paths: Vec<Event>,
@@ -562,6 +594,9 @@ pub struct BackupRule {
     /// The daemon's `failover`.
     #[serde(deserialize_with = "null_as_default")]
     pub failover: bool,
+    /// The rule's own backup latency, or null when it uses the server's.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub latency_millis: Option<i64>,
 }
 
 /// A `DatabaseStatusList` the daemon answers with.

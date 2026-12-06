@@ -60,7 +60,7 @@ export type DrainFailure = Camelize<Schemas["DrainFailure"]>;
 export type ShutdownResult = Camelize<Schemas["ShutdownResult"]>;
 
 /** The SDK version sent with every call. */
-export const sdkVersion = "1.21.3";
+export const sdkVersion = "1.22.0";
 
 /** The oldest daemon this SDK talks to; connecting to an older one fails with daemon_unsupported. */
 export const minimumDaemonVersion = "1.19.0";

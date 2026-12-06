@@ -121,7 +121,7 @@ class DevelopmentServer {
     const log = openSync(join(directory, "server.log"), "a");
     const cleanup = new SessionCleanup();
     cleanup.register({ arguments: [binary!, "server", "run", "--development", "--data-directory", data] });
-    const child = spawn(binary!, ["server", "run", "--development", "--data-directory", data, "--listen-address", address, "--archive-delay", "1s", "--minimum-sync-interval", "0s", "--session-lease", "3s", "--session-heartbeat", "1s", "--health-address", "127.0.0.1:0"], { stdio: ["ignore", log, log] });
+    const child = spawn(binary!, ["server", "run", "--development", "--data-directory", data, "--listen-address", address, "--archive-delay", "1s", "--backup-latency", "100ms", "--session-lease", "3s", "--session-heartbeat", "1s", "--health-address", "127.0.0.1:0"], { stdio: ["ignore", log, log] });
     closeSync(log);
     const server = new DevelopmentServer(tag, directory, data, address, child, t.signal, cleanup);
     const saved = { ...process.env };
@@ -155,7 +155,7 @@ class DevelopmentServer {
     await eventually(30_000, () => server.joinToken("probe"));
     await server.admin("bucket", "create", "--provider", "s3", "--endpoint", `file://${join(directory, "bucket")}`, "--bucket", "bucket", "--name", "local");
     await server.admin("setup", "complete", "key_backup");
-    await server.admin("setup", "complete", "retention");
+    await server.admin("setup", "complete", "backups");
     return server;
   }
 

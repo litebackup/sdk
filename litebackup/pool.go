@@ -533,7 +533,7 @@ func (p *Pool[DB]) acquireLease(ctx context.Context, entry *poolEntry[DB], args 
 // waitDurable syncs the database now and returns once the server, or the
 // bucket with DurabilityCloud, holds the version the sync reached.
 func (p *Pool[DB]) waitDurable(ctx context.Context, name string, durability Durability) error {
-	database, err := p.client.Sync(ctx, name, &SyncArgs{Durability: DurabilityServer})
+	database, err := p.client.Sync(ctx, name)
 	if err != nil {
 		return err
 	}

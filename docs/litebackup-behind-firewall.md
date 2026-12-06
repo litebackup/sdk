@@ -17,7 +17,7 @@ docker load -i litebackup-server-VERSION-linux-amd64.tar
 docker tag ghcr.io/litebackup/server:VERSION-amd64 ghcr.io/litebackup/server:VERSION
 ```
 
-Replace `VERSION` with the release, such as `1.21.3`, here and in the
+Replace `VERSION` with the release, such as `1.22.0`, here and in the
 examples below.
 
 ## Get a license

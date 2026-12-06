@@ -126,7 +126,7 @@ a `Stream`.
 | `databases.offload(name, { durability? })` | `databases.offload(name, durability=)` | `databases.offload(name, durability:)` | `databases->offload(name, durability:)` | `Offload(ctx, name, args)` | `databases().offload(name, options)` | A released file is removed once the server holds its last version, or once the bucket holds it with `durability: "cloud"` |
 | `databases.writer(name)` | `databases.writer(name)` | `databases.writer(name)` | `databases->writer(name)` | `Writer(ctx, name)` | `databases().writer(name)` | The writer's machine and lease |
 | `databases.get(name)` | `databases.get(name)` | `databases.get(name)` | `databases->get(name)` | `Database(ctx, name)` | `databases().get(name)` | One database's status |
-| `databases.sync(name, { durability: "server" })` | `databases.sync(name, durability="server")` | `databases.sync(name, durability: "server")` | `databases->sync(name, durability: Durability::SERVER)` | `Sync(ctx, name, &SyncArgs{Durability: DurabilityServer})` | `databases().sync_with_options(name, SyncOptions::default().durability(Durability::SERVER))` | After committing, wait for the server to acknowledge a fresh writer capture. The result includes its server version and state digest. Omit durability for ordinary sync. Rust also provides `databases().sync(name)`. |
+| `databases.sync(name)` | `databases.sync(name)` | `databases.sync(name)` | `databases->sync(name)` | `Sync(ctx, name)` | `databases().sync(name)` | The server acknowledged a capture of the file taken after the call, whatever the backup latency. The result includes its server version and state digest |
 | `databases.list()` / `page()` / `all()` | `databases.list()` / `page()` / `all()` | `databases.list()` / `page()` / `all()` | `databases->list()` / `page()` / `all()` | `Databases` / `DatabasesPage` / `AllDatabases` | `databases().list()` / `page(options)` / `all()` | Every database on this machine: all at once, a page (pass its `next_cursor` as `cursor` to continue), or one at a time |
 | `failovers.start(path, options?)` | `failovers.start(path, ...)` | `failovers.start(path, ...)` | `failovers->start(path, ...)` | `StartFailover(ctx, path, args)` | `failovers().start(path, options)` | This machine is the origin or holds a replica |
 | `events.watch(options?)` | `events.watch(...)` | `events.watch(...)` | `events->watch(...)` | `WatchEvents(ctx, args)` | `events().watch(options)` | Events as they happen; failed long-polls are retried, and `cursor_expired` ends the watch |
@@ -154,7 +154,8 @@ it is stopped (SIGTERM, then SIGKILL 15 seconds later) and fails with
 ## Confirming a sensitive write
 
 Commit the SQLite transaction, await sync on the database's writer, then report
-success. In this example, the SQLite connection uses autocommit and
+success. Sync ignores the backup latency: it backs the database up right away
+and returns once the server has it. In this example, the SQLite connection uses autocommit and
 `payments.operation_id` has a unique constraint. The insert commits when
 `run` returns.
 
@@ -165,7 +166,7 @@ import type { Litebackup } from "@litebackup/sdk";
 export async function savePayment(db: DatabaseSync, litebackup: Litebackup, operationId: string) {
   db.prepare("INSERT INTO payments (operation_id) VALUES (?) ON CONFLICT(operation_id) DO NOTHING")
     .run(operationId);
-  const { syncedServer } = await litebackup.databases.sync("payments.db", { durability: "server" });
+  const { syncedServer } = await litebackup.databases.sync("payments.db");
   return { version: syncedServer.version, digest: syncedServer.stateDigest };
 }
 ```
@@ -186,6 +187,7 @@ in the same SQLite transaction and reuse it on retry.
 | `maximumLocalDatabases` | `maximum_local_databases` | `maximum_local_databases:` | `maximumLocalDatabases:` | `MaximumLocalDatabases` | `maximum_local_databases()` | Continuous rules: offload idle files past this count once `offloadDurability` holds them |
 | `offloadDurability` | `offload_durability` | `offload_durability:` | `offloadDurability:` | `OffloadDurability` | `offload_durability()` | Continuous rules: what `maximumLocalDatabases` waits for, `server` (default: the server holds the last version) or `cloud` (the bucket holds it too) |
 | `offloadRollbackJournal` | `offload_rollback_journal` | `offload_rollback_journal:` | `offloadRollbackJournal:` | `OffloadRollbackJournal` | `offload_rollback_journal(true)` | Continuous rules: `maximumLocalDatabases` offloads rollback-journal databases too; set it only when nothing keeps them open while idle |
+| `latency` | `latency` | `latency:` | `latency:` | `Latency` | `latency()` | Continuous rules: the rule's backup latency, from 1 ms up to a day; the server's when omitted or 0. The rule returns it as `latencyMillis` (`latency_millis`, Go `LatencyMillis`), null when it uses the server's |
 | `durability` | `durability` | `durability:` | `durability:` | `Durability` | `OnceOptions::durability()` | `backups.once`: `server` (default) or `cloud` |
 | `timeout` | `timeout` | `timeout:` | `timeout:` | `Timeout` | `OnceOptions::timeout()` | `backups.once`: bounds the job |
 
@@ -201,6 +203,17 @@ in the same SQLite transaction and reuse it on retry.
 | `umask` | `umask` | `umask:` | `umask:` | `Umask` | `umask()` | File mode creation mask: a file the acquire creates gets 0666 less it; this process's umask when omitted. A copy the head replaces keeps its bits |
 | `discardLocal` | `discard_local` | `discard_local:` | `discardLocal:` | `DiscardLocal` | `discard_local(true)` | Replace a local file that diverged from the head with the head, discarding its writes the head lacks; without it such a file is refused with `conflict` and left untouched |
 | `existing: true` | `existing=True` | `existing: true` | `existing: true` | `Existing: true` | `existing(true)` | Refuse a database neither the server nor this machine has with `not_found`; without it the acquire creates it, an empty file at `path` |
+
+Every backed-up database has a backup latency: how long a change may wait
+before the daemon sends it to the server. The daemon sends at most one version
+per database per latency period. At 10 s, a busy database makes about six
+versions a minute, and a quiet one makes a version 10 s after its first write.
+The server sets the default (10 s); a backup rule can set its own, from 1 ms up
+to a day. `sync()` ignores latency: it backs the database up right away and
+returns once the server has it. Durations are written as each SDK writes them
+elsewhere: milliseconds or a string such as `"250ms"` in TypeScript, seconds or
+a `timedelta` in Python, seconds in Ruby and PHP, and a `Duration` in Go and
+Rust.
 
 Release takes `durability` (`server` or `cloud`), `offload`, and `timeout`, which
 bounds waiting for every connection to close and for `durability`. With `offload`
@@ -315,7 +328,7 @@ try {
 | `sdk_unsupported` | daemon | This SDK is older than the daemon accepts |
 | `cursor_expired` | daemon | An events cursor is older than the oldest event kept (status 410); a watch ends with it, a failover resumes at the log's end |
 | `changed` | daemon | The local file changed under an offload or an acquire (status 409): written after its last sync, never synced, or written again while an acquire put the head in its place; acquire it so the write syncs, or retry once the app stops writing |
-| `not_durable` | daemon | A server-durability sync could not confirm a fresh writer capture (409). An offload refused because the chosen durability does not hold the synced version yet (status 409): the server does not, or with `durability: "cloud"` the bucket does not; retry once it does, or release with `offload` and the same `wait`, which removes the file on a later pass |
+| `not_durable` | daemon | A sync could not confirm a fresh writer capture (409). An offload refused because the chosen durability does not hold the synced version yet (status 409): the server does not, or with `durability: "cloud"` the bucket does not; retry once it does, or release with `offload` and the same `wait`, which removes the file on a later pass |
 | `conflict` | daemon | The local file differs from the server head and continues no head this machine synced, and was left untouched (status 409): a sync, an acquire, a revert, or a failover refused it, and the message names the file; acquire with `discardLocal` to replace it with the head, restore the head to another path, or back the file up under another name |
 | `lock_lost` | daemon | This copy's write lock was lost, taken by another machine or broken by an admin, so it is kept as conflicted with its file as it was and never synced again on its own, even when nobody wrote (status 409); an acquire resumes it while the head is still the version it last synced |
 | `file_exists`, `rule_exists`, `rule_database`, `lock_unavailable`, `not_found`, `still_open`, `busy` | daemon | See [troubleshooting](sqlite-backup-errors.md) |
@@ -380,7 +393,7 @@ unless `discardLocal` asked for the head in its place.
 
 ## Release compatibility
 
-The SDKs and the litebackup client share one release version, 1.21.3. An SDK
+The SDKs and the litebackup client share one release version, 1.22.0. An SDK
 refuses a client older than 1.19.0 with `daemon_unsupported`, and the client
 answers an SDK older than 1.17.0 with 426 `sdk_unsupported`. A server that needs
 a newer client on the machine is refused with `client_unsupported`. Keep the

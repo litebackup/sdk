@@ -60,9 +60,9 @@ module ContractFixtures
     when "session.shutdown"
       pass_keywords.call("durability")
       pass_keywords.call("timeout", convert: method(:duration))
-    when "databases.get", "databases.writer", "backups.stop", "replicas.stop"
+    when "databases.get", "databases.sync", "databases.writer", "backups.stop", "replicas.stop"
       positional = [args["name"]]
-    when "databases.sync", "databases.offload"
+    when "databases.offload"
       positional = [args["name"]]
       pass_keywords.call("durability")
     when "databases.restore"
@@ -88,6 +88,7 @@ module ContractFixtures
       positional = [path_argument(args["source"])]
       pass_keywords.call("name", "prefix", "exclude", "maximum_local_databases",
                          "offload_durability", "offload_rollback_journal")
+      pass_keywords.call("latency", convert: method(:duration))
     when "rules.stop"
       positional = [args["id"]]
     when "replicas.start"
@@ -686,6 +687,14 @@ class ModelContractTest < Minitest::Test
     assert_equal(Time.iso8601("2026-11-15T09:30:00Z"), status.synced_cloud.archived)
   end
 
+  # A rule's latency_millis decodes as its number, and null as nil when the rule uses the server's.
+  def test_rule_latency
+    rule = Litebackup::BackupRule.from_wire(ContractFixtures.read("requests", "backup-start-latency")["response"])
+    assert_equal(250, rule.latency_millis)
+    rule = Litebackup::BackupRule.from_wire(ContractFixtures.read("requests", "backup-start-name")["response"])
+    assert_nil(rule.latency_millis)
+  end
+
   # Each state's timestamp decodes: an offloaded database's, a retrying origin's, and a pending origin's.
   def test_state_times
     offloaded = Litebackup::DatabaseStatus.from_wire(ContractFixtures.read("requests", "databases-offload")["response"])
@@ -764,6 +773,30 @@ class ModelContractTest < Minitest::Test
         expected = Time.iso8601(expected) if actual.is_a?(Time)
         assert_equal(expected, actual, "#{name}.#{field}") unless expected.is_a?(Hash)
       end
+    end
+  end
+end
+
+# A 1.21 daemon leaves out the fields 1.22 added; both read as nil.
+class OlderDaemonContractTest < Minitest::Test
+  include ContractDaemons
+
+  def test_older_daemon_fills_absent_fields
+    fixture = ContractFixtures.read("responses", "older-daemon")
+    daemon = start_daemon(client_version: "1.21.3") do |request|
+      answer = request.path == "/v1/status/show" ? fixture["status"] : fixture["database_status"]
+      [200, "application/json", JSON.generate(answer)]
+    end
+    client = client_to(daemon)
+    begin
+      status = client.session.status
+      assert_nil(fixture["expected"]["paused"])
+      assert_nil(status.paused)
+      assert_nil(fixture["expected"]["full_scans"])
+      assert_nil(status.databases.first.full_scans)
+      assert_nil(client.databases.get("app.sqlite").full_scans)
+    ensure
+      client.close
     end
   end
 end

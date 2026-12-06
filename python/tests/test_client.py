@@ -11,8 +11,10 @@ import socket
 import stat
 import threading
 import time
+from collections.abc import Callable
+from datetime import timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
@@ -324,6 +326,34 @@ async def test_stopping_with_an_empty_name_or_id_sends_nothing() -> None:
                 await async_client.rules.stop("")
             assert raised.value.code == "invalid_argument"
         assert daemon.received == []
+    finally:
+        daemon.close()
+
+
+def echo_rule_latency(received: Received) -> Reply:
+    body = cast(dict[str, Any], received.json())
+    rule = {"id": "rule", "path": body["path"], "latency_millis": body.get("latency_millis")}
+    return 200, "application/json", json.dumps(rule).encode()
+
+
+async def test_backup_start_sends_a_latency_in_milliseconds_and_reads_it_back() -> None:
+    daemon = ContractDaemon(echo_rule_latency)
+    try:
+        with Litebackup(socket_path=daemon.socket_path) as client:
+            assert client.backups.start("/var/lib/app/a.db", latency=timedelta(minutes=2)).latency_millis == 120_000
+            assert client.backups.start("/var/lib/app/a.db").latency_millis is None
+            for too_long in (timedelta(hours=25), -1):
+                with pytest.raises(LitebackupError) as raised:
+                    client.backups.start("/var/lib/app/a.db", latency=too_long)
+                assert raised.value.code == "invalid_argument"
+        async with AsyncLitebackup(socket_path=daemon.socket_path) as async_client:
+            assert (await async_client.backups.start("/var/lib/app/a.db", latency=0.25)).latency_millis == 250
+        bodies = [received.json() for received in daemon.received if received.path == "/v1/backup-rules/start"]
+        assert bodies == [
+            {"path": "/var/lib/app/a.db", "latency_millis": 120_000},
+            {"path": "/var/lib/app/a.db"},
+            {"path": "/var/lib/app/a.db", "latency_millis": 250},
+        ]
     finally:
         daemon.close()
 
@@ -1051,6 +1081,67 @@ def test_failover_reports_the_start_role_once_and_is_unknown_once_stopped() -> N
             assert failover.role == "unknown" and not failover.is_origin
     finally:
         fake.close()
+
+
+FAILOVER_FIXTURES = Path(__file__).resolve().parents[2] / "testdata" / "contract" / "failover"
+
+
+def failover_start_reply(fixture: dict[str, Any]) -> Callable[[Received], Reply]:
+    """Answers a failover start and role reads from a failover fixture, and long-polls with nothing after 50 ms."""
+
+    def reply(received: Received) -> Reply:
+        body: object
+        if received.path == "/v1/failovers/start":
+            body = fixture["start"]
+        elif received.path == "/v1/databases/status":
+            body = fixture["role_read"]
+        elif received.path == "/v1/backup-rules/stop":
+            body = {"lease_pending": False}
+        elif "wait_millis" in received.query:
+            threading.Event().wait(0.05)
+            body = {"events": [], "next": int(received.query.get("after", "0"))}
+        else:
+            body = {"events": [], "next": 7}
+        return 200, "application/json", json.dumps(body).encode()
+
+    return reply
+
+
+FAILOVER_FIXTURE_NAMES = sorted(path.stem for path in FAILOVER_FIXTURES.glob("*.json"))
+
+
+@pytest.mark.parametrize("name", FAILOVER_FIXTURE_NAMES)
+def test_failover_start_reports_its_database_status_role(name: str) -> None:
+    fixture = json.loads((FAILOVER_FIXTURES / f"{name}.json").read_text())
+    daemon = ContractDaemon(failover_start_reply(fixture))
+    roles: list[str] = []
+    try:
+        with Litebackup(socket_path=daemon.socket_path) as client:
+            failover = client.failovers.start(fixture["start"]["path"], on_role_change=roles.append)
+            assert failover.role == fixture["role"]
+            await_reported(lambda: len(roles) == 1)
+            time.sleep(0.2)
+            assert roles == [fixture["role"]]
+            failover.stop()
+    finally:
+        daemon.close()
+
+
+@pytest.mark.parametrize("name", FAILOVER_FIXTURE_NAMES)
+async def test_async_failover_start_reports_its_database_status_role(name: str) -> None:
+    fixture = json.loads((FAILOVER_FIXTURES / f"{name}.json").read_text())
+    daemon = ContractDaemon(failover_start_reply(fixture))
+    roles: list[str] = []
+    try:
+        async with AsyncLitebackup(socket_path=daemon.socket_path) as client:
+            failover = await client.failovers.start(fixture["start"]["path"], on_role_change=roles.append)
+            assert failover.role == fixture["role"]
+            await await_reported_async(lambda: len(roles) == 1)
+            await asyncio.sleep(0.2)
+            assert roles == [fixture["role"]]
+            await failover.stop()
+    finally:
+        daemon.close()
 
 
 def test_failover_role_is_unknown_while_the_daemon_is_stopped() -> None:

@@ -54,6 +54,8 @@ final class Wire
     public const EVENT_WAIT_SECONDS = 30.0;
     public const FIRST_RETRY_SECONDS = 0.25;
     public const MAXIMUM_RETRY_SECONDS = 10.0;
+    /** The longest backup latency a rule may set: a day. */
+    public const MAXIMUM_LATENCY_SECONDS = 86_400;
     /** Limits one answer. */
     public const RESPONSE_LIMIT = 64 << 20;
     public const JOURNAL_MODE_ROLLBACK = 'rollback';
@@ -426,14 +428,11 @@ final class Wire
     }
 
     /** @return Call<DatabaseStatus> */
-    public static function sync(mixed $name, mixed $durability = null): Call
+    public static function sync(mixed $name): Call
     {
-        if ($durability !== null && $durability !== Durability::SERVER) {
-            throw LitebackupError::invalidArgument('sync durability must be server');
-        }
         return Call::post(
             '/v1/databases/sync',
-            ['name' => self::text($name, 'name')] + self::compactBody(['durability' => $durability]),
+            ['name' => self::text($name, 'name')],
             DatabaseStatus::fromWire(...),
         );
     }
@@ -594,6 +593,7 @@ final class Wire
         mixed $offloadDurability = Durability::SERVER,
         mixed $offloadRollbackJournal = false,
         mixed $exclude = null,
+        mixed $latency = null,
     ): Call {
         if (!self::supplied($source)) {
             throw LitebackupError::invalidArgument('backup needs a path');
@@ -612,6 +612,10 @@ final class Wire
             }
         }
         $maximum = self::optionalInteger($maximumLocalDatabases, 'maximumLocalDatabases');
+        $latencySeconds = self::seconds($latency, 'the backup latency');
+        if ($latencySeconds !== null && $latencySeconds > self::MAXIMUM_LATENCY_SECONDS) {
+            throw LitebackupError::invalidArgument('a backup latency must be at most 24 hours');
+        }
         $body = self::compactBody([
             'path' => self::absolutePath($source),
             'name' => $name,
@@ -620,6 +624,7 @@ final class Wire
             'maximum_local_databases' => $maximum === 0 ? null : $maximum,
             'offload_durability' => self::offloadDurabilityChoice($offloadDurability),
             'offload_rollback_journal' => self::flag($offloadRollbackJournal, 'offloadRollbackJournal'),
+            'latency_millis' => self::millis($latencySeconds),
         ]);
         return Call::post('/v1/backup-rules/start', $body, BackupRule::fromWire(...));
     }

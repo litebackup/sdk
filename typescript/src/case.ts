@@ -22,3 +22,28 @@ export function camelize<T>(value: T): Camelize<T> {
   }
   return value as Camelize<T>;
 }
+
+/**
+ * Fills the fields a daemon before 1.22 leaves out of a camelized answer,
+ * at any depth, so they read as the spec types them: a Status's paused and
+ * a DatabaseStatus's fullScans are null. An object is taken
+ * for one by the required fields only it has; a field that is present is
+ * left as the daemon sent it.
+ */
+export function fillAbsentFields<T>(answer: T): T {
+  if (Array.isArray(answer)) {
+    for (const element of answer) fillAbsentFields(element);
+    return answer;
+  }
+  if (answer !== null && typeof answer === "object") {
+    const fields = answer as Record<string, unknown>;
+    for (const nested of Object.values(fields)) fillAbsentFields(nested);
+    if ("session" in fields && "clientVersion" in fields && "databases" in fields && !("paused" in fields)) {
+      fields.paused = null;
+    }
+    if ("role" in fields && "state" in fields && "syncedServer" in fields && !("fullScans" in fields)) {
+      fields.fullScans = null;
+    }
+  }
+  return answer;
+}

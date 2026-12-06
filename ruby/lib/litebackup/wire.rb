@@ -29,6 +29,8 @@ module Litebackup
     EVENT_WAIT_SECONDS = 30.0
     FIRST_RETRY_SECONDS = 0.25
     MAXIMUM_RETRY_SECONDS = 10.0
+    # The longest backup latency a rule may set: a day.
+    MAXIMUM_LATENCY_SECONDS = 86_400
     # Limits one answer.
     RESPONSE_LIMIT = 64 << 20
 
@@ -253,12 +255,8 @@ module Litebackup
       Call.get("/v1/databases/status", { "name" => name }, decoder: model(Models::DatabaseStatus))
     end
 
-    def sync(name, durability: nil)
-      unless durability.nil? || durability == Durability::SERVER
-        raise Litebackup.invalid_argument("sync durability must be server")
-      end
-
-      Call.post("/v1/databases/sync", { "name" => name, "durability" => durability }.compact, decoder: model(Models::DatabaseStatus))
+    def sync(name)
+      Call.post("/v1/databases/sync", { "name" => name }, decoder: model(Models::DatabaseStatus))
     end
 
     def check_durability(durability)
@@ -349,9 +347,14 @@ module Litebackup
     end
 
     def start_backup(source, name: nil, prefix: nil, exclude: nil, maximum_local_databases: nil,
-                     offload_durability: Durability::SERVER, offload_rollback_journal: false)
+                     offload_durability: Durability::SERVER, offload_rollback_journal: false, latency: nil)
       raise Litebackup.invalid_argument("backup needs a path") unless supplied?(source)
       raise Litebackup.invalid_argument("choose a name or a prefix") if supplied?(name) && supplied?(prefix)
+
+      latency_seconds = seconds(latency, "the backup latency")
+      if latency_seconds && latency_seconds > MAXIMUM_LATENCY_SECONDS
+        raise Litebackup.invalid_argument("a backup latency must be at most 24 hours")
+      end
 
       body = compact_body(
         "path" => absolute_path(source),
@@ -360,7 +363,8 @@ module Litebackup
         "exclude" => exclude == [] ? nil : exclude,
         "maximum_local_databases" => maximum_local_databases == 0 ? nil : maximum_local_databases,
         "offload_durability" => offload_durability_choice(offload_durability),
-        "offload_rollback_journal" => offload_rollback_journal
+        "offload_rollback_journal" => offload_rollback_journal,
+        "latency_millis" => millis(latency_seconds)
       )
       Call.post("/v1/backup-rules/start", body, decoder: model(Models::BackupRule))
     end

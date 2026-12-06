@@ -66,7 +66,7 @@ final class IntegrationTest extends TestCase
         $server = proc_open([
             $this->binary, 'server', 'run', '--development',
             '--data-directory', $this->serverDirectory,
-            '--listen-address', $this->address, '--archive-delay', '1s', '--minimum-sync-interval', '0s',
+            '--listen-address', $this->address, '--archive-delay', '1s', '--backup-latency', '100ms',
             '--session-lease', '3s', '--session-heartbeat', '1s',
             '--health-address', '127.0.0.1:0',
         ], [0 => ['file', '/dev/null', 'r'], 1 => ['file', $log, 'a'], 2 => ['file', $log, 'a']], $pipes, null, $this->environment);

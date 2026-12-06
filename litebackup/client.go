@@ -31,7 +31,7 @@ import (
 
 // SDKVersion is the version sent with every call. Daemons refuse SDKs older
 // than their minimum with sdk_unsupported.
-const SDKVersion = "1.21.3"
+const SDKVersion = "1.22.0"
 
 // MinimumDaemonVersion is the oldest daemon this SDK talks to. Connect
 // refuses an older one with daemon_unsupported.
@@ -576,30 +576,11 @@ func (c *Client) Database(ctx context.Context, name string) (*DatabaseStatus, er
 	return &status, nil
 }
 
-// SyncArgs selects the durability of an explicit sync.
-type SyncArgs struct {
-	// Durability may be DurabilityServer to wait for a fresh acknowledged origin capture.
-	Durability Durability
-}
-
-// Sync syncs a database now. With server durability its synced server version
-// and digest identify the capture made after this request.
-func (c *Client) Sync(
-	ctx context.Context,
-	name string,
-	args ...*SyncArgs,
-) (*DatabaseStatus, error) {
-	if len(args) > 1 {
-		return nil, invalidArgument("sync takes at most one settings argument")
-	}
+// Sync backs a database up now, whatever its backup latency, and returns once
+// the server acknowledged a capture made after this request. Its synced
+// server version and digest identify that capture.
+func (c *Client) Sync(ctx context.Context, name string) (*DatabaseStatus, error) {
 	body := SyncRequest{Name: name}
-	if len(args) == 1 && args[0] != nil && args[0].Durability != "" {
-		durability := SyncRequestDurability(args[0].Durability)
-		if !durability.Valid() {
-			return nil, invalidArgument("sync durability must be server")
-		}
-		body.Durability = durability
-	}
 	var status DatabaseStatus
 	if err := c.call(ctx, &callArgs{
 		method:        http.MethodPost,

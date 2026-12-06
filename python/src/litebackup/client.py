@@ -206,12 +206,17 @@ class Backups(_Group):
         maximum_local_databases: int | None = None,
         offload_durability: Durability = "server",
         offload_rollback_journal: bool = False,
+        latency: Duration | None = None,
     ) -> models.BackupRule:
         """Saves a continuous backup rule for a file, directory, or glob; returns once the daemon saved it.
 
         Starting the same path again with the same settings returns the saved rule, so
         call it on every start. Other settings for a saved path raise ``rule_exists`` with the
         saved rule in ``attributes["rule"]``.
+
+        ``latency`` is how long a change may wait before the daemon sends it to the server, up
+        to a day; the daemon sends at most one version per database per latency period. Unset
+        or zero uses the server's backup latency.
         """
         return self._client._call(
             _wire.start_backup(
@@ -222,6 +227,7 @@ class Backups(_Group):
                 maximum_local_databases=maximum_local_databases,
                 offload_durability=offload_durability,
                 offload_rollback_journal=offload_rollback_journal,
+                latency=latency,
             )
         )
 
@@ -367,8 +373,9 @@ class Databases(_Group):
         """
         return self._client._call(_wire.revert(name, version=version, time=time))
 
-    def sync(self, name: str, *, durability: Literal["server"] | None = None) -> models.DatabaseStatus:
-        return self._client._call(_wire.sync(name, durability))
+    def sync(self, name: str) -> models.DatabaseStatus:
+        """Backs a database up now, whatever its backup latency; returns once the server acknowledged a capture taken after the call."""
+        return self._client._call(_wire.sync(name))
 
     def offload(self, name: str, *, durability: Durability | None = None) -> models.DatabaseStatus:
         """Removes the local file of a released database once the server holds its last version, or the bucket with ``"cloud"``."""
@@ -710,6 +717,7 @@ class AsyncBackups(_AsyncGroup):
         maximum_local_databases: int | None = None,
         offload_durability: Durability = "server",
         offload_rollback_journal: bool = False,
+        latency: Duration | None = None,
     ) -> models.BackupRule:
         """See Backups.start: idempotent for the same settings, ``rule_exists`` with the saved rule for others."""
         return await self._client._call(
@@ -721,6 +729,7 @@ class AsyncBackups(_AsyncGroup):
                 maximum_local_databases=maximum_local_databases,
                 offload_durability=offload_durability,
                 offload_rollback_journal=offload_rollback_journal,
+                latency=latency,
             )
         )
 
@@ -845,8 +854,9 @@ class AsyncDatabases(_AsyncGroup):
         """Rolls a database back under its own name; see Databases.revert."""
         return await self._client._call(_wire.revert(name, version=version, time=time))
 
-    async def sync(self, name: str, *, durability: Literal["server"] | None = None) -> models.DatabaseStatus:
-        return await self._client._call(_wire.sync(name, durability))
+    async def sync(self, name: str) -> models.DatabaseStatus:
+        """Backs a database up now, whatever its backup latency; returns once the server acknowledged a capture taken after the call."""
+        return await self._client._call(_wire.sync(name))
 
     async def offload(self, name: str, *, durability: Durability | None = None) -> models.DatabaseStatus:
         """Removes the local file of a released database once the server holds its last version, or the bucket with ``"cloud"``."""

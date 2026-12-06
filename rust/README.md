@@ -11,7 +11,7 @@ Add the crate `litebackup` from crates.io, at the version of the
 
 ```toml
 [dependencies]
-litebackup = "1.21.3"
+litebackup = "1.22.0"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ```
 
@@ -47,6 +47,12 @@ with the same settings, so call it on every start. Different settings for a
 saved path fail with `rule_exists`, with the saved rule in
 `error.attributes()["rule"]`. `litebackup::startup::register_backups` registers
 a list of databases at once, creating a missing file empty.
+
+A change waits at most the rule's backup latency before the daemon sends it
+to your server. `BackupOptions::default().latency(Duration::from_secs(2))`
+sets it for the rule, from 1 ms up to a day; the server's, 10 s unless it sets
+another, applies otherwise. `databases().sync(name)` skips that wait: it backs
+the database up right away and returns once your server has it.
 
 `litebackup::startup::start` also acquires the databases the app writes, in
 order, before it opens them, each waiting up to five minutes for a lock a
@@ -106,7 +112,7 @@ this machine, so no other machine writes it, and keeps the lock until the
 pool releases it. With the `rusqlite` feature:
 
 ```toml
-litebackup = { version = "1.21.3", features = ["rusqlite"] }
+litebackup = { version = "1.22.0", features = ["rusqlite"] }
 ```
 
 ```rust

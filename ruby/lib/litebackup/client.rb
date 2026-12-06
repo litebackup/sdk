@@ -218,12 +218,18 @@ module Litebackup
     # settings returns the saved rule, so call it on every start. Different
     # settings for a saved path raise rule_exists with the saved rule in
     # attributes["rule"].
+    #
+    # latency is how long a change may wait before the daemon sends it to the
+    # server, in seconds, up to a day; the daemon sends at most one version
+    # per database per latency period. nil or 0 uses the server's backup
+    # latency.
     def start(source, name: nil, prefix: nil, exclude: nil, maximum_local_databases: nil,
-              offload_durability: Durability::SERVER, offload_rollback_journal: false)
+              offload_durability: Durability::SERVER, offload_rollback_journal: false, latency: nil)
       @client.call(Wire.start_backup(source, name: name, prefix: prefix, exclude: exclude,
                                              maximum_local_databases: maximum_local_databases,
                                              offload_durability: offload_durability,
-                                             offload_rollback_journal: offload_rollback_journal))
+                                             offload_rollback_journal: offload_rollback_journal,
+                                             latency: latency))
     end
 
     # Runs one foreground backup job and returns once it exits, after the
@@ -362,8 +368,10 @@ module Litebackup
       @client.call(Wire.revert(name, version: version, time: time))
     end
 
-    def sync(name, durability: nil)
-      @client.call(Wire.sync(name, durability: durability))
+    # Backs a database up now, whatever its backup latency, and returns once
+    # the server acknowledged a capture taken after the call.
+    def sync(name)
+      @client.call(Wire.sync(name))
     end
 
     # Removes the local file of a released database once the server has its

@@ -257,8 +257,8 @@ impl<'spec> Models<'spec> {
              //! daemon leaves out or sends as null holds its type's default, so a newer\n\
              //! daemon's answers keep decoding; a field of the wrong type is\n\
              //! `invalid_response`. Optional and nullable fields are `Option`s, `None`\n\
-             //! when left out or null, lists are empty when left out, and enums are\n\
-             //! string newtypes, so values a newer daemon sends survive.\n\
+             //! when left out or null, lists are empty when left out unless nullable, and\n\
+             //! enums are string newtypes, so values a newer daemon sends survive.\n\
              #![allow(\n    clippy::doc_markdown,\n    reason = \"the descriptions are the spec's prose\"\n)]\n\n\
              use std::borrow::Cow;\nuse std::fmt;\n\n\
              use serde::{{Deserialize, Serialize}};\n\n\
@@ -349,7 +349,10 @@ impl<'spec> Models<'spec> {
         for (field, property) in properties {
             let (field_type, list) = self.field_type(name, field, property)?;
             source.push_str(&doc_comment(&self.field_description(field, property), "    "));
-            let rust_type = if list {
+            let rust_type = if list && nullable(property) {
+                source.push_str("    #[serde(skip_serializing_if = \"Option::is_none\")]\n");
+                format!("Option<Vec<{field_type}>>")
+            } else if list {
                 source.push_str("    #[serde(deserialize_with = \"null_as_default\")]\n");
                 format!("Vec<{field_type}>")
             } else if required.contains(field) && !nullable(property) && field_type != "jiff::Timestamp" {

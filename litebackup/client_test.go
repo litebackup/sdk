@@ -321,6 +321,77 @@ func TestStartBackup(t *testing.T) {
 	}
 }
 
+func TestStartBackupLatency(t *testing.T) {
+	daemon := newFakeDaemon(t)
+	daemon.route("POST /v1/backup-rules/start", func(request *fakeRequest) (int, any) {
+		return 200, map[string]any{
+			"id":             "b1",
+			"path":           request.Body["path"],
+			"latency_millis": request.Body["latency_millis"],
+		}
+	})
+	client := daemon.connect(t)
+	rule, err := client.StartBackup(
+		t.Context(),
+		"/var/lib/app/main.sqlite",
+		&StartBackupArgs{Latency: 2 * time.Minute},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rule.LatencyMillis == nil || *rule.LatencyMillis != 120000 {
+		t.Errorf("LatencyMillis = %v, want 120000", rule.LatencyMillis)
+	}
+	rule, err = client.StartBackup(t.Context(), "/var/lib/app/main.sqlite", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rule.LatencyMillis != nil {
+		t.Errorf("LatencyMillis = %d, want nil", *rule.LatencyMillis)
+	}
+	sent := daemon.received("/v1/backup-rules/start")
+	if len(sent) != 2 || sent[0].Body["latency_millis"] != float64(120000) {
+		t.Fatalf("start bodies %v, want latency_millis 120000 first", sent)
+	}
+	if _, ok := sent[1].Body["latency_millis"]; ok {
+		t.Errorf("start body %v, want no latency_millis", sent[1].Body)
+	}
+	for _, latency := range []time.Duration{-time.Millisecond, MaximumLatency + time.Millisecond} {
+		_, err := client.StartBackup(
+			t.Context(),
+			"/var/lib/app/main.sqlite",
+			&StartBackupArgs{Latency: latency},
+		)
+		if !IsCode(err, CodeInvalidArgument) {
+			t.Errorf("StartBackup(Latency: %s) error = %v, want invalid_argument", latency, err)
+		}
+	}
+	if got := len(daemon.received("/v1/backup-rules/start")); got != 2 {
+		t.Errorf("start requests = %d, want 2", got)
+	}
+}
+
+func TestSyncSendsOnlyTheName(t *testing.T) {
+	daemon := newFakeDaemon(t)
+	daemon.route("POST /v1/databases/sync", func(request *fakeRequest) (int, any) {
+		return 200, map[string]any{"name": request.Body["name"], "synced_server": map[string]any{
+			"version": 3, "state_digest": "1234567890abcdef",
+		}}
+	})
+	client := daemon.connect(t)
+	status, err := client.Sync(t.Context(), "app.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status.SyncedServer.Version != 3 {
+		t.Errorf("SyncedServer.Version = %d, want 3", status.SyncedServer.Version)
+	}
+	sent := daemon.received("/v1/databases/sync")
+	if len(sent) != 1 || len(sent[0].Body) != 1 || sent[0].Body["name"] != "app.db" {
+		t.Errorf("sync bodies %v, want only the name", sent)
+	}
+}
+
 func TestRestoreVersionsReplicateAcquire(t *testing.T) {
 	daemon := newFakeDaemon(t)
 	daemon.route("GET /v1/databases/versions", func(request *fakeRequest) (int, any) {

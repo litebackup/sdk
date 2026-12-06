@@ -3,6 +3,7 @@ package litebackup
 import (
 	"encoding/json/jsontext"
 	json "encoding/json/v2"
+	"net/http"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -103,5 +104,51 @@ func TestNullableResponseFamilies(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestContractOlderDaemon reads a 1.21 daemon's answers, which leave out the
+// fields 1.22 added, as null.
+func TestContractOlderDaemon(t *testing.T) {
+	content, err := os.ReadFile(filepath.Join(contractRoot, "responses", "older-daemon.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fixture struct {
+		Status         jsontext.Value `json:"status"`
+		DatabaseStatus jsontext.Value `json:"database_status"`
+		Expected       struct {
+			Paused    *string          `json:"paused"`
+			FullScans *[]FullScanCount `json:"full_scans"`
+		} `json:"expected"`
+	}
+	if err := json.Unmarshal(content, &fixture); err != nil {
+		t.Fatal(err)
+	}
+	version := "1.21.3"
+	answer := func(request receivedRequest) (int, string, []byte) {
+		if request.Path == "/v1/status/show" {
+			return http.StatusOK, "application/json", fixture.Status
+		}
+		return http.StatusOK, "application/json", fixture.DatabaseStatus
+	}
+	client := newMemoryContractDaemon(t, &version, answer).connect(t)
+	status, err := client.Status(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fixture.Expected.Paused != nil || fixture.Expected.FullScans != nil {
+		t.Fatalf("expected = %+v, want null", fixture.Expected)
+	}
+	if status.Paused != nil || len(status.Databases) != 1 ||
+		status.Databases[0].FullScans != nil {
+		t.Fatalf("status = %+v, want paused and full scans nil", status)
+	}
+	database, err := client.Database(t.Context(), "app.sqlite")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if database.FullScans != nil {
+		t.Fatalf("full scans = %+v, want nil", *database.FullScans)
 	}
 }

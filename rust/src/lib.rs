@@ -76,9 +76,9 @@ pub use generated::models::{
     SyncedState, VersionList, WriteProtection, Writer,
 };
 pub use groups::{
-    AcquireOptions, BackupOptions, Backups, DatabasePageOptions, Databases, Events, EventsOptions, OffloadOptions,
-    OnceOptions, PageOptions, PrefixReplicaOptions, ReleaseOptions, ReplicaOptions, Replicas, RestoreOptions,
-    RevertOptions, Rules, Session, ShutdownOptions, SyncOptions, VersionsOptions, WatchOptions,
+    AcquireOptions, BackupOptions, Backups, DatabasePageOptions, Databases, Events, EventsOptions, MAXIMUM_LATENCY,
+    OffloadOptions, OnceOptions, PageOptions, PrefixReplicaOptions, ReleaseOptions, ReplicaOptions, Replicas,
+    RestoreOptions, RevertOptions, Rules, Session, ShutdownOptions, VersionsOptions, WatchOptions,
 };
 pub use pool::{
     DEFAULT_CLEANUP_TIMEOUT, DEFAULT_IDLE_RELEASE, DEFAULT_OFFLOAD_IDLE_CLOSE, LeaseError, LeaseOptions, Pool,

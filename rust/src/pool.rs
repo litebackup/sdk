@@ -17,7 +17,7 @@ use crate::client::Client;
 use crate::error::{BoxError, Error, ErrorCode, LeaseCleanupError, LeaseCleanupStep, Result};
 use crate::models::{BackupRule, DatabaseState, Durability, Role};
 use crate::options::option_setters;
-use crate::{AcquireOptions, ReleaseOptions, SyncOptions, wire};
+use crate::{AcquireOptions, ReleaseOptions, wire};
 
 /// How long closing and releasing a leased database may take together,
 /// unless [`PoolOptions::cleanup_timeout`] sets it.
@@ -891,8 +891,7 @@ impl<A: Adapter> PoolShared<A> {
     async fn wait_durable(&self, name: &str, durability: &Durability, token: Option<&CancellationToken>) -> Result<()> {
         let message = "the lease was cancelled while it waited for its durability";
         let databases = self.client.databases();
-        let options = SyncOptions::default().durability(Durability::SERVER);
-        let mut status = unless_cancelled(token, message, databases.sync_with_options(name, options)).await?;
+        let mut status = unless_cancelled(token, message, databases.sync(name)).await?;
         if *durability != Durability::CLOUD {
             return Ok(());
         }

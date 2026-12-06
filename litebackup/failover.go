@@ -145,7 +145,7 @@ func (c *Client) StartFailover(
 		args:              *args,
 		name:              failoverStatus.Name,
 		path:              failoverStatus.Path,
-		role:              failoverStatus.Role,
+		role:              startRole(&failoverStatus),
 		cancel:            cancel,
 		eventWait:         failoverEventWait,
 		confirmationLimit: roleConfirmationLimit,
@@ -301,6 +301,16 @@ func statusRole(status *DatabaseStatus) Role {
 		return RoleUnknown
 	}
 	return status.Role
+}
+
+// startRole is the role a failover start reports: RoleUnknown when its
+// database status would make a status read report it, as while the daemon
+// still has to confirm the write lock, otherwise the role the start answered.
+func startRole(failoverStatus *FailoverStatus) Role {
+	if statusRole(&failoverStatus.Database) == RoleUnknown {
+		return RoleUnknown
+	}
+	return failoverStatus.Role
 }
 
 // changesRole reports an event type that sets a failover's role: role_changed,

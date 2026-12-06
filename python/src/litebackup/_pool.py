@@ -642,7 +642,7 @@ class Pool(_PoolCore[DB]):
 
     def _wait_durable(self, name: str, durability: Durability) -> None:
         """Syncs now and returns once the server, or the bucket with cloud, holds the version the sync reached."""
-        status = self._client.databases.sync(name, durability="server")
+        status = self._client.databases.sync(name)
         if durability != DURABILITY_CLOUD:
             return
         target = status.synced_server.version
@@ -967,7 +967,7 @@ class AsyncPool(_PoolCore[DB]):
 
     async def _wait_durable(self, name: str, durability: Durability) -> None:
         """See Pool._wait_durable."""
-        status = await self._client.databases.sync(name, durability="server")
+        status = await self._client.databases.sync(name)
         if durability != DURABILITY_CLOUD:
             return
         target = status.synced_server.version

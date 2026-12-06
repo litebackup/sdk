@@ -1,0 +1,11 @@
+{
+  "description": "A backup latency longer than a day sends nothing.",
+  "operation": "backups.start",
+  "args": {
+    "source": "/var/lib/app/main.sqlite",
+    "latency": "25h"
+  },
+  "error": {
+    "code": "invalid_argument"
+  }
+}

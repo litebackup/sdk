@@ -7,6 +7,7 @@ namespace Litebackup\Tests\Contract;
 use DateTimeImmutable;
 use Litebackup\ErrorCode;
 use Litebackup\Generated\AcquireResult;
+use Litebackup\Generated\BackupRule;
 use Litebackup\Generated\DatabaseStatus;
 use Litebackup\Generated\Event;
 use Litebackup\Generated\ReleaseResult;
@@ -24,6 +25,15 @@ final class ModelContractTest extends TestCase
         $status = DatabaseStatus::fromWire(ContractFixtures::read('requests', 'databases-get')['response']);
         self::assertEquals(new DateTimeImmutable('2026-11-15T09:31:00Z'), $status->syncedServer->time);
         self::assertEquals(new DateTimeImmutable('2026-11-15T09:30:00Z'), $status->syncedCloud->archived);
+    }
+
+    /** A rule's latency_millis decodes as its number, and null as null when the rule uses the server's. */
+    public function testRuleLatency(): void
+    {
+        $rule = BackupRule::fromWire(ContractFixtures::read('requests', 'backup-start-latency')['response']);
+        self::assertSame(250, $rule->latencyMillis);
+        $rule = BackupRule::fromWire(ContractFixtures::read('requests', 'backup-start-name')['response']);
+        self::assertNull($rule->latencyMillis);
     }
 
     /** Each state's timestamp decodes: an offloaded database's, a retrying origin's, and a pending origin's. */

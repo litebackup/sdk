@@ -18,6 +18,11 @@ final class Backups extends Group
      * settings for a saved path throw rule_exists with the saved rule in
      * attributes['rule'].
      *
+     * $latency is how long a change may wait before the daemon sends it to
+     * the server, in seconds, up to a day; the daemon sends at most one
+     * version per database per latency period. Null or 0 uses the server's
+     * backup latency.
+     *
      * @param string|\Stringable|\SplFileInfo $source
      * @param string|null $name
      * @param string|null $prefix
@@ -25,6 +30,7 @@ final class Backups extends Group
      * @param string $offloadDurability Durability::SERVER or Durability::CLOUD
      * @param list<string>|null $exclude
      * @param bool $offloadRollbackJournal
+     * @param int|float|null $latency
      */
     public function start(
         mixed $source,
@@ -34,6 +40,7 @@ final class Backups extends Group
         mixed $offloadDurability = Durability::SERVER,
         mixed $offloadRollbackJournal = false,
         mixed $exclude = null,
+        mixed $latency = null,
     ): BackupRule {
         return $this->client->call(Wire::startBackup(
             $source,
@@ -43,6 +50,7 @@ final class Backups extends Group
             $offloadDurability,
             $offloadRollbackJournal,
             $exclude,
+            $latency,
         ));
     }
 

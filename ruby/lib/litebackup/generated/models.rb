@@ -108,7 +108,23 @@ module Litebackup
       ].freeze
     end
 
-    class DatabaseStatus < Data.define(:name, :path, :role, :state, :acquired, :failover, :backup_rule_id, :local_changed, :synced_server, :synced_cloud, :journal_mode, :page_count, :sync_count, :hint_misses, :full_scan_reason, :writer_machine_label, :error, :failed, :syncing, :retrying, :synced, :pending, :released, :offloaded, :next_retry, :draining, :machine_label, :maintenance, :offload_on_release, :offload_durability)
+    # the full scans of one database for one reason in this client session
+    class FullScanCount < Data.define(:reason, :count, :bytes, :scanned)
+      extend WireModel
+      # reason: why every page was read, such as first_sync, verify, hints_lost,
+      # hints_lost_in_background, staged_resume, head_match, file_replaced, or unchanged_check; a
+      # reason this list does not name may appear
+      # bytes: the pages read times the page size, summed over the scans
+      # scanned: when the newest of these scans ended
+      WIRE_FIELDS = {
+        reason: [:string, true],
+        count: [:integer, true],
+        bytes: [:integer, true],
+        scanned: [:time, true]
+      }.freeze
+    end
+
+    class DatabaseStatus < Data.define(:name, :path, :role, :state, :acquired, :failover, :backup_rule_id, :local_changed, :synced_server, :synced_cloud, :journal_mode, :page_count, :sync_count, :hint_misses, :full_scan_reason, :writer_machine_label, :error, :failed, :syncing, :retrying, :synced, :pending, :released, :offloaded, :next_retry, :draining, :machine_label, :maintenance, :offload_on_release, :offload_durability, :full_scans)
       extend WireModel
       ROLE_ORIGIN = "origin"
       ROLE_REPLICA = "replica"
@@ -175,6 +191,10 @@ module Litebackup
       # released copy once the server holds its last version, cloud once the bucket holds it too. An
       # acquire, a release with offload, and an explicit offload each save the durability they asked
       # for. Absent when the database is not acquired
+      # full_scans: the syncs and checks that read every page of this database in this client
+      # session, by reason, empty when there were none. Null unless the request set
+      # include_full_scans, and from a daemon before 1.22, which does not count them; an SDK reads
+      # it as null when absent
       WIRE_FIELDS = {
         name: [:string, true],
         path: [:string, true],
@@ -205,15 +225,20 @@ module Litebackup
         machine_label: [:string, false],
         maintenance: [:boolean, false],
         offload_on_release: [:boolean, false],
-        offload_durability: [:string, false]
+        offload_durability: [:string, false],
+        full_scans: [[:list, [:model, :FullScanCount]], false]
       }.freeze
     end
 
-    class Status < Data.define(:next, :session, :server, :client_version, :session_id, :lease_expires, :watch, :open_file_limit, :unreadable_paths, :databases)
+    class Status < Data.define(:next, :session, :server, :client_version, :session_id, :lease_expires, :watch, :open_file_limit, :paused, :unreadable_paths, :databases)
       extend WireModel
       # next: Pass this name as after to read the next page. Omitted on the last page.
       # open_file_limit: The soft limit on open files the daemon runs with. Each active backup holds
       # about four, and the daemon lowers its default number of active backups to fit.
+      # paused: why the client does no work with the server, such as a server that needs a newer
+      # client protocol, or one this client session has not reached; local changes stay pending, and
+      # the client resumes on its own once the server answers with a protocol it shares. Null while
+      # it is not paused
       # unreadable_paths: the paths a backup rule cannot read, most recent first; the events API has
       # the history
       WIRE_FIELDS = {
@@ -225,6 +250,7 @@ module Litebackup
         lease_expires: [:time, false],
         watch: [:string, true],
         open_file_limit: [:integer, false],
+        paused: [:string, false],
         unreadable_paths: [[:list, [:model, :Event]], true],
         databases: [[:list, [:model, :DatabaseStatus]], true]
       }.freeze
@@ -325,13 +351,14 @@ module Litebackup
       ].freeze
     end
 
-    class BackupRule < Data.define(:id, :path, :exclude, :name, :prefix, :watch, :maximum_local_databases, :offload_durability, :offload_rollback_journal, :failover)
+    class BackupRule < Data.define(:id, :path, :exclude, :name, :prefix, :watch, :maximum_local_databases, :offload_durability, :offload_rollback_journal, :failover, :latency_millis)
       extend WireModel
       # path: the path or glob
       # exclude: File or directory patterns to skip, absolute or relative to the fixed directory of
       # the source. ** matches zero or more components.
       # name: the resolved remote name for a single file, or empty for a directory or glob
       # offload_durability: what maximum_local_databases waits for before it removes a copy
+      # latency_millis: the rule's own backup latency, or null when it uses the server's
       WIRE_FIELDS = {
         id: [:string, true],
         path: [:string, true],
@@ -342,7 +369,8 @@ module Litebackup
         maximum_local_databases: [:integer, true],
         offload_durability: [:string, true],
         offload_rollback_journal: [:boolean, true],
-        failover: [:boolean, true]
+        failover: [:boolean, true],
+        latency_millis: [:integer, false]
       }.freeze
     end
 
@@ -449,14 +477,10 @@ module Litebackup
       }.freeze
     end
 
-    class SyncRequest < Data.define(:name, :durability)
+    class SyncRequest < Data.define(:name)
       extend WireModel
-      DURABILITY_SERVER = "server"
-
-      # durability: wait for a fresh origin capture confirmed by the server
       WIRE_FIELDS = {
-        name: [:string, true],
-        durability: [:string, false]
+        name: [:string, true]
       }.freeze
     end
 
@@ -574,7 +598,7 @@ module Litebackup
       }.freeze
     end
 
-    class BackupRequest < Data.define(:path, :exclude, :name, :prefix, :watch, :maximum_local_databases, :offload_durability, :offload_rollback_journal)
+    class BackupRequest < Data.define(:path, :exclude, :name, :prefix, :watch, :maximum_local_databases, :offload_durability, :offload_rollback_journal, :latency_millis)
       extend WireModel
       WATCH_INOTIFY = "inotify"
       WATCH_POLL = "poll"
@@ -592,6 +616,8 @@ module Litebackup
       # offload_rollback_journal: lets maximum_local_databases offload rollback-journal databases
       # too, on the operator's word that nothing keeps them open while idle; WAL databases are
       # offloaded either way
+      # latency_millis: how long a change to the rule's databases may wait before the daemon sends
+      # it to the server, from 1 millisecond to a day; omitted uses the server's backup latency
       WIRE_FIELDS = {
         path: [:string, true],
         exclude: [[:list, :string], false],
@@ -600,7 +626,8 @@ module Litebackup
         watch: [:string, false],
         maximum_local_databases: [:integer, false],
         offload_durability: [:string, false],
-        offload_rollback_journal: [:boolean, false]
+        offload_rollback_journal: [:boolean, false],
+        latency_millis: [:integer, false]
       }.freeze
     end
 

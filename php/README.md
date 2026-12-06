@@ -50,6 +50,12 @@ with the same settings, so call it on every start. Different settings for a
 saved path raise `rule_exists`, with the saved rule in
 `$error->attributes['rule']`.
 
+A change waits at most the rule's backup latency before the daemon sends it
+to your server. Pass `latency:` in seconds, from 0.001 up to a day, to set it
+for the rule; the server's, 10 s unless it sets another, applies otherwise.
+`databases->sync($name)` skips that wait: it backs the database up right away
+and returns once your server has it.
+
 ## Laravel and Symfony
 
 In Laravel, publish the settings with

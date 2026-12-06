@@ -368,9 +368,7 @@ func invokeOperation(
 	case "databases.get":
 		_, err = client.Database(ctx, args.text(t, "name"))
 	case "databases.sync":
-		_, err = client.Sync(ctx, args.text(t, "name"), &SyncArgs{
-			Durability: Durability(args.text(t, "durability")),
-		})
+		_, err = client.Sync(ctx, args.text(t, "name"))
 	case "databases.offload":
 		_, err = client.Offload(
 			ctx,
@@ -442,6 +440,7 @@ func invokeOperation(
 				MaximumLocalDatabases:  args.number("maximum_local_databases"),
 				OffloadDurability:      Durability(args.text(t, "offload_durability")),
 				OffloadRollbackJournal: args.flag("offload_rollback_journal"),
+				Latency:                args.duration(t, "latency"),
 			},
 		)
 	case "backups.stop":
@@ -969,10 +968,13 @@ func TestContractLifecycle(t *testing.T) {
 						step := strings.TrimPrefix(received.Path, "/v1/databases/")
 						steps.add(step)
 						if step == "sync" {
-							var body SyncRequest
+							var body map[string]any
 							if err := json.Unmarshal(received.Body, &body); err != nil ||
-								body.Durability != SyncRequestDurabilityServer {
-								t.Errorf("durable lease sync body: %s", received.Body)
+								len(body) != 1 || body["name"] == nil {
+								t.Errorf(
+									"durable lease sync body: %s, want only the name",
+									received.Body,
+								)
 							}
 						}
 						if failing[step] {

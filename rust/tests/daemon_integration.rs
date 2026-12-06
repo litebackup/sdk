@@ -83,7 +83,7 @@ impl Server {
         .unwrap();
         let child = Command::new(&binary)
             .args(["server", "run", "--development", "--data-directory", &format!("{root}/server")])
-            .args(["--listen-address", &address, "--archive-delay", "1s", "--minimum-sync-interval", "0s"])
+            .args(["--listen-address", &address, "--archive-delay", "1s", "--backup-latency", "100ms"])
             .args(["--session-lease", "3s", "--session-heartbeat", "1s", "--health-address", &health_address])
             .env_clear()
             .envs(environment.iter().cloned())
@@ -117,7 +117,7 @@ impl Server {
             "local",
         ]);
         started.admin(&["setup", "complete", "key_backup"]);
-        started.admin(&["setup", "complete", "retention"]);
+        started.admin(&["setup", "complete", "backups"]);
         Some(started)
     }
 

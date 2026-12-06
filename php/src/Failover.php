@@ -108,7 +108,7 @@ final class Failover
     ) {
         $this->name = $status->name;
         $this->path = $status->path;
-        $this->role = $status->role;
+        $this->role = $this->startRole($status);
         $this->cursor = $cursor;
         $this->ownerPID = getmypid() ?: 0;
         $this->eventWait = self::$eventWaitSeconds;
@@ -260,6 +260,16 @@ final class Failover
         return $database->draining === true || $database->state === DatabaseStatus::STATE_CONFLICTED
             ? self::UNKNOWN
             : $database->role;
+    }
+
+    /**
+     * The role a failover start reports: unknown when its database status
+     * would make a status read report it, as while the daemon still has to
+     * confirm the write lock, otherwise the role the start answered.
+     */
+    private function startRole(FailoverStatus $status): string
+    {
+        return $this->statusRole($status->database) === self::UNKNOWN ? self::UNKNOWN : $status->role;
     }
 
     private function markStopped(): void

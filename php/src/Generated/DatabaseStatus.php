@@ -24,6 +24,9 @@ final readonly class DatabaseStatus
     public const STATE_CONFLICTED = 'conflicted';
     public const STATE_ERROR = 'error';
 
+    /**
+     * @param ?list<FullScanCount> $fullScans
+     */
     public function __construct(
         public string $name,
         public string $path,
@@ -129,6 +132,12 @@ final readonly class DatabaseStatus
          * Absent when the database is not acquired
          */
         public ?string $offloadDurability,
+        /**
+         * the syncs and checks that read every page of this database in this client session, by
+         * reason, empty when there were none. Null unless the request set include_full_scans, and
+         * from a daemon before 1.22, which does not count them; an SDK reads it as null when absent
+         */
+        public ?array $fullScans,
     ) {}
 
     /** Decodes DatabaseStatus from a JSON object. */
@@ -166,6 +175,7 @@ final readonly class DatabaseStatus
             maintenance: WireModel::boolean($fields, 'maintenance', false),
             offloadOnRelease: WireModel::boolean($fields, 'offload_on_release', false),
             offloadDurability: WireModel::string($fields, 'offload_durability', false),
+            fullScans: WireModel::models($fields, 'full_scans', FullScanCount::fromWire(...), false),
         );
     }
 }

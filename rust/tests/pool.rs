@@ -159,7 +159,7 @@ async fn cloud_durability_waits_until_the_bucket_holds_the_version() {
     let pool = client.databases().pool(CountingAdapter::new(), PoolOptions::default()).unwrap();
     lease_once(&pool, LeaseOptions::default().durability(Durability::CLOUD)).await.unwrap();
     assert_eq!(paths(&daemon), ["acquire", "sync", "status", "status", "status"]);
-    assert_eq!(daemon.requests()[1].body, json!({"name": NAME, "durability": "server"}));
+    assert_eq!(daemon.requests()[1].body, json!({"name": NAME}));
     pool.close().await.unwrap();
 }
 

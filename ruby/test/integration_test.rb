@@ -38,14 +38,14 @@ module Integration
       register_cleanup([@binary, "server", "run", "--development", "--data-directory", @server_directory])
       @pid = Process.spawn(@environment, @binary, "server", "run", "--development",
                            "--data-directory", @server_directory,
-                           "--listen-address", @address, "--archive-delay", "1s", "--minimum-sync-interval", "0s",
+                           "--listen-address", @address, "--archive-delay", "1s", "--backup-latency", "100ms",
                            "--session-lease", "3s", "--session-heartbeat", "1s", "--health-address", "127.0.0.1:0",
                            out: log, err: log)
       Integration.eventually(30) { join_token("probe") }
       admin("bucket", "create", "--provider", "s3", "--endpoint", "file://#{File.join(@directory, "bucket")}",
             "--bucket", "bucket", "--name", "local")
       admin("setup", "complete", "key_backup")
-      admin("setup", "complete", "retention")
+      admin("setup", "complete", "backups")
     rescue StandardError
       close
       raise

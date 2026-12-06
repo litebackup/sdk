@@ -32,6 +32,7 @@
     "maximum_local_databases": 0,
     "offload_durability": "cloud",
     "offload_rollback_journal": true,
-    "failover": false
+    "failover": false,
+    "latency_millis": null
   }
 }

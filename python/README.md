@@ -56,6 +56,12 @@ background. Call it on every start: the same path and settings return the
 saved rule, and other settings raise `LitebackupError` with code `rule_exists` and
 the saved rule in `attributes["rule"]`.
 
+A change waits at most the rule's backup latency before the daemon sends it
+to your server. Pass `latency` (seconds or a `timedelta`), from 1 ms up to a
+day, to set it for the rule; the server's, 10 s unless it sets another,
+applies otherwise. `databases.sync(name)` skips that wait: it backs the
+database up right away and returns once your server has it.
+
 Every failure is one `LitebackupError` with `code`, `message`, `status`,
 `request_id` (to quote when reporting a problem, or `None`), `field` (the
 request field at fault, or `None`), and `attributes`:

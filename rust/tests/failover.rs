@@ -11,7 +11,7 @@ use std::time::Duration;
 use futures_util::StreamExt as _;
 use litebackup::{Client, ErrorCode, Failover, FailoverNotice, FailoverNotices, FailoverOptions, Role};
 use serde_json::{Value, json};
-use support::{Answer, FakeDaemon, client_to};
+use support::{Answer, FakeDaemon, client_to, fixture_names, read_fixture};
 
 const NAME: &str = "main.sqlite";
 const EVENTS: &str = "/v1/events/list";
@@ -95,6 +95,30 @@ async fn the_start_role_comes_first_then_each_change() {
     assert!(failover.is_origin());
     assert_eq!(failover.name(), NAME);
     assert!(failover.notices().is_none(), "the notices are handed out once");
+}
+
+/// The fixtures in `testdata/contract/failover`: the start reports the status
+/// role of the database it answered, unknown while it drains, and the first
+/// notice is that role, with no other after it.
+#[tokio::test(start_paused = true)]
+async fn the_start_reports_its_database_status_role() {
+    for name in fixture_names("failover") {
+        let fixture = read_fixture("failover", &name);
+        let daemon = FakeDaemon::start(vec![
+            Answer::json(EVENTS, &events(&[], 5)).query(log_end()),
+            Answer::json("/v1/failovers/start", &fixture["start"]),
+            Answer::json("/v1/databases/status", &fixture["role_read"]),
+            Answer::json("/v1/backup-rules/stop", &json!({"lease_pending": false})),
+            quiet_long_polls(),
+        ]);
+        let (_client, failover, mut notices) = start(&daemon).await;
+        let role = fixture["role"].as_str().expect("the fixture's role");
+        assert_eq!(failover.role().as_str(), role, "{name}");
+        assert_eq!(notice_role(&next_notice(&mut notices).await), Some(role), "{name}");
+        let later = tokio::time::timeout(Duration::from_secs(30), notices.next()).await;
+        assert!(later.is_err(), "{name}: a notice after the start role: {later:?}");
+        failover.stop().await.unwrap();
+    }
 }
 
 #[tokio::test(start_paused = true)]

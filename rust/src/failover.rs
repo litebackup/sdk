@@ -185,11 +185,12 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 impl Failover {
     fn follow(client: &Client, started: FailoverStatus, cursor: i64) -> Self {
         let (sender, receiver) = mpsc::unbounded_channel();
+        let role = start_role(&started);
         let shared = Arc::new(FailoverShared {
             client: client.clone(),
             name: started.name,
             path: started.path,
-            state: Mutex::new(FailoverState { role: started.role, confirmed: Instant::now(), stopped: false }),
+            state: Mutex::new(FailoverState { role, confirmed: Instant::now(), stopped: false }),
             notices: Mutex::new(Some(receiver)),
             sender,
             stop: client.lifetime().child_token(),
@@ -293,6 +294,16 @@ fn status_role(status: &DatabaseStatus) -> Role {
         return Role::UNKNOWN;
     }
     status.role.clone()
+}
+
+/// The role a failover start reports: unknown when its database status would
+/// make a status read report it, as while the daemon still has to confirm the
+/// write lock, otherwise the role the start answered.
+fn start_role(started: &FailoverStatus) -> Role {
+    if status_role(&started.database) == Role::UNKNOWN {
+        return Role::UNKNOWN;
+    }
+    started.role.clone()
 }
 
 /// Whether an event type sets a failover's role: `role_changed`, and

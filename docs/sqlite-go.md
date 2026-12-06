@@ -61,6 +61,12 @@ _, err = client.StartBackup(ctx, "/var/lib/app/tenants/*.sqlite", &litebackup.St
 })
 ```
 
+A change waits at most the rule's backup latency before the daemon sends it
+to your server. `StartBackupArgs.Latency` sets it for the rule, from 1 ms up
+to a day; the server's, 10 s unless it sets another, applies when it is zero.
+`client.Sync(ctx, name)` skips that wait: it backs the database up right away
+and returns once your server has it.
+
 ## One-shot backup
 
 Run the foreground backup with a context or timeout for scheduled jobs.

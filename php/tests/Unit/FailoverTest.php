@@ -8,8 +8,10 @@ use Litebackup\Client;
 use Litebackup\ErrorCode;
 use Litebackup\Failover;
 use Litebackup\LitebackupError;
+use Litebackup\Tests\Support\ContractFixtures;
 use Litebackup\Tests\Support\DaemonTestCase;
 use Litebackup\Tests\Support\FakeDaemon;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
 
 /**
@@ -129,6 +131,36 @@ final class FailoverTest extends DaemonTestCase
         $paths = array_column($daemon->requests(), 'path');
         self::assertSame(['/v1/events/list', '/v1/failovers/start', '/v1/events/list'], array_slice($paths, 0, 3));
         self::assertSame(['after' => '5', 'wait_millis' => '500', 'limit' => '1000'], $daemon->requests()[2]['query']);
+    }
+
+    /** @return array<string, array{string}> */
+    public static function startFixtures(): array
+    {
+        return ContractFixtures::provide('failover');
+    }
+
+    /**
+     * The fixtures in testdata/contract/failover: the start reports the status
+     * role of the database it answered, unknown while it drains, and the first
+     * role callback hears that role and no other.
+     */
+    #[DataProvider('startFixtures')]
+    public function testStartReportsItsDatabaseStatusRole(string $name): void
+    {
+        $fixture = ContractFixtures::read('failover', $name);
+        $start = $fixture['start'];
+        self::assertIsArray($start);
+        $daemon = $this->startDaemon([
+            FakeDaemon::json(['path' => '/v1/events/list', 'query' => ['after' => '-1']], ['events' => [], 'next' => 5], 200, ['uses' => 0]),
+            FakeDaemon::json(['path' => '/v1/failovers/start'], $start),
+            FakeDaemon::json(['path' => '/v1/databases/status'], $fixture['role_read'], 200, ['uses' => 0]),
+            self::quietLongPolls(5),
+        ]);
+        $heard = [];
+        $failover = $this->startFailover($this->clientTo($daemon), $heard);
+        self::assertSame($fixture['role'], $failover->role());
+        $failover->follow(1.2);
+        self::assertSame([$fixture['role']], $heard);
     }
 
     /** A follow() of one second, as an app calls between its own work, still long-polls. */

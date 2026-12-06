@@ -73,7 +73,7 @@ module Litebackup
       @status = status
       @name = status.name
       @path = status.path
-      @role = status.role
+      @role = start_role(status)
       @cursor = cursor
       @event_wait = Failover.event_wait_seconds
       @confirmation_limit = Failover.confirmation_limit_seconds
@@ -163,6 +163,13 @@ module Litebackup
     # refused (conflicted), as after a denied event.
     def status_role(database)
       database.draining == true || database.state == Wire::STATE_CONFLICTED ? UNKNOWN : database.role
+    end
+
+    # The role a failover start reports: unknown when its database status
+    # would make a status read report it, as while the daemon still has to
+    # confirm the write lock, otherwise the role the start answered.
+    def start_role(status)
+      status_role(status.database) == UNKNOWN ? UNKNOWN : status.role
     end
 
     # Stops callbacks, waiting for one in progress on another thread to

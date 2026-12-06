@@ -47,6 +47,11 @@ final readonly class BackupRequest
          * word that nothing keeps them open while idle; WAL databases are offloaded either way
          */
         public ?bool $offloadRollbackJournal,
+        /**
+         * how long a change to the rule's databases may wait before the daemon sends it to the
+         * server, from 1 millisecond to a day; omitted uses the server's backup latency
+         */
+        public ?int $latencyMillis,
     ) {}
 
     /** Decodes BackupRequest from a JSON object. */
@@ -62,6 +67,7 @@ final readonly class BackupRequest
             maximumLocalDatabases: WireModel::integer($fields, 'maximum_local_databases', false),
             offloadDurability: WireModel::string($fields, 'offload_durability', false),
             offloadRollbackJournal: WireModel::boolean($fields, 'offload_rollback_journal', false),
+            latencyMillis: WireModel::integer($fields, 'latency_millis', false),
         );
     }
 }

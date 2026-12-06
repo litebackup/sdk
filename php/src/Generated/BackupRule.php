@@ -31,6 +31,8 @@ final readonly class BackupRule
         public string $offloadDurability,
         public bool $offloadRollbackJournal,
         public bool $failover,
+        /** the rule's own backup latency, or null when it uses the server's */
+        public ?int $latencyMillis,
     ) {}
 
     /** Decodes BackupRule from a JSON object. */
@@ -48,6 +50,7 @@ final readonly class BackupRule
             offloadDurability: WireModel::string($fields, 'offload_durability', true),
             offloadRollbackJournal: WireModel::boolean($fields, 'offload_rollback_journal', true),
             failover: WireModel::boolean($fields, 'failover', true),
+            latencyMillis: WireModel::integer($fields, 'latency_millis', false),
         );
     }
 }

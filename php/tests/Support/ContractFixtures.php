@@ -29,7 +29,7 @@ final class ContractFixtures
     ];
     /** Operations without a positional argument. */
     private const NO_POSITIONAL = ['session.summary', 'session.status', 'session.shutdown', 'databases.page', 'events.page', 'rules.list', 'replicas.list'];
-    private const DURATION_KEYS = ['timeout', 'lock_timeout', 'wait', 'cleanup_timeout'];
+    private const DURATION_KEYS = ['timeout', 'lock_timeout', 'wait', 'cleanup_timeout', 'latency'];
 
     /** @return list<string> */
     public static function names(string $fixtureDirectory): array

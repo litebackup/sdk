@@ -16,9 +16,9 @@ use std::path::PathBuf;
 use futures_util::StreamExt as _;
 use litebackup::startup::{self, StartupOptions};
 use litebackup::{
-    AcquireOptions, BackupOptions, Client, DatabasePageOptions, DatabaseStatus, Durability, Error, EventsOptions,
-    OffloadOptions, PageOptions, PrefixReplicaOptions, ReleaseOptions, ReleaseResult, ReplicaOptions, RestoreOptions,
-    RevertOptions, ShutdownOptions, SyncOptions, VersionsOptions, WatchOptions, WriteProtection,
+    AcquireOptions, BackupOptions, BackupRule, Client, DatabasePageOptions, DatabaseStatus, Durability, Error,
+    EventsOptions, OffloadOptions, PageOptions, PrefixReplicaOptions, ReleaseOptions, ReleaseResult, ReplicaOptions,
+    RestoreOptions, RevertOptions, ShutdownOptions, VersionsOptions, WatchOptions, WriteProtection,
 };
 use serde_json::{Map, Value, json};
 use support::{Answer, FakeDaemon, client_to, duration, fixture_names, read_fixture, skip_reason};
@@ -84,11 +84,7 @@ async fn invoke(client: &Client, operation: &str, args: &Map<String, Value>) -> 
         "rules.stop" => to_json(client.rules().stop(&args.required_text("id")).await?),
         "databases.get" => to_json(client.databases().get(&name).await?),
         "databases.page" => to_json(client.databases().page(database_page_options(&args)).await?),
-        "databases.sync" => {
-            let mut options = SyncOptions::default();
-            options.durability = args.durability("durability");
-            to_json(client.databases().sync_with_options(&name, options).await?)
-        }
+        "databases.sync" => to_json(client.databases().sync(&name).await?),
         "databases.writer" => to_json(client.databases().writer(&name).await?),
         "databases.offload" => {
             let mut options = OffloadOptions::default();
@@ -180,6 +176,7 @@ fn backup_options(args: &Arguments<'_>) -> BackupOptions {
     options.maximum_local_databases = args.count("maximum_local_databases");
     options.offload_durability = args.durability("offload_durability");
     options.offload_rollback_journal = args.flag("offload_rollback_journal");
+    options.latency = args.duration("latency");
     options
 }
 
@@ -442,6 +439,14 @@ fn fixture_time(time: &str) -> jiff::Timestamp {
 }
 
 #[test]
+fn rule_latency_decodes() {
+    let rule: BackupRule = answer("backup-start-latency");
+    assert_eq!(rule.latency_millis, Some(250));
+    let rule: BackupRule = answer("backup-start-name");
+    assert_eq!(rule.latency_millis, None);
+}
+
+#[test]
 fn state_times_decode() {
     let offloaded: DatabaseStatus = answer("databases-offload");
     assert_eq!(offloaded.offloaded, Some(fixture_time("2026-11-15T09:32:00Z")));
@@ -483,6 +488,30 @@ fn nullable_values_preserve_zero_and_empty() {
         (zero_event.name, zero_event.role, zero_event.path),
         (Some(String::new()), Some(String::new()), Some(String::new()))
     );
+    let absent_database: litebackup::DatabaseStatus =
+        serde_json::from_value(fixture["null"]["database_status"].clone()).unwrap();
+    let zero_database: litebackup::DatabaseStatus =
+        serde_json::from_value(fixture["zero"]["database_status"].clone()).unwrap();
+    assert_eq!(absent_database.full_scans, None);
+    assert_eq!(zero_database.full_scans, Some(Vec::new()));
+}
+
+/// A 1.21 daemon leaves out the fields 1.22 added; both read as `None`.
+#[tokio::test]
+async fn older_daemon_fills_absent_fields() {
+    let fixture = read_fixture("responses", "older-daemon");
+    let daemon = FakeDaemon::start(vec![
+        Answer::json("/v1/status/show", &fixture["status"]),
+        Answer::json("/v1/databases/status", &fixture["database_status"]),
+    ]);
+    daemon.set_client_version(Some("1.21.3"));
+    let client = client_to(&daemon).await;
+    assert_eq!(fixture["expected"], json!({"paused": null, "full_scans": null}));
+    let status = client.session().status(PageOptions::default()).await.unwrap();
+    assert_eq!(status.paused, None);
+    assert_eq!(status.databases[0].full_scans, None);
+    let database = client.databases().get("app.sqlite").await.unwrap();
+    assert_eq!(database.full_scans, None);
 }
 
 /// A fixture's exchanges as answers, each used once, in order.

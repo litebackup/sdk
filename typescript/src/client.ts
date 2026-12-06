@@ -1,7 +1,7 @@
 import { setTimeout as delay } from "node:timers/promises";
 
-import { foregroundBackup, sourcePath, type StartBackupOptions, type BackupOptions, type BackupSource } from "./backup.js";
-import { camelize } from "./case.js";
+import { foregroundBackup, maximumLatencyMillis, sourcePath, type StartBackupOptions, type BackupOptions, type BackupSource } from "./backup.js";
+import { camelize, fillAbsentFields } from "./case.js";
 import { deadlineGraceMillis, milliseconds, type Duration } from "./duration.js";
 import { Failover, type FailoverOptions } from "./failover.js";
 import type { components } from "./generated/client.js";
@@ -114,10 +114,7 @@ export interface AcquireOptions extends SignalOptions {
 }
 
 /** Options for an explicit sync after committing a write. */
-export interface SyncOptions extends SignalOptions {
-  /** Wait for a fresh origin capture acknowledged by the server. */
-  durability?: "server";
-}
+export type SyncOptions = SignalOptions;
 
 /** Options for release. */
 export interface ReleaseOptions extends SignalOptions {
@@ -477,7 +474,7 @@ export class Litebackup {
       throw responseError(response.status, response.body, response.headers[requestIdHeader]);
     }
     try {
-      return camelize(JSON.parse(response.body) as T);
+      return fillAbsentFields(camelize(JSON.parse(response.body) as T));
     } catch (error) {
       throw new LitebackupError("invalid_response", "the daemon returned invalid JSON", response.status, { cause: error });
     }
@@ -502,6 +499,11 @@ export class Litebackup {
     const offloadDurability = offloadDurabilityChoice(options.offloadDurability);
     if (offloadDurability) body.offload_durability = offloadDurability;
     if (options.offloadRollbackJournal) body.offload_rollback_journal = true;
+    if (options.latency !== undefined) {
+      const latency = milliseconds(options.latency);
+      if (latency > maximumLatencyMillis) throw new LitebackupError(ErrorCode.invalidArgument, "a backup latency must be at most 24h", 0);
+      if (latency > 0) body.latency_millis = latency;
+    }
     return this.call("POST", "/v1/backup-rules/start", body, options);
   }
 
@@ -754,13 +756,12 @@ export class Litebackup {
     return this.call("GET", `/v1/databases/status?${new URLSearchParams({ name })}`, undefined, options);
   }
 
-  /** Syncs a database now and resolves once the server acknowledged it. */
+  /**
+   * Backs a database up now, whatever its backup latency, and resolves once
+   * the server acknowledged a capture taken after the call.
+   */
   async #sync(name: string, options: SyncOptions = {}): Promise<DatabaseStatus> {
     const body: Schemas["SyncRequest"] = { name };
-    if (options.durability !== undefined) {
-      if (options.durability !== "server") throw new LitebackupError(ErrorCode.invalidArgument, "sync durability must be server", 0);
-      body.durability = options.durability;
-    }
     return this.call("POST", "/v1/databases/sync", body, options);
   }
 

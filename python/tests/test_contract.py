@@ -101,9 +101,9 @@ def operation_call(operation: str, args: dict[str, Any]) -> tuple[str, str, list
     elif operation == "session.shutdown":
         pass_keywords("durability")
         pass_keywords("timeout", convert=duration)
-    elif operation in ("databases.get", "databases.writer", "backups.stop", "replicas.stop"):
+    elif operation in ("databases.get", "databases.sync", "databases.writer", "backups.stop", "replicas.stop"):
         positional = [args["name"]]
-    elif operation in ("databases.sync", "databases.offload"):
+    elif operation == "databases.offload":
         positional = [args["name"]]
         pass_keywords("durability")
     elif operation == "databases.restore":
@@ -130,6 +130,7 @@ def operation_call(operation: str, args: dict[str, Any]) -> tuple[str, str, list
     elif operation == "backups.start":
         positional = [path_argument(args["source"])]
         pass_keywords("name", "prefix", "exclude", "maximum_local_databases", "offload_durability", "offload_rollback_journal")
+        pass_keywords("latency", convert=duration)
     elif operation == "rules.stop":
         positional = [args["id"]]
     elif operation == "replicas.start":
@@ -623,6 +624,12 @@ def test_status_times() -> None:
     assert status.synced_cloud.archived == datetime.fromisoformat("2026-11-15T09:30:00Z")
 
 
+def test_rule_latency() -> None:
+    """A rule's latency_millis decodes as its number, and null as None when the rule uses the server's."""
+    assert decode(models.BackupRule, read_fixture("requests", "backup-start-latency")["response"]).latency_millis == 250
+    assert decode(models.BackupRule, read_fixture("requests", "backup-start-name")["response"]).latency_millis is None
+
+
 def test_state_times() -> None:
     """Each state's timestamp decodes: an offloaded database's, a retrying origin's, and a pending origin's."""
     offloaded = decode(DatabaseStatus, read_fixture("requests", "databases-offload")["response"])
@@ -756,6 +763,27 @@ def test_nullable_response_families() -> None:
                 assert actual == datetime.fromisoformat(expected), (name, field)
             elif not isinstance(expected, dict):
                 assert actual == expected, (name, field)
+
+
+async def test_older_daemon(client_mode: str, daemons: list[ContractDaemon]) -> None:
+    """A 1.21 daemon leaves out the fields 1.22 added; both read as None."""
+    fixture = read_fixture("responses", "older-daemon")
+    expected = fixture["expected"]
+
+    def reply(received: Received) -> Reply:
+        answer = fixture["status"] if received.path == "/v1/status/show" else fixture["database_status"]
+        return 200, "application/json", json.dumps(answer).encode()
+
+    daemon = start_daemon(daemons, reply, "1.21.3")
+    client = make_client(client_mode, daemon)
+    try:
+        status = await call_client(client_mode, client, lambda client: client.session.status())
+        assert status.paused is expected["paused"]
+        assert status.databases[0].full_scans is expected["full_scans"]
+        database = await call_client(client_mode, client, lambda client: client.databases.get("app.sqlite"))
+        assert database.full_scans is expected["full_scans"]
+    finally:
+        await close(client)
 
 
 def integration_daemon(daemons: list[ContractDaemon], exchanges: list[dict[str, Any]]) -> ContractDaemon:

@@ -65,7 +65,8 @@
       "machine_label": null,
       "maintenance": null,
       "offload_on_release": null,
-      "offload_durability": null
+      "offload_durability": null,
+      "full_scans": null
     },
     "status": {
       "next": null,
@@ -76,6 +77,7 @@
       "lease_expires": null,
       "watch": "",
       "open_file_limit": null,
+      "paused": null,
       "unreadable_paths": [],
       "databases": []
     },
@@ -131,7 +133,8 @@
         "machine_label": null,
         "maintenance": null,
         "offload_on_release": null,
-        "offload_durability": null
+        "offload_durability": null,
+        "full_scans": null
       },
       "checkpointed": false,
       "vacuumed": false,
@@ -189,6 +192,7 @@
     "server_setup_steps": {
       "bucket": null,
       "key_backup": null,
+      "backups": null,
       "retention": null
     },
     "server_setup_state": {
@@ -353,6 +357,8 @@
       "id": "",
       "name": "",
       "provider": "",
+      "directory": null,
+      "storage_error": null,
       "endpoint": null,
       "region": null,
       "bucket": "",
@@ -496,7 +502,8 @@
       "machine_label": "",
       "maintenance": false,
       "offload_on_release": false,
-      "offload_durability": "server"
+      "offload_durability": "server",
+      "full_scans": []
     },
     "status": {
       "next": "",
@@ -507,6 +514,7 @@
       "lease_expires": "0001-01-01T00:00:00Z",
       "watch": "",
       "open_file_limit": 0,
+      "paused": "",
       "unreadable_paths": [],
       "databases": []
     },
@@ -562,7 +570,8 @@
         "machine_label": "",
         "maintenance": false,
         "offload_on_release": false,
-        "offload_durability": "server"
+        "offload_durability": "server",
+        "full_scans": []
       },
       "checkpointed": false,
       "vacuumed": false,
@@ -610,7 +619,8 @@
         "machine_label": "",
         "maintenance": false,
         "offload_on_release": false,
-        "offload_durability": "server"
+        "offload_durability": "server",
+        "full_scans": []
       },
       "prefix_replica": {
         "id": "",
@@ -664,6 +674,7 @@
     "server_setup_steps": {
       "bucket": "0001-01-01T00:00:00Z",
       "key_backup": "0001-01-01T00:00:00Z",
+      "backups": "0001-01-01T00:00:00Z",
       "retention": "0001-01-01T00:00:00Z"
     },
     "server_setup_state": {
@@ -852,6 +863,8 @@
       "id": "",
       "name": "",
       "provider": "",
+      "directory": "",
+      "storage_error": "",
       "endpoint": "",
       "region": "",
       "bucket": "",

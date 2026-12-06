@@ -80,6 +80,23 @@ how far a version must reach: server once the server holds it, cloud once the bu
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
+class FullScanCount:
+    reason: str
+    """
+    why every page was read, such as first_sync, verify, hints_lost, hints_lost_in_background, staged_resume, head_match, file_replaced, or unchanged_check; a reason this list does not name may appear
+    """
+    count: int
+    bytes: int
+    """
+    the pages read times the page size, summed over the scans
+    """
+    scanned: datetime
+    """
+    when the newest of these scans ended
+    """
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
 class DatabaseStatus:
     name: str
     path: str
@@ -179,6 +196,10 @@ class DatabaseStatus:
     """
     what an offload of this acquired copy waits for: server removes the released copy once the server holds its last version, cloud once the bucket holds it too. An acquire, a release with offload, and an explicit offload each save the durability they asked for. Absent when the database is not acquired
     """
+    full_scans: list[FullScanCount] | None
+    """
+    the syncs and checks that read every page of this database in this client session, by reason, empty when there were none. Null unless the request set include_full_scans, and from a daemon before 1.22, which does not count them; an SDK reads it as null when absent
+    """
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
@@ -196,6 +217,10 @@ class Status:
     open_file_limit: int | None
     """
     The soft limit on open files the daemon runs with. Each active backup holds about four, and the daemon lowers its default number of active backups to fit.
+    """
+    paused: str | None
+    """
+    why the client does no work with the server, such as a server that needs a newer client protocol, or one this client session has not reached; local changes stay pending, and the client resumes on its own once the server answers with a protocol it shares. Null while it is not paused
     """
     unreadable_paths: list[Event]
     """
@@ -261,6 +286,10 @@ class BackupRule:
     """
     offload_rollback_journal: bool
     failover: bool
+    latency_millis: int | None
+    """
+    the rule's own backup latency, or null when it uses the server's
+    """
     exclude: list[str] | None = None
     """
     File or directory patterns to skip, absolute or relative to the fixed directory of the source. ** matches zero or more components.
@@ -381,10 +410,6 @@ class RevertResult:
 @dataclass(frozen=True, kw_only=True, slots=True)
 class SyncRequest:
     name: str
-    durability: Literal["server"] | None = None
-    """
-    wait for a fresh origin capture confirmed by the server
-    """
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
@@ -543,6 +568,10 @@ class BackupRequest:
     offload_rollback_journal: bool | None = None
     """
     lets maximum_local_databases offload rollback-journal databases too, on the operator's word that nothing keeps them open while idle; WAL databases are offloaded either way
+    """
+    latency_millis: int | None = None
+    """
+    how long a change to the rule's databases may wait before the daemon sends it to the server, from 1 millisecond to a day; omitted uses the server's backup latency
     """
 
 

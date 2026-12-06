@@ -27,6 +27,12 @@ The rule is saved locally before listing and uploads finish. Call
 `backups.start` on every start: the same path and settings return the saved
 rule. Keep the daemon and its local state on persistent storage.
 
+A change waits at most the rule's backup latency before the daemon sends it
+to your server. Pass `latency` (milliseconds, or a string such as `"2s"`), from
+1 ms up to a day, to set it for the rule; the server's, 10 s unless it sets
+another, applies otherwise. `databases.sync(name)` skips that wait: it backs
+the database up right away and returns once your server has it.
+
 Code that has the handle but not its path can ask SQLite which file the
 handle opened, which is what the path helpers do:
 

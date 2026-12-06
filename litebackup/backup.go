@@ -33,7 +33,14 @@ type StartBackupArgs struct {
 	// lock shows an idle rollback-journal connection. WAL databases are
 	// offloaded either way.
 	OffloadRollbackJournal bool
+	// Latency is how long a change may wait before the daemon sends it to the
+	// server, up to MaximumLatency. The daemon sends at most one version per
+	// database per latency period. Zero uses the server's backup latency.
+	Latency time.Duration
 }
+
+// MaximumLatency is the longest backup latency a rule may set.
+const MaximumLatency = 24 * time.Hour
 
 // BackupArgs configures a foreground backup job.
 type BackupArgs struct {
@@ -65,11 +72,16 @@ func (c *Client) StartBackup(
 	if err := validateStartBackup(path, args); err != nil {
 		return nil, err
 	}
+	latency, err := millis(args.Latency, "latency")
+	if err != nil {
+		return nil, err
+	}
 	absolute, err := absolutePath(path)
 	if err != nil {
 		return nil, err
 	}
 	body := BackupRequest{
+		LatencyMillis:          latency,
 		Path:                   absolute,
 		Name:                   args.Name,
 		Prefix:                 args.Prefix,
@@ -100,6 +112,9 @@ func validateStartBackup(path string, args *StartBackupArgs) error {
 	}
 	if args != nil && args.Name != "" && args.Prefix != "" {
 		return invalidArgument("choose a name or a prefix")
+	}
+	if args != nil && args.Latency > MaximumLatency {
+		return invalidArgument("a backup latency must be at most 24h")
 	}
 	if args != nil {
 		return validateOffloadDurability(args.OffloadDurability)

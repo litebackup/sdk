@@ -11,9 +11,9 @@ wire names (Rust writes `type` as `r#type`).
 
 ## Sync after a sensitive write
 
-Commit the SQLite transaction, await database sync with `durability: "server"`,
-then report success. The single request waits for an origin capture taken after
-the request. Its `synced_server.version` and `synced_server.state_digest`
+Commit the SQLite transaction, await database sync, then report success.
+Sync ignores the database's backup latency: the single request waits for an
+origin capture taken after the request. Its `synced_server.version` and `synced_server.state_digest`
 identify the recoverable version on this server. The server and its storage
 must survive. A replica or a copy that cannot capture its writes is refused.
 
@@ -35,6 +35,7 @@ can recognize the earlier commit.
 | `binary/` | platforms and their npm package, release file, wheel platform, and gem platforms | TypeScript, Python, Ruby, wheel and gem builds; PHP and Rust bundle no binary |
 | `credentials/` | a `LITEBACKUP_API_KEY` value and whether it is an API key, a join token, none, or refused | every SDK |
 | `integrations/` | a framework integration's `acquire` and `drain_on_shutdown`: the requests at startup and at shutdown, and the error either phase raises | every SDK's integrations |
+| `failover/` | a failover start answer, the answer to later role reads, and the role the start reports | every SDK |
 
 Arguments in fixtures are snake_case and language-neutral:
 
@@ -107,8 +108,10 @@ acquire; an explicit acquire retries immediately.
   moment could get the mask 0. A umask outside 0 to 0777 is
   `invalid_argument`.
 - **Durations.** A server-side `timeout` is sent as `timeout_millis`, in whole
-  milliseconds. Event waits are sent as `wait_millis`. A negative duration is
-  `invalid_argument`.
+  milliseconds. Event waits are sent as `wait_millis`. A backup start's
+  `latency` is sent as `latency_millis`; a zero latency is not sent, so the
+  rule uses the server's backup latency, and one longer than a day is
+  `invalid_argument`. A negative duration is `invalid_argument`.
 - **Times.** Restore and revert times are sent in UTC with a `Z` suffix and with
   fractional seconds only when they are not zero, trailing zeros removed:
   `2026-11-15T09:30:00Z`, `2026-11-15T09:30:00.25Z`.
@@ -249,7 +252,11 @@ TypeScript `FailoverRole`, Python and Ruby `"unknown"`, PHP
 false while it holds. A `denied` event newer than the
 last role read, and a role read whose state is `conflicted`, make it
 `unknown`: the daemon refused this machine's file, and the failover stays conflicted
-there until it is started again with `discard_local` or stopped.
+there until it is started again with `discard_local` or stopped. The role
+a start reports is the status role of the answer's `database`, as a role
+read's is: `unknown` while it is draining or conflicted, as when the
+failover started before the server answered, or before the daemon
+confirmed its lock after a pause or a lapsed lease.
 
 - The role callback (`OnRoleChange`, `on_role_change`, the TypeScript
   `origin`, `replica`, and `unknown` listeners) first hears the role the
@@ -451,7 +458,7 @@ create(path)            when path is given and nothing is there: an empty file, 
 acquire(name, path, acquire options)    the first lease of the name only
 open(path)              adapter: open the existing file, never create one
 work(connection)        the caller's code
-sync(name, durability: server)  after successful work with durability; cloud then waits for this version in the bucket
+sync(name)              after successful work with durability; cloud then waits for this version in the bucket
 close(connection)       adapter: roll back an unfinished transaction, then close
 release(name, durability, offload, timeout_millis: what close left of the cleanup timeout)
 ```

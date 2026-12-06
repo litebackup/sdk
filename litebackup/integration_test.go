@@ -91,8 +91,8 @@ func startDevelopmentServer(t *testing.T) *developmentServer {
 		server.address,
 		"--archive-delay",
 		"1s",
-		"--minimum-sync-interval",
-		"0s",
+		"--backup-latency",
+		"100ms",
 		"--session-lease",
 		integrationLease.String(),
 		"--session-heartbeat",
@@ -165,7 +165,7 @@ func startDevelopmentServer(t *testing.T) *developmentServer {
 		"local",
 	)
 	server.admin("setup", "complete", "key_backup")
-	server.admin("setup", "complete", "retention")
+	server.admin("setup", "complete", "backups")
 	return server
 }
 
@@ -1023,7 +1023,7 @@ func TestIntegrationSyncToServer(t *testing.T) {
 					},
 				})
 			}
-			ack, err := writer.Sync(ctx, "app.db", &SyncArgs{Durability: DurabilityServer})
+			ack, err := writer.Sync(ctx, "app.db")
 			if err != nil {
 				t.Fatal(err)
 			}

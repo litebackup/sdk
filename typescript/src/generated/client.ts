@@ -115,7 +115,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description Sync a database now. With server durability, wait for a new origin capture and return its acknowledged version and state digest. An acquired database that is released, by a release or a drain, does not sync and is denied with 400 invalid_argument; acquire it to sync its writes. */
+        /** @description Back a database up now, whatever its backup latency. The daemon captures the file after the request arrives and answers once the server has acknowledged that capture, with its version and state digest. An acquired database that is released, by a release or a drain, does not sync and is denied with 400 invalid_argument; acquire it to sync its writes. */
         post: operations["syncDatabase"];
         delete?: never;
         options?: never;
@@ -424,6 +424,23 @@ export interface components {
          * @enum {string}
          */
         Durability: "server" | "cloud";
+        /** @description the full scans of one database for one reason in this client session */
+        FullScanCount: {
+            /** @description why every page was read, such as first_sync, verify, hints_lost, hints_lost_in_background, staged_resume, head_match, file_replaced, or unchanged_check; a reason this list does not name may appear */
+            reason: string;
+            /** Format: int64 */
+            count: number;
+            /**
+             * Format: int64
+             * @description the pages read times the page size, summed over the scans
+             */
+            bytes: number;
+            /**
+             * Format: date-time
+             * @description when the newest of these scans ended
+             */
+            scanned: string;
+        };
         DatabaseStatus: {
             name: string;
             path: string;
@@ -505,6 +522,8 @@ export interface components {
             offload_on_release: boolean | null;
             /** @description what an offload of this acquired copy waits for: server removes the released copy once the server holds its last version, cloud once the bucket holds it too. An acquire, a release with offload, and an explicit offload each save the durability they asked for. Absent when the database is not acquired */
             offload_durability: components["schemas"]["Durability"] | null;
+            /** @description the syncs and checks that read every page of this database in this client session, by reason, empty when there were none. Null unless the request set include_full_scans, and from a daemon before 1.22, which does not count them; an SDK reads it as null when absent */
+            full_scans: components["schemas"]["FullScanCount"][] | null;
         };
         Status: {
             /** @description Pass this name as after to read the next page. Omitted on the last page. */
@@ -521,6 +540,8 @@ export interface components {
              * @description The soft limit on open files the daemon runs with. Each active backup holds about four, and the daemon lowers its default number of active backups to fit.
              */
             open_file_limit: number | null;
+            /** @description why the client does no work with the server, such as a server that needs a newer client protocol, or one this client session has not reached; local changes stay pending, and the client resumes on its own once the server answers with a protocol it shares. Null while it is not paused */
+            paused: string | null;
             /** @description the paths a backup rule cannot read, most recent first; the events API has the history */
             unreadable_paths: components["schemas"]["Event"][];
             databases: components["schemas"]["DatabaseStatus"][];
@@ -546,6 +567,11 @@ export interface components {
             offload_durability: components["schemas"]["Durability"];
             offload_rollback_journal: boolean;
             failover: boolean;
+            /**
+             * Format: int64
+             * @description the rule's own backup latency, or null when it uses the server's
+             */
+            latency_millis: number | null;
         };
         Error: {
             code: components["schemas"]["ErrorCode"];
@@ -646,11 +672,6 @@ export interface components {
         };
         SyncRequest: {
             name: string;
-            /**
-             * @description wait for a fresh origin capture confirmed by the server
-             * @enum {string}
-             */
-            durability?: "server";
         };
         AcquireRequest: {
             name: string;
@@ -765,6 +786,11 @@ export interface components {
             offload_durability?: components["schemas"]["Durability"];
             /** @description lets maximum_local_databases offload rollback-journal databases too, on the operator's word that nothing keeps them open while idle; WAL databases are offloaded either way */
             offload_rollback_journal?: boolean;
+            /**
+             * Format: int64
+             * @description how long a change to the rule's databases may wait before the daemon sends it to the server, from 1 millisecond to a day; omitted uses the server's backup latency
+             */
+            latency_millis?: number;
         };
         BackupList: {
             rules: components["schemas"]["BackupRule"][];
@@ -927,6 +953,8 @@ export interface operations {
                 /** @description Return names after this cursor in binary sort order. */
                 after?: string;
                 limit?: number;
+                /** @description Include each database's full scans by reason in this client session. */
+                include_full_scans?: boolean;
             };
             header: {
                 /** @description the calling SDK's or command's version, optionally after its name, as in typescript/1.1.0; without it the call is denied with 400 invalid_argument, and older than Litebackup-Minimum-SDK-Version with 426 sdk_unsupported */

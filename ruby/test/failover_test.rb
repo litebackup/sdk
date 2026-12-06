@@ -529,6 +529,45 @@ class FailoverTest < Minitest::Test
   end
 end
 
+# Runs the fixtures in testdata/contract/failover: the start reports the
+# status role of the database it answered, unknown while it drains, and the
+# first role callback hears that role and no other.
+class FailoverStartFixtureTest < Minitest::Test
+  FIXTURES = File.join(CONTRACT_ROOT, "failover")
+
+  Dir[File.join(FIXTURES, "*.json")].map { |path| File.basename(path, ".json") }.sort.each do |name|
+    define_method("test_start_reports_its_database_status_role_#{name.tr("-", "_")}") do
+      fixture = JSON.parse(File.read(File.join(FIXTURES, "#{name}.json")))
+      daemon = ContractDaemon.new { |received| reply(fixture, received) }
+      roles = []
+      Litebackup::Client.open(socket_path: daemon.socket_path) do |client|
+        failover = client.failovers.start(fixture["start"]["path"], on_role_change: ->(role) { roles << role })
+        assert_equal(fixture["role"], failover.role)
+        await_reported { roles.size == 1 }
+        sleep(0.2)
+        assert_equal([fixture["role"]], roles)
+        failover.stop
+      end
+    ensure
+      daemon&.close
+    end
+  end
+
+  def reply(fixture, received)
+    case received.path
+    when "/v1/failovers/start" then json_answer(fixture["start"])
+    when "/v1/databases/status" then json_answer(fixture["role_read"])
+    when "/v1/backup-rules/stop" then json_answer("lease_pending" => false)
+    else
+      after = received.query.fetch("after", "0")
+      return json_answer("events" => [], "next" => 7) unless received.query.key?("wait_millis")
+
+      sleep(0.05)
+      json_answer("events" => [], "next" => after.to_i)
+    end
+  end
+end
+
 # The follower's decisions, without a daemon.
 class FailoverStateTest < Minitest::Test
   def failover_state(on_role_change: nil, on_denied: nil)

@@ -121,6 +121,11 @@ Register the file your app opens. The call returns once the backup rule is
 saved, and the client backs up every later change in the background. Calling
 it again on the next start returns the same rule.
 
+A change waits at most the backup latency before the client sends it: 10 s
+unless your server sets another, or the rule sets its own with `latency`, from
+1 ms up to a day. `sync` skips that wait and returns once your server has the
+database.
+
 ```ts
 import { mkdirSync } from "node:fs";
 import Database from "better-sqlite3";

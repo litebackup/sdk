@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: Litebackup socket API
-  version: 1.21.3
+  version: 1.22.0
   description: The Litebackup client's unix-socket API for SDKs and the litebackup CLI. Every call carries Litebackup-SDK-Version; responses carry Litebackup-Client-Version and Litebackup-Minimum-SDK-Version, and an SDK older than the minimum is denied with 426 sdk_unsupported.
 paths:
   /v1/status/show:
@@ -28,6 +28,12 @@ paths:
             minimum: 1
             maximum: 1000
             default: 100
+        - in: query
+          name: include_full_scans
+          schema:
+            type: boolean
+            default: false
+          description: Include each database's full scans by reason in this client session.
       responses:
         '200':
           description: success
@@ -498,7 +504,7 @@ paths:
   /v1/databases/sync:
     post:
       operationId: syncDatabase
-      description: Sync a database now. With server durability, wait for a new origin capture and return its acknowledged version and state digest. An acquired database that is released, by a release or a drain, does not sync and is denied with 400 invalid_argument; acquire it to sync its writes.
+      description: Back a database up now, whatever its backup latency. The daemon captures the file after the request arrives and answers once the server has acknowledged that capture, with its version and state digest. An acquired database that is released, by a release or a drain, does not sync and is denied with 400 invalid_argument; acquire it to sync its writes.
       responses:
         '200':
           description: success
@@ -1936,6 +1942,29 @@ components:
       x-enum-varnames:
         - Server
         - Cloud
+    FullScanCount:
+      type: object
+      description: the full scans of one database for one reason in this client session
+      properties:
+        reason:
+          type: string
+          description: why every page was read, such as first_sync, verify, hints_lost, hints_lost_in_background, staged_resume, head_match, file_replaced, or unchanged_check; a reason this list does not name may appear
+        count:
+          type: integer
+          format: int64
+        bytes:
+          type: integer
+          format: int64
+          description: the pages read times the page size, summed over the scans
+        scanned:
+          type: string
+          format: date-time
+          description: when the newest of these scans ended
+      required:
+        - reason
+        - count
+        - bytes
+        - scanned
     DatabaseStatus:
       type: object
       properties:
@@ -2078,6 +2107,13 @@ components:
           description: 'what an offload of this acquired copy waits for: server removes the released copy once the server holds its last version, cloud once the bucket holds it too. An acquire, a release with offload, and an explicit offload each save the durability they asked for. Absent when the database is not acquired'
           nullable: true
           x-go-type-skip-optional-pointer: false
+        full_scans:
+          type: array
+          items:
+            $ref: '#/components/schemas/FullScanCount'
+          description: the syncs and checks that read every page of this database in this client session, by reason, empty when there were none. Null unless the request set include_full_scans, and from a daemon before 1.22, which does not count them; an SDK reads it as null when absent
+          nullable: true
+          x-go-type-skip-optional-pointer: false
       required:
         - name
         - path
@@ -2109,6 +2145,7 @@ components:
         - maintenance
         - offload_on_release
         - offload_durability
+        - full_scans
     Status:
       type: object
       properties:
@@ -2138,6 +2175,11 @@ components:
           format: int64
           nullable: true
           x-go-type-skip-optional-pointer: false
+        paused:
+          description: why the client does no work with the server, such as a server that needs a newer client protocol, or one this client session has not reached; local changes stay pending, and the client resumes on its own once the server answers with a protocol it shares. Null while it is not paused
+          type: string
+          nullable: true
+          x-go-type-skip-optional-pointer: false
         unreadable_paths:
           description: the paths a backup rule cannot read, most recent first; the events API has the history
           type: array
@@ -2157,6 +2199,7 @@ components:
         - next
         - lease_expires
         - open_file_limit
+        - paused
         - unreadable_paths
     ErrorCode:
       type: string
@@ -2255,6 +2298,12 @@ components:
           type: boolean
         failover:
           type: boolean
+        latency_millis:
+          type: integer
+          format: int64
+          nullable: true
+          x-go-type-skip-optional-pointer: false
+          description: the rule's own backup latency, or null when it uses the server's
       required:
         - id
         - path
@@ -2265,6 +2314,7 @@ components:
         - offload_durability
         - offload_rollback_journal
         - failover
+        - latency_millis
     Error:
       type: object
       properties:
@@ -2438,11 +2488,6 @@ components:
       properties:
         name:
           type: string
-        durability:
-          type: string
-          enum:
-            - server
-          description: wait for a fresh origin capture confirmed by the server
       required:
         - name
     AcquireRequest:
@@ -2631,6 +2676,12 @@ components:
         offload_rollback_journal:
           type: boolean
           description: lets maximum_local_databases offload rollback-journal databases too, on the operator's word that nothing keeps them open while idle; WAL databases are offloaded either way
+        latency_millis:
+          type: integer
+          format: int64
+          minimum: 1
+          maximum: 86400000
+          description: how long a change to the rule's databases may wait before the daemon sends it to the server, from 1 millisecond to a day; omitted uses the server's backup latency
       required:
         - path
     BackupList:

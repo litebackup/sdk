@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
-import { existsSync, lstatSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs";
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir, userInfo } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { ErrorCode, Litebackup, LitebackupError, apiKeyEnvironment, installCommand, litebackupBinary, sdkVersion, sessionSocket } from "../src/index.js";
 import { specErrorCodes } from "../src/generated/error_codes.js";
@@ -44,7 +44,7 @@ test("sends the SDK version, converts answers to camelCase, and maps errors", as
   for (const request of daemon.requests) {
     assert.equal(request.headers["litebackup-sdk-version"], `typescript/${sdkVersion}`);
   }
-  assert.equal(sdkVersion, "1.21.3");
+  assert.equal(sdkVersion, "1.22.0");
 });
 
 test("a GET that finds its connection closed is sent once more on a new one", async (t) => {
@@ -97,6 +97,32 @@ test("startBackup awaits the local rule and stop reports a pending lease", async
   // A handle is not a path: drivers have their own subpath exports.
   await assert.rejects(client.backups.start({ name: "x.db", memory: false, open: true } as unknown as string), LitebackupError);
   await assert.rejects(client.backups.start(new URL("https://example.com/x.db")), LitebackupError);
+});
+
+test("backups.start sends a latency in milliseconds and the rule reads it back", async (t) => {
+  const daemon = await FakeDaemon.start(t);
+  daemon.route("POST /v1/backup-rules/start", (req) => [200, { id: "rule", path: req.body!.path, latency_millis: req.body!.latency_millis ?? null }]);
+  const client = new Litebackup({ socketPath: daemon.socketPath });
+  await client.connect();
+  assert.equal((await client.backups.start("/var/lib/app/a.db", { latency: "2m" })).latencyMillis, 120_000);
+  assert.equal((await client.backups.start("/var/lib/app/a.db", { latency: 250 })).latencyMillis, 250);
+  assert.equal((await client.backups.start("/var/lib/app/a.db", { latency: 0 })).latencyMillis, null);
+  assert.deepEqual(
+    daemon.received("/v1/backup-rules/start").map((req) => req.body),
+    [{ path: "/var/lib/app/a.db", latency_millis: 120_000 }, { path: "/var/lib/app/a.db", latency_millis: 250 }, { path: "/var/lib/app/a.db" }],
+  );
+  await assert.rejects(client.backups.start("/var/lib/app/a.db", { latency: "25h" }), (error: unknown) => error instanceof LitebackupError && error.code === ErrorCode.invalidArgument);
+  await assert.rejects(client.backups.start("/var/lib/app/a.db", { latency: -1 }), (error: unknown) => error instanceof LitebackupError && error.code === ErrorCode.invalidArgument);
+  assert.equal(daemon.received("/v1/backup-rules/start").length, 3);
+});
+
+test("sync sends only the name", async (t) => {
+  const daemon = await FakeDaemon.start(t);
+  daemon.route("POST /v1/databases/sync", () => [200, databaseStatus("app.db", "origin", "synced", 3, 2)]);
+  const client = new Litebackup({ socketPath: daemon.socketPath });
+  await client.connect();
+  assert.equal((await client.databases.sync("app.db")).syncedServer?.version, 3);
+  assert.deepEqual(daemon.received("/v1/databases/sync").map((req) => req.body), [{ name: "app.db" }]);
 });
 test("restore, versions, replicate, and acquire send the socket fields", async (t) => {
   const daemon = await FakeDaemon.start(t);
@@ -516,6 +542,40 @@ test("failover listeners hear the role the start answered once", async (t) => {
   assert.equal(failover.isOrigin, false);
   assert.deepEqual(heard, ["origin"]);
 });
+
+/** A fixture in testdata/contract/failover: the daemon's answer to a failover start and to role reads, and the role the start reports. */
+interface FailoverStartFixture {
+  start: { path: string } & Record<string, unknown>;
+  role_read: Record<string, unknown>;
+  role: string;
+}
+
+const failoverFixtures = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "testdata", "contract", "failover");
+
+for (const name of readdirSync(failoverFixtures).filter((file) => file.endsWith(".json")).map((file) => file.slice(0, -5)).sort()) {
+  test(`a failover start reports its database's status role (${name})`, async (t) => {
+    const fixture = JSON.parse(readFileSync(join(failoverFixtures, `${name}.json`), "utf8")) as FailoverStartFixture;
+    const daemon = await FakeDaemon.start(t);
+    daemon.route("GET /v1/events/list", async (request) => {
+      const after = Number(request.query.get("after") ?? 0);
+      if (!request.query.get("wait_millis")) return [200, { events: [], next: 7 }];
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      return [200, { events: [], next: after }];
+    });
+    daemon.route("POST /v1/failovers/start", () => [200, fixture.start]);
+    daemon.route("GET /v1/databases/status", () => [200, fixture.role_read]);
+    daemon.route("POST /v1/backup-rules/stop", () => [200, {}]);
+    const litebackup = new Litebackup({ socketPath: daemon.socketPath });
+    t.after(() => litebackup.close());
+    const failover = await litebackup.failovers.start(fixture.start.path);
+    assert.equal(failover.role, fixture.role);
+    const heard: string[] = [];
+    failover.on("origin", () => heard.push("origin")).on("replica", () => heard.push("replica")).on("unknown", () => heard.push("unknown"));
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    assert.deepEqual(heard, [fixture.role]);
+    await failover.stop();
+  });
+}
 
 for (const deniedStatus of [false, true]) {
   test(`a failover whose daemon stops is unknown at once, and reads its role when the daemon returns (refused status ${deniedStatus})`, { timeout: 10_000 }, async (t) => {

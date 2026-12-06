@@ -344,6 +344,58 @@ func TestFailoverReportsStartRole(t *testing.T) {
 	})
 }
 
+// failoverStartFixture is a fixture in testdata/contract/failover: the
+// daemon's answer to a failover start and to role reads, and the role the
+// start reports.
+type failoverStartFixture struct {
+	Start    map[string]any `json:"start"`
+	RoleRead map[string]any `json:"role_read"`
+	Role     Role           `json:"role"`
+}
+
+// TestFailoverStartRoleFixtures checks that the start reports the status role
+// of the database it answered: unknown while it drains, though the answer
+// names origin, and that the first callback hears that role and no other.
+func TestFailoverStartRoleFixtures(t *testing.T) {
+	for name, fixture := range contractFixtures[failoverStartFixture](t, "failover", "/") {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				daemon := failoverDaemon(t, make(chan map[string]any), nil)
+				daemon.route("POST /v1/failovers/start", func(*fakeRequest) (int, any) {
+					return http.StatusOK, fixture.Start
+				})
+				daemon.route("GET /v1/databases/status", func(*fakeRequest) (int, any) {
+					return http.StatusOK, fixture.RoleRead
+				})
+				client := daemon.connect(t)
+				roles := make(chan Role, 4)
+				failover, err := client.StartFailover(
+					t.Context(),
+					fixture.Start["path"].(string),
+					&FailoverArgs{OnRoleChange: func(role Role) { roles <- role }},
+				)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if role := failover.Role(); role != fixture.Role {
+					t.Fatalf("start role %s, want %s", role, fixture.Role)
+				}
+				if role := receive(t, roles); role != fixture.Role {
+					t.Fatalf("first callback %s, want %s", role, fixture.Role)
+				}
+				select {
+				case role := <-roles:
+					t.Fatalf("an extra role change: %s", role)
+				case <-time.After(200 * time.Millisecond):
+				}
+				if err := failover.Stop(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+			})
+		})
+	}
+}
+
 // deniedMessage is the refusal a test daemon reports for a failover's file.
 const deniedMessage = "/var/lib/app/main.db differs from the server head; it was left as it is"
 

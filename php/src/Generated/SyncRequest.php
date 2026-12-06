@@ -10,12 +10,8 @@ use Litebackup\WireModel;
 
 final readonly class SyncRequest
 {
-    public const DURABILITY_SERVER = 'server';
-
     public function __construct(
         public string $name,
-        /** wait for a fresh origin capture confirmed by the server */
-        public ?string $durability,
     ) {}
 
     /** Decodes SyncRequest from a JSON object. */
@@ -24,7 +20,6 @@ final readonly class SyncRequest
         $fields = WireModel::fields($value, self::class);
         return new self(
             name: WireModel::string($fields, 'name', true),
-            durability: WireModel::string($fields, 'durability', false),
         );
     }
 }

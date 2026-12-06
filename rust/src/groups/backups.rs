@@ -35,7 +35,15 @@ pub struct BackupOptions {
     /// Lets the rule offload a rollback-journal database too, on the word
     /// that nothing keeps it open while idle.
     pub offload_rollback_journal: bool,
+    /// How long a change may wait before the daemon sends it to the server,
+    /// up to [`MAXIMUM_LATENCY`]. The daemon sends at most one version per
+    /// database per latency period. None or zero uses the server's backup
+    /// latency.
+    pub latency: Option<Duration>,
 }
+
+/// The longest backup latency a rule may set: a day.
+pub const MAXIMUM_LATENCY: Duration = Duration::from_hours(24);
 
 option_setters!(BackupOptions {
     name: impl Into<String> => Some(name.into()),
@@ -44,6 +52,7 @@ option_setters!(BackupOptions {
     maximum_local_databases: u32 => Some(maximum_local_databases),
     offload_durability: Durability => Some(offload_durability),
     offload_rollback_journal: bool => offload_rollback_journal,
+    latency: Duration => Some(latency),
 });
 
 /// Options of [`Backups::once`].
@@ -89,7 +98,7 @@ impl<'c> Backups<'c> {
     ///
     /// `rule_exists`, with the saved rule in `attributes()["rule"]`, for a path
     /// saved with different settings, and `invalid_argument` for an empty
-    /// source or a name and a prefix together.
+    /// source, a name and a prefix together, or a latency longer than a day.
     pub async fn start(&self, source: impl AsRef<Path>, options: BackupOptions) -> Result<BackupRule> {
         let source = source.as_ref();
         if source.as_os_str().is_empty() {
@@ -99,6 +108,9 @@ impl<'c> Backups<'c> {
         let prefix = options.prefix.as_deref().filter(|prefix| !prefix.is_empty());
         if name.is_some() && prefix.is_some() {
             return Err(Error::invalid_argument("choose a name or a prefix"));
+        }
+        if options.latency.is_some_and(|latency| latency > MAXIMUM_LATENCY) {
+            return Err(Error::invalid_argument("a backup latency must be at most 24 hours"));
         }
         let offload_durability = foreground::checked_durability(options.offload_durability.as_ref())?
             .filter(|durability| *durability != Durability::SERVER);
@@ -111,7 +123,8 @@ impl<'c> Backups<'c> {
                 options.maximum_local_databases.filter(|maximum| *maximum > 0).map(i64::from),
             )
             .optional_text("offload_durability", offload_durability.as_ref().map(Durability::as_str))
-            .flag("offload_rollback_journal", options.offload_rollback_journal);
+            .flag("offload_rollback_journal", options.offload_rollback_journal)
+            .millis("latency_millis", options.latency);
         if !options.exclude.is_empty() {
             body = body.value("exclude", Value::from(options.exclude));
         }

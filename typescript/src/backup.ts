@@ -26,8 +26,17 @@ export interface StartBackupOptions {
   offloadDurability?: Durability;
   /** Lets maximumLocalDatabases offload rollback-journal databases too. Set it only when nothing keeps them open while idle: no lock shows an idle rollback-journal connection. WAL databases are offloaded either way. */
   offloadRollbackJournal?: boolean;
+  /**
+   * How long a change may wait before the daemon sends it to the server, up
+   * to 24h. The daemon sends at most one version per database per latency
+   * period. Unset or 0 uses the server's backup latency.
+   */
+  latency?: Duration;
   signal?: AbortSignal;
 }
+
+/** The longest backup latency a rule may set: a day. */
+export const maximumLatencyMillis = 86_400_000;
 
 /** Options for backups.once(). */
 export interface BackupOptions {

@@ -30,6 +30,13 @@ final readonly class Status
          */
         public ?int $openFileLimit,
         /**
+         * why the client does no work with the server, such as a server that needs a newer client
+         * protocol, or one this client session has not reached; local changes stay pending, and the
+         * client resumes on its own once the server answers with a protocol it shares. Null while
+         * it is not paused
+         */
+        public ?string $paused,
+        /**
          * the paths a backup rule cannot read, most recent first; the events API has the history
          */
         public array $unreadablePaths,
@@ -49,6 +56,7 @@ final readonly class Status
             leaseExpires: WireModel::time($fields, 'lease_expires'),
             watch: WireModel::string($fields, 'watch', true),
             openFileLimit: WireModel::integer($fields, 'open_file_limit', false),
+            paused: WireModel::string($fields, 'paused', false),
             unreadablePaths: WireModel::models($fields, 'unreadable_paths', Event::fromWire(...), true),
             databases: WireModel::models($fields, 'databases', DatabaseStatus::fromWire(...), true),
         );

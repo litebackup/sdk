@@ -119,7 +119,7 @@ async function invoke(client: Litebackup, operation: string, args: Args, cwd: st
     case "databases.get":
       return client.databases.get(text("name"));
     case "databases.sync":
-      return client.databases.sync(text("name"), { durability: args.durability as "server" | undefined });
+      return client.databases.sync(text("name"));
     case "databases.offload":
       return client.databases.offload(text("name"), { durability: args.durability as "server" | "cloud" | undefined });
     case "databases.writer":
@@ -144,7 +144,7 @@ async function invoke(client: Litebackup, operation: string, args: Args, cwd: st
     case "databases.release":
       return client.databases.release(text("name"), { durability: args.durability as "cloud" | undefined, offload: args.offload as boolean | undefined, timeout: args.timeout as string | undefined });
     case "backups.start":
-      return client.backups.start(pathArg(args.source, cwd)!, { name: args.name as string | undefined, prefix: args.prefix as string | undefined, exclude: args.exclude as string[] | undefined, maximumLocalDatabases: number("maximum_local_databases"), offloadDurability: args.offload_durability as "server" | "cloud" | undefined, offloadRollbackJournal: args.offload_rollback_journal as boolean | undefined });
+      return client.backups.start(pathArg(args.source, cwd)!, { name: args.name as string | undefined, prefix: args.prefix as string | undefined, exclude: args.exclude as string[] | undefined, maximumLocalDatabases: number("maximum_local_databases"), offloadDurability: args.offload_durability as "server" | "cloud" | undefined, offloadRollbackJournal: args.offload_rollback_journal as boolean | undefined, latency: args.latency as string | undefined });
     case "backups.stop":
       return client.backups.stop(text("name"));
     case "rules.list":
@@ -770,4 +770,17 @@ test("contract nullable response families preserve null and present values", asy
       }
     }
   }
+});
+
+// A 1.21 daemon leaves out the fields 1.22 added; they read as the spec types them.
+test("contract older daemon fills absent fields", async (t) => {
+  const fixture = readFixture<{ status: Json; database_status: Json; expected: { paused: null; full_scans: null } }>("responses", "older-daemon");
+  const daemon = await contractDaemon(t, (request) => [200, "application/json", JSON.stringify(
+    request.path === "/v1/status/show" ? fixture.status : fixture.database_status
+  )]);
+  const status = await daemon.client.session.status();
+  assert.equal(status.paused, fixture.expected.paused);
+  assert.equal(status.databases[0]?.fullScans, fixture.expected.full_scans);
+  const database = await daemon.client.databases.get("app.sqlite");
+  assert.equal(database.fullScans, fixture.expected.full_scans);
 });

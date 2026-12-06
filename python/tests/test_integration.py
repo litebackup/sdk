@@ -69,7 +69,7 @@ class DevelopmentServer:
         self.log = open(os.path.join(self.directory, "server.log"), "w")  # noqa: SIM115
         self.process = subprocess.Popen(
             [self.binary, "server", "run", "--development", "--data-directory", self.data, "--listen-address", self.address,
-             "--archive-delay", "1s", "--minimum-sync-interval", "0s", "--session-lease", "3s", "--session-heartbeat", "1s",
+             "--archive-delay", "1s", "--backup-latency", "100ms", "--session-lease", "3s", "--session-heartbeat", "1s",
              "--health-address", "127.0.0.1:0"],
             stdout=self.log, stderr=self.log, env=self.environment,
         )  # fmt: skip
@@ -94,7 +94,7 @@ class DevelopmentServer:
             "local",
         )
         self.admin("setup", "complete", "key_backup")
-        self.admin("setup", "complete", "retention")
+        self.admin("setup", "complete", "backups")
 
     def admin(self, *arguments: str) -> str:
         return subprocess.run(

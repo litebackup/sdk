@@ -133,10 +133,15 @@ final class Databases extends Group
         return $this->client->call(Wire::revert($name, $version, $time));
     }
 
-    /** @param string $name */
-    public function sync(mixed $name, mixed $durability = null): DatabaseStatus
+    /**
+     * Backs a database up now, whatever its backup latency, and returns once
+     * the server acknowledged a capture taken after the call.
+     *
+     * @param string $name
+     */
+    public function sync(mixed $name): DatabaseStatus
     {
-        return $this->client->call(Wire::sync($name, $durability));
+        return $this->client->call(Wire::sync($name));
     }
 
     /**
