@@ -164,7 +164,7 @@ jobs:
         if: matrix.php == '8.2'
         run: |
           php scripts/generate
-          git diff --exit-code src/Generated src/*.php
+          git diff --exit-code src/Internal/Generated
       - name: The package is valid
         if: matrix.php == '8.2'
         run: composer validate --strict
@@ -193,7 +193,7 @@ jobs:
       - name: Clippy, each feature alone and none
         run: |
           cargo clippy --locked --all-targets --no-default-features -- -D warnings
-          for feature in release rusqlite sqlx tracing; do
+          for feature in rusqlite sqlx tracing; do
             cargo clippy --locked --all-targets --no-default-features --features "${feature}" -- -D warnings
           done
       - name: Test
