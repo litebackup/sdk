@@ -1,0 +1,31 @@
+{
+  "description": "A timeout of 0 means the default of 500 ms, not no time at all: an answer 300 ms late is still read.",
+  "operation": "databases.writer_ready",
+  "args": {
+    "name": "main.sqlite",
+    "timeout": "0s"
+  },
+  "request": {
+    "method": "GET",
+    "path": "/v1/databases/check-writer-readiness",
+    "query": {
+      "name": "main.sqlite"
+    }
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "name": "main.sqlite",
+      "ready": true,
+      "reason": null,
+      "lease_remaining_millis": 20000
+    },
+    "delay": "300ms"
+  },
+  "expect": {
+    "ready": true,
+    "reason": null,
+    "lease_remaining_maximum": "20000ms",
+    "error": false
+  }
+}

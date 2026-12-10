@@ -9,4 +9,10 @@ Rake::TestTask.new(:test) do |task|
   task.warning = true
 end
 
-task default: :test
+# Validates sig/, the public API's RBS signatures, against the core and
+# standard library signatures.
+task :signatures do
+  sh "rbs", "-I", "sig", "validate"
+end
+
+task default: %i[test signatures]

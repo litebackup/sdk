@@ -21,24 +21,30 @@ func TestContractStatusSummary(t *testing.T) {
 				t,
 				new(MinimumDaemonVersion),
 				func(request receivedRequest) (int, string, []byte) {
-					if request.Path != "/v1/status/summary" {
+					if request.Path != "/v1/status/get-summary" {
 						t.Errorf("path = %q, want summary", request.Path)
 					}
 					return http.StatusOK, "application/json", fixture.Response
 				},
 			)
-			summary, err := daemon.connect(t).StatusSummary(t.Context())
+			summary, err := daemon.connect(t).Session.Summary(t.Context())
 			if err != nil {
 				t.Fatal(err)
 			}
-			encoded, err := json.Marshal(summary)
-			if err != nil {
-				t.Fatal(err)
+			decoded := map[string]int64{
+				"total":            summary.Total,
+				"pending_count":    summary.PendingCount,
+				"syncing_count":    summary.SyncingCount,
+				"retrying_count":   summary.RetryingCount,
+				"synced_count":     summary.SyncedCount,
+				"waiting_count":    summary.WaitingCount,
+				"offloading_count": summary.OffloadingCount,
+				"offloaded_count":  summary.OffloadedCount,
+				"stopped_count":    summary.StoppedCount,
+				"conflicted_count": summary.ConflictedCount,
+				"error_count":      summary.ErrorCount,
 			}
-			var decoded, expected map[string]int64
-			if err := json.Unmarshal(encoded, &decoded); err != nil {
-				t.Fatal(err)
-			}
+			var expected map[string]int64
 			if err := json.Unmarshal(fixture.Response, &expected); err != nil {
 				t.Fatal(err)
 			}

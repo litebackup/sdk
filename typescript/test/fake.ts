@@ -1,4 +1,5 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server } from "node:http";
 import type { Socket } from "node:net";
 import { tmpdir } from "node:os";
@@ -19,8 +20,9 @@ export interface FakeRequest {
 /** An answer that closes the connection without answering, as a daemon does with an idle connection it drops. */
 export const hangUp = Symbol("hang up");
 
-/** An answer: status and JSON body, or hangUp. */
-export type Answer = [number, unknown] | typeof hangUp | Promise<[number, unknown] | typeof hangUp>;
+/** An answer: status, JSON body, and headers that replace the defaults, or hangUp. */
+type Answered = [number, unknown, Record<string, string>?];
+export type Answer = Answered | typeof hangUp | Promise<Answered | typeof hangUp>;
 
 /** A unix-socket HTTP server that answers like the litebackup daemon. */
 export class FakeDaemon {
@@ -49,7 +51,7 @@ export class FakeDaemon {
         const text = Buffer.concat(chunks).toString("utf8");
         const request: FakeRequest = { method: req.method ?? "", path: url.pathname, query: url.searchParams, body: text ? JSON.parse(text) : undefined, headers: req.headers, connection: connections.get(req.socket) ?? -1 };
         daemon!.requests.push(request);
-        res.setHeader("litebackup-client-version", "1.19.0");
+        res.setHeader("litebackup-client-version", "2.0.0");
         res.setHeader("content-type", "application/json");
         const route = daemon!.routes.get(`${request.method} ${request.path}`);
         if (!route) {
@@ -62,14 +64,15 @@ export class FakeDaemon {
           req.socket.destroy();
           return;
         }
-        const [status, body] = answer;
+        const [status, body, headers] = answer;
+        for (const [name, value] of Object.entries(headers ?? {})) res.setHeader(name, value);
         res.statusCode = status;
         res.end(JSON.stringify(body));
       });
     });
     server.on("connection", (socket: Socket) => connections.set(socket, accepted++));
     daemon = new FakeDaemon(directory, socketPath, server);
-    daemon.route("GET /v1/status/show", () => [200, { session, server: "http://example", client_version: "1.19.0", session_id: "s", watch: "inotify", databases: [] }]);
+    daemon.route("GET /v1/status/get", () => [200, { session, server: "http://example", client_version: "2.0.0", lease_id: "s", watch: "inotify", databases: [] }]);
     await daemon.serve();
     t.after(async () => {
       await daemon!.stop();
@@ -103,7 +106,7 @@ export class FakeDaemon {
 }
 
 /** A canned DatabaseStatus answer in the daemon's snake_case. */
-export function databaseStatus(name: string, role: string, state: string, server: number, cloud: number): Record<string, unknown> {
+export function databaseStatus(name: string, role: string, state: string, server: number, bucket: number): Record<string, unknown> {
   return {
     name,
     path: `/var/lib/app/${name}`,
@@ -113,11 +116,22 @@ export function databaseStatus(name: string, role: string, state: string, server
     failover: false,
     local_changed: false,
     synced_server: { version: server },
-    synced_cloud: { version: cloud },
+    synced_bucket: { version: bucket },
     journal_mode: "wal",
     page_count: 2,
     sync_count: 1,
     hint_misses: 0,
     full_scan_reason: "first",
   };
+}
+
+/** A litebackup stand-in that appends its command and the LITEBACKUP_API_KEY it got ("unset" without one) to a file. */
+export async function credentialStandIn(t: { after: (fn: () => Promise<void>) => void }): Promise<{ binaryPath: string; calls: () => Promise<string[]>; environment: NodeJS.ProcessEnv }> {
+  const directory = await mkdtemp(join(tmpdir(), "lb-credential-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const binaryPath = join(directory, "litebackup");
+  const callsFile = join(directory, "calls");
+  await writeFile(binaryPath, `#!/bin/sh\nprintf '%s %s\\n' "$1" "\${LITEBACKUP_API_KEY-unset}" >> '${callsFile}'\n`, { mode: 0o755 });
+  const calls = async () => existsSync(callsFile) ? (await readFile(callsFile, "utf8")).replace(/\n$/, "").split("\n") : [];
+  return { binaryPath, calls, environment: { PATH: process.env.PATH, HOME: directory, XDG_RUNTIME_DIR: directory } };
 }

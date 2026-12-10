@@ -1,0 +1,11 @@
+{
+  "description": "An explicit after of 0 with a cursor is still both, and sends nothing.",
+  "operation": "events.page",
+  "args": {
+    "after": 0,
+    "cursor": "5"
+  },
+  "error": {
+    "code": "invalid_argument"
+  }
+}

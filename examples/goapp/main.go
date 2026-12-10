@@ -11,7 +11,7 @@ import (
 
 	_ "modernc.org/sqlite"
 
-	"github.com/litebackup/sdk/litebackup"
+	"github.com/litebackup/sdk/v2/litebackup"
 )
 
 func main() {
@@ -34,8 +34,12 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	client, err := litebackup.Default(ctx)
+	if err != nil {
+		log.Fatal(err)
+	}
 	// Registration is idempotent: every start and every replica of the app may call it.
-	rule, err := litebackup.StartBackup(ctx, path, nil)
+	rule, err := client.Backups.Start(ctx, path, nil)
 	if err != nil {
 		log.Fatal(err)
 	}

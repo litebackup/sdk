@@ -14,8 +14,8 @@ import (
 	_ "github.com/mattn/go-sqlite3"
 	_ "modernc.org/sqlite"
 
-	"github.com/litebackup/sdk/litebackup"
-	"github.com/litebackup/sdk/litebackup/sqlitedsn"
+	"github.com/litebackup/sdk/v2/litebackup"
+	"github.com/litebackup/sdk/v2/litebackup/sqlitedsn"
 )
 
 // drivers pairs each driver name with its resolver.
@@ -188,10 +188,8 @@ func TestSQLAdapterNeverCreates(t *testing.T) {
 				{DSN: func(path string) string { return "file:" + path + "?mode=rwc" }},
 			} {
 				adapter := litebackup.SQLAdapter(driver.name, args)
-				if _, err := adapter.Open(ctx, missing); !litebackup.IsCode(
-					err,
-					litebackup.CodeNotFound,
-				) {
+				_, err := adapter.Open(ctx, missing)
+				if !litebackup.IsCode(err, litebackup.CodeNotFound) {
 					t.Fatalf("opening a missing file: %v, want not_found", err)
 				}
 				if _, err := os.Stat(missing); !errors.Is(err, os.ErrNotExist) {
@@ -291,10 +289,9 @@ func TestDatabasePath(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer memory.Close()
-			if _, err := litebackup.DatabasePath(ctx, memory); !litebackup.IsCode(
-				err,
-				litebackup.CodeInvalidArgument,
-			) {
+			_, err = litebackup.DatabasePath(ctx, memory)
+			var invalid *litebackup.Error
+			if !errors.As(err, &invalid) || invalid.Code != litebackup.CodeInvalidArgument {
 				t.Fatalf("an in-memory database: %v, want invalid_argument", err)
 			}
 		})

@@ -39,12 +39,14 @@ module Integration
       @pid = Process.spawn(@environment, @binary, "server", "run", "--development",
                            "--data-directory", @server_directory,
                            "--listen-address", @address, "--archive-delay", "1s", "--backup-latency", "100ms",
-                           "--session-lease", "3s", "--session-heartbeat", "1s", "--health-address", "127.0.0.1:0",
+                           "--lease-duration", "3s", "--lease-renewal-interval", "1s",
+                           "--health-address", "127.0.0.1:0",
                            out: log, err: log)
       Integration.eventually(30) { join_token("probe") }
-      admin("bucket", "create", "--provider", "s3", "--endpoint", "file://#{File.join(@directory, "bucket")}",
-            "--bucket", "bucket", "--name", "local")
-      admin("setup", "complete", "key_backup")
+      bucket_directory = File.join(@directory, "bucket")
+      Dir.mkdir(bucket_directory)
+      admin("bucket", "create", "--provider", "local", "--bucket-directory", bucket_directory, "--name", "local")
+      admin("setup", "complete", "recovery_key_backup")
       admin("setup", "complete", "backups")
     rescue StandardError
       close
@@ -182,7 +184,7 @@ class IntegrationTest < Minitest::Test
     web1 = @server.connect("web-1")
     web2 = @server.connect("web-2")
     reader = @server.connect("reader")
-    refute_empty(web1.client_version)
+    refute_empty(web1.daemon_version)
 
     main_path = @server.path("web-1", "main.db")
     add_items(main_path, 10)
@@ -192,26 +194,26 @@ class IntegrationTest < Minitest::Test
     assert_equal("main.db", rule.name)
     assert_equal(rule.id, web1.backups.start(main_path).id)
     denied = assert_raises(Litebackup::Error) { web1.backups.start(main_path, maximum_local_databases: 4) }
-    assert_equal(["rule_exists", rule.id], [denied.code, denied.attributes["rule"]["id"]])
+    assert_equal([Litebackup::ErrorCode::RULE_EXISTS, rule.id], [denied.code, denied.rule.id])
     web1.databases.sync(rule.name)
     add_items(main_path, 5)
     synced = web1.databases.sync(rule.name)
-    versions = web1.databases.versions("main.db")
+    versions = web1.databases.versions("main.db").to_a
     assert_operator(versions.length, :>=, 2)
     assert_equal(synced.synced_server.version, versions.last.version)
     restored_path = @server.path("restored", "main.db")
-    restored = web2.databases.restore("main.db", path: restored_path, version: versions.first.version)
+    restored = web2.databases.restore("main.db", restored_path, version: versions.first.version)
     assert_equal(versions.first.version, restored.version)
     assert_equal(10, count_items(restored_path))
-    existing = assert_raises(Litebackup::Error) { web2.databases.restore("main.db", path: restored_path) }
+    existing = assert_raises(Litebackup::Error) { web2.databases.restore("main.db", restored_path) }
     assert_equal("file_exists", existing.code)
     head_path = @server.path("restored", "head.db")
-    web2.databases.restore("main.db", path: Pathname.new(head_path), time: Time.now)
+    web2.databases.restore("main.db", Pathname.new(head_path), time: Time.now)
     assert_equal(15, count_items(head_path))
 
     replica_path = @server.path("reader", "main.db")
-    replica = reader.replicas.start("main.db", path: replica_path)
-    assert_equal("replica", replica.role)
+    replica = reader.replicas.start("main.db", replica_path)
+    assert_equal(Litebackup::Role::REPLICA, replica.role)
     assert_equal(15, count_items(replica_path))
     assert_equal(1, reader.replicas.list.replicas.length)
 
@@ -219,7 +221,7 @@ class IntegrationTest < Minitest::Test
     add_items(tenant_path, 4)
     acquired = web1.databases.acquire("tenants/42.db", path: tenant_path, maintenance: true)
     assert_equal("created", acquired.decision)
-    assert(web1.databases.writer("tenants/42.db").this_machine)
+    assert(web1.databases.writer("tenants/42.db").this_machine?)
     add_items(tenant_path, 2)
     released = web1.databases.release("tenants/42.db", durability: "server")
     assert_operator(released.database.synced_server.version, :>=, 2)
@@ -232,7 +234,9 @@ class IntegrationTest < Minitest::Test
     # Writes the head never saw, made after web-2 moved the head on, diverge:
     # the copy is refused and left as it is, unless discard_local.
     add_items(tenant_path, 3)
-    conflict = assert_raises(Litebackup::Error) { web1.databases.acquire("tenants/42.db", path: tenant_path) }
+    conflict = assert_raises(Litebackup::Error) do
+      web1.databases.acquire("tenants/42.db", path: tenant_path)
+    end
     assert_equal("conflict", conflict.code)
     assert_equal(9, count_items(tenant_path))
     replaced = web1.databases.acquire("tenants/42.db", path: tenant_path, discard_local: true)
@@ -247,7 +251,7 @@ class IntegrationTest < Minitest::Test
     worker = @server.connect("worker")
     path = @server.path("worker", "7.sqlite")
     worker.databases.pool(Litebackup::Integrations::SQLite3.adapter) do |pool|
-      pool.lease("agents/7.sqlite", path: path, durability: "cloud", offload: true) do |db|
+      pool.lease("agents/7.sqlite", path: path, durability: "bucket", offload: true) do |db|
         db.execute("CREATE TABLE items (id INTEGER PRIMARY KEY, body BLOB)")
         3.times { db.execute("INSERT INTO items (body) VALUES ('ruby')") }
         db.transaction
@@ -255,10 +259,10 @@ class IntegrationTest < Minitest::Test
       end
     end
     status = worker.databases.get("agents/7.sqlite")
-    assert_equal("offloaded", status.state)
-    assert_equal(status.synced_server.version, status.synced_cloud.version)
+    assert_equal(Litebackup::DatabaseState::OFFLOADED, status.state)
+    assert_equal(status.synced_server.version, status.synced_bucket.version)
     back = @server.path("back", "7.sqlite")
-    worker.databases.restore("agents/7.sqlite", path: back)
+    worker.databases.restore("agents/7.sqlite", back)
     assert_equal(3, count_items(back))
   end
 
@@ -278,14 +282,14 @@ class IntegrationTest < Minitest::Test
       db.execute("CREATE TABLE items (id INTEGER PRIMARY KEY, body BLOB)")
       db
     end
-    error = assert_raises(Litebackup::LeaseCleanupError) { pool.close }
-    assert_equal(%w[lease_cleanup_failed close], [error.code, error.step])
-    assert_equal({ "step" => "close", "name" => "agents/9.sqlite", "path" => path, "acquired" => true },
-                 error.attributes)
-    assert(worker.databases.writer("agents/9.sqlite").this_machine)
+    error = assert_raises(Litebackup::Error) { pool.close }
+    assert_equal(%w[lease_cleanup_failed close], [error.code, error.lease_cleanup.step])
+    cleanup = error.lease_cleanup
+    assert_equal(["agents/9.sqlite", path, true], [cleanup.name, cleanup.path, cleanup.acquired?])
+    assert(worker.databases.writer("agents/9.sqlite").this_machine?)
     leaked.close
     worker.databases.release("agents/9.sqlite", durability: "server")
-    refute(worker.databases.writer("agents/9.sqlite").this_machine)
+    refute(worker.databases.writer("agents/9.sqlite").this_machine?)
   end
 
   # The origin dies and the replica takes over within seconds of the 3 s
@@ -318,6 +322,14 @@ class IntegrationTest < Minitest::Test
     assert(promoted.wait(30), "the replica never took over")
     assert_operator(Process.clock_gettime(Process::CLOCK_MONOTONIC) - killed, :<, 6)
     assert(second_failover.origin?)
+    eventually(30) do
+      readiness = second_failover.writer_ready(minimum_lease: 0.5, timeout: 2)
+      assert(readiness.ready?, readiness.reason)
+    end
+    # The 3 s session lease never outlasts the default 5 s minimum_lease.
+    assert_equal(Litebackup::ReadinessReason::LEASE_SHORT, second_failover.writer_ready(timeout: 2).reason)
+    # The old origin's follower lost its daemon, so its role is unknown.
+    assert_equal(Litebackup::ReadinessReason::UNKNOWN_ROLE, first_failover.writer_ready.reason)
     # The old origin's app kept writing while its daemon was gone.
     add_items(first_path, 3)
 
@@ -325,18 +337,19 @@ class IntegrationTest < Minitest::Test
     begin
       restarted.failovers.start(first_path, name: "shared.db")
     rescue Litebackup::Error => e
-      raise unless e.code == "conflict"
+      raise unless e.code?(Litebackup::ErrorCode::CONFLICT)
     end
     eventually(60) do
       cursor = nil
       denied = nil
       loop do
         page = restarted.events.page(limit: 1000, cursor: cursor)
-        denied = page.events.find do |event|
-          event.type == "denied" && event.name == "shared.db" && event.path == first_path
+        denied = page.items.find do |event|
+          event.type?(Litebackup::EventType::DENIED) && event.name == "shared.db" && event.path == first_path
         end
         cursor = page.next_cursor
-        break if denied || cursor.nil?
+        # An event page always has a next cursor; an empty page read the whole log.
+        break if denied || page.items.empty?
       end
       refute_nil(denied, "no denied event naming the file yet")
     end

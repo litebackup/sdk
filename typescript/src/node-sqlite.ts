@@ -11,7 +11,8 @@ import { DatabaseSync, type DatabaseSyncOptions } from "node:sqlite";
 import { pathToFileURL } from "node:url";
 
 import { requireExistingFile } from "./existing-file.js";
-import { ErrorCode, LitebackupError } from "./types.js";
+import { ErrorCode } from "./closed-sets.js";
+import { LitebackupError } from "./errors.js";
 import type { Adapter } from "./pool.js";
 
 export { databasePath, type DatabasePathOptions } from "./node-sqlite-path.js";

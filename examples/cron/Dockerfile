@@ -6,7 +6,7 @@ COPY typescript ./typescript
 RUN cd typescript && npm run build
 COPY --from=cli /usr/local/bin/litebackup /usr/local/bin/litebackup
 ENV LITEBACKUP_PATH=/usr/local/bin/litebackup
-RUN litebackup start --help >/dev/null
+RUN litebackup start --help > /dev/null
 RUN mkdir --parents /state && chown node:node /state
 ENV XDG_STATE_HOME=/state XDG_RUNTIME_DIR=/tmp/litebackup-runtime
 USER node

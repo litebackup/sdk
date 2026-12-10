@@ -8,7 +8,11 @@ use Litebackup\Adapter;
 use RuntimeException;
 use stdClass;
 
-/** An adapter that saves each step with its monotonic time and fails open or close on demand. */
+/**
+ * An adapter that saves each step with its monotonic time and fails open or close on demand.
+ *
+ * @implements Adapter<stdClass>
+ */
 final class StepAdapter implements Adapter
 {
     /** @var list<array{string, float}> */
@@ -29,7 +33,7 @@ final class StepAdapter implements Adapter
         $this->steps[] = [$step, hrtime(true) / 1e9];
     }
 
-    public function open(string $path): object
+    public function open(string $path): stdClass
     {
         $this->step('open');
         $this->openPath = $path;

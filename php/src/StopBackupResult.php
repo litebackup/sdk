@@ -1,9 +1,18 @@
 <?php
 
-// Code generated from client-openapi.yaml by scripts/generate. DO NOT EDIT.
-
 declare(strict_types=1);
 
 namespace Litebackup;
 
-class_alias(Generated\StopBackupResult::class, 'Litebackup\StopBackupResult');
+/** What stopping a backup did. */
+final readonly class StopBackupResult
+{
+    public function __construct(
+        /**
+         * whether a write lock the stopped rule held is still to be released
+         * on the server, as while the client is paused; the daemon releases
+         * it later on its own
+         */
+        public bool $leasePending,
+    ) {}
+}

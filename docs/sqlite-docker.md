@@ -5,9 +5,25 @@ in the same container as your app. The app writes locally while the client
 syncs in the background. The volume keeps those files available across
 container replacements.
 
+<!-- mdformat-toc start --slug=github --no-anchors --maxlevel=2 --minlevel=2 -->
+
+- [Install a pinned CLI in your own Dockerfile](#install-a-pinned-cli-in-your-own-dockerfile)
+- [Run the example app](#run-the-example-app)
+- [Persist the database and client state](#persist-the-database-and-client-state)
+- [Replace the container and keep the data](#replace-the-container-and-keep-the-data)
+- [Stop the container without waiting for the lease](#stop-the-container-without-waiting-for-the-lease)
+- [Check the remote backup](#check-the-remote-backup)
+
+<!-- mdformat-toc end -->
+
 ## Install a pinned CLI in your own Dockerfile
 
-Use the following Dockerfile for a Linux image, or copy the three `ARG` lines, `ADD`, and `RUN` into your application's image stage. BuildKit sets `TARGETARCH` to `amd64` or `arm64`. Pin the exact release version and the SHA-256 of its plain Linux executable for that architecture in your build configuration. The signed CLI release metadata lists the executable checksum as `artifacts[].sha256`. The build fails if the downloaded bytes differ. [Release metadata](https://litebackup.com/pkg/metadata)
+Use the following Dockerfile for a Linux image, or copy the three `ARG` lines, `ADD`, and `RUN` into
+your application's image stage. BuildKit sets `TARGETARCH` to `amd64` or `arm64`. Pin the exact
+release version and the SHA-256 of its plain Linux executable for that architecture in your build
+configuration. The signed CLI release metadata lists the executable checksum as
+`artifacts[].sha256`. The build fails if the downloaded bytes differ. [Release
+metadata](https://litebackup.com/pkg/metadata)
 
 ```dockerfile
 # syntax=docker/dockerfile:1.10
@@ -21,24 +37,28 @@ ADD --chmod=0755 --checksum=sha256:${LITEBACKUP_SHA256} \
 RUN litebackup version
 ```
 
-Build the [standalone example](../examples/docker/cli.Dockerfile) with those two values. For a multi-platform release, supply the matching checksum in each platform's build.
+Build the [standalone example](../examples/docker/cli.Dockerfile) with those two values. For a
+multi-platform release, supply the matching checksum in each platform's build.
 
 ```sh
-# artifacts[].sha256 of litebackup-linux-amd64 for 1.22.0 in the release metadata
+# artifacts[].sha256 of litebackup-linux-amd64 for 2.0.0 in the release metadata
 LITEBACKUP_SHA256=...
 docker build -f examples/docker/cli.Dockerfile --platform linux/amd64 \
-  --build-arg LITEBACKUP_VERSION=1.22.0 \
+  --build-arg LITEBACKUP_VERSION=2.0.0 \
   --build-arg LITEBACKUP_SHA256="$LITEBACKUP_SHA256" \
   -t litebackup-cli:pinned .
 docker run --rm litebackup-cli:pinned litebackup version
 ```
 
-Supply `LITEBACKUP_API_KEY` at container runtime. A scheduled container can run `litebackup backup /data/main.sqlite` as its command. Applications can register continuous backup with the matching SDK as shown below.
+Supply `LITEBACKUP_API_KEY` at container runtime. A scheduled container can run
+`litebackup backup /data/main.sqlite` as its command. Applications can register continuous backup
+with the matching SDK as shown below.
 
 ## Run the example app
 
 [Install a Litebackup server](litebackup-server.md) and copy a join token from
-**Machines → Add machine**. Build `litebackup-cli:pinned` as above using a CLI release matching the SDK. From the SDK repository root, run
+**Machines → Add machine**. Build `litebackup-cli:pinned` as above using a CLI release matching the
+SDK. From the SDK repository root, run
 
 ```sh
 export LITEBACKUP_API_KEY='JOIN_TOKEN@your-instance.litebackup.cloud'
@@ -55,14 +75,15 @@ The [app](../examples/docker/app.mjs) uses Node's SQLite driver and registers
 the file with `backups.start()`. Its [Dockerfile](../examples/docker/Dockerfile)
 builds the SDK from this repository, copies the matching Linux CLI, and runs as `node` (UID 1000).
 [Compose](../examples/docker/compose.yaml) starts the container again after a
-host reboot. The join token is only needed for the client's first join; the client keeps its key while the variable holds the same token.
+host reboot. The join token is only needed for the client's first join; the client keeps its key
+while the variable holds the same token.
 
 ## Persist the database and client state
 
-| Path in the example | Volume | Purpose |
-| --- | --- | --- |
-| `/data` | `databases` | The database and its SQLite journal files |
-| `/state` | `client-state` | Client identity and saved backup rules |
+| Path in the example       | Volume               | Purpose                                          |
+| ------------------------- | -------------------- | ------------------------------------------------ |
+| `/data`                   | `databases`          | The database and its SQLite journal files        |
+| `/state`                  | `client-state`       | Client identity and saved backup rules           |
 | `/tmp/litebackup-runtime` | Container filesystem | Temporary socket directory; recreated on startup |
 
 Mount the whole database directory so `main.sqlite` and its `-wal` and `-shm`
@@ -110,6 +131,6 @@ up as machines. See the [client guide](litebackup-client.md#run-your-app-under-l
 
 ## Check the remote backup
 
-Open the Litebackup console to see `main.sqlite` and its server and cloud
+Open the Litebackup console to see `main.sqlite` and its server and bucket
 versions. Use the [restore guide](sqlite-restore.md) to restore it into a new
 file on another joined machine and inspect the data.

@@ -1,0 +1,61 @@
+{
+  "description": "An empty next_cursor ends iteration, as null does; the first page is never read again.",
+  "operation": "databases.versions",
+  "args": {
+    "name": "main.sqlite"
+  },
+  "item_key": "version",
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "path": "/v1/databases/list-versions",
+        "query": {
+          "name": "main.sqlite"
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "versions": [
+            {
+              "version": 1,
+              "state_digest": "d1",
+              "time": "2026-11-15T09:01:00Z"
+            }
+          ],
+          "next_cursor": "WyJhc2NlbmRpbmciLDFd"
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/v1/databases/list-versions",
+        "query": {
+          "name": "main.sqlite",
+          "cursor": "WyJhc2NlbmRpbmciLDFd"
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "versions": [
+            {
+              "version": 2,
+              "state_digest": "d2",
+              "time": "2026-11-15T09:02:00Z"
+            }
+          ],
+          "next_cursor": ""
+        }
+      }
+    }
+  ],
+  "expect": {
+    "items": [
+      1,
+      2
+    ]
+  }
+}

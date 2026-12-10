@@ -1,9 +1,17 @@
 <?php
 
-// Code generated from client-openapi.yaml by scripts/generate. DO NOT EDIT.
-
 declare(strict_types=1);
 
 namespace Litebackup;
 
-class_alias(Generated\ArchivedVersion::class, 'Litebackup\ArchivedVersion');
+use DateTimeImmutable;
+
+/** The newest version the bucket holds of a database: DatabaseStatus::$syncedBucket. */
+final readonly class ArchivedVersion
+{
+    public function __construct(
+        public int $version,
+        /** when the server archived it to the bucket, or null */
+        public ?DateTimeImmutable $archived,
+    ) {}
+}

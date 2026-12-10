@@ -1,5 +1,5 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = ">=3.11"
 
 [[package]]
@@ -381,7 +381,7 @@ wheels = [
 
 [[package]]
 name = "litebackup"
-version = "1.22.0"
+version = "2.0.0"
 source = { editable = "." }
 dependencies = [
     { name = "h11" },
@@ -393,9 +393,6 @@ aiosqlite = [
 ]
 django = [
     { name = "django" },
-]
-release = [
-    { name = "cryptography" },
 ]
 sqlalchemy = [
     { name = "sqlalchemy" },
@@ -419,12 +416,11 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "aiosqlite", marker = "extra == 'aiosqlite'", specifier = ">=0.20" },
-    { name = "cryptography", marker = "extra == 'release'", specifier = ">=42" },
     { name = "django", marker = "extra == 'django'", specifier = ">=4.2" },
     { name = "h11", specifier = ">=0.14,<1" },
     { name = "sqlalchemy", marker = "extra == 'sqlalchemy'", specifier = ">=2.0" },
 ]
-provides-extras = ["release", "aiosqlite", "sqlalchemy", "django"]
+provides-extras = ["aiosqlite", "sqlalchemy", "django"]
 
 [package.metadata.requires-dev]
 dev = [

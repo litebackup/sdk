@@ -11,6 +11,11 @@ def failover_start(role, this_machine:)
     "writer" => writer }
 end
 
+# The follower behind a failover handle, whose internals these tests drive.
+def failover_follower(failover)
+  failover.instance_variable_get(:@follower)
+end
+
 def role_event(id, role, name = "app.sqlite")
   { "id" => id, "time" => "2026-01-01T00:00:00Z", "type" => "role_changed", "message" => role, "name" => name,
     "role" => role }
@@ -36,9 +41,9 @@ class FailoverDaemon
       @starts << received.json
       json_answer(failover_start("origin", this_machine: true))
     when "/v1/backup-rules/stop"
-      @stopped_before_stop_request << (!@failover.nil? && @failover.stopped?)
+      @stopped_before_stop_request << (!@failover.nil? && failover_follower(@failover).stopped?)
       json_answer("lease_pending" => false)
-    when "/v1/databases/writer"
+    when "/v1/databases/get-writer"
       @writer_gate&.wait(10)
       json_answer("name" => "app.sqlite", "active" => true, "this_machine" => true)
     else
@@ -47,11 +52,11 @@ class FailoverDaemon
   end
 
   def next_role_page(received)
-    return json_answer("events" => [], "next" => 0) if received.query["after"] == "-1"
+    return json_answer("events" => [], "next_event_id" => 0) if received.query["after_event_id"] == "-1"
 
     sleep(0.01)
     @page += 1
-    json_answer("events" => [role_event(@page, @page.odd? ? "replica" : "origin")], "next" => @page)
+    json_answer("events" => [role_event(@page, @page.odd? ? "replica" : "origin")], "next_event_id" => @page)
   end
 end
 
@@ -71,13 +76,13 @@ class ExpiredCursorDaemon
   end
 
   def reply(received)
-    after = received.query.fetch("after", "0")
+    after = received.query.fetch("after_event_id", "0")
     if received.path == "/v1/failovers/start"
       json_answer(failover_start("replica", this_machine: false))
     elsif received.path == "/v1/backup-rules/stop"
       @reads << "stop"
       json_answer("lease_pending" => false)
-    elsif received.path == "/v1/databases/status"
+    elsif received.path == "/v1/databases/get"
       @role_reads += 1
       if @role_reads <= @failed_role_reads
         @reads << "role failed"
@@ -88,16 +93,16 @@ class ExpiredCursorDaemon
     elsif after == "-1"
       @log_end_reads += 1
       @reads << "log end" if @log_end_reads > 1
-      json_answer("events" => [], "next" => @log_end_reads == 1 ? 7 : 20)
+      json_answer("events" => [], "next_event_id" => @log_end_reads == 1 ? 7 : 20)
     elsif after == "7"
       json_answer({ "code" => "cursor_expired", "message" => "events after 7 are no longer kept" }, 410)
     elsif after == "20" && @fresh_pages.zero?
       @fresh_pages += 1
       @reads << "after 20"
-      json_answer("events" => [role_event(21, "replica")], "next" => 21)
+      json_answer("events" => [role_event(21, "replica")], "next_event_id" => 21)
     else
       sleep(0.05)
-      json_answer("events" => [], "next" => after.to_i)
+      json_answer("events" => [], "next_event_id" => after.to_i)
     end
   end
 
@@ -124,7 +129,7 @@ class RoleDaemon
     @returned = false
     @role_read = "origin"
     @role_reads = 0
-    @raced_changes = { "events" => [], "next" => 9 }
+    @raced_changes = { "events" => [], "next_event_id" => 9 }
     @conflicted_from_read = 0
     @log_end_cursors = []
     @hang = Gate.new
@@ -132,7 +137,7 @@ class RoleDaemon
   end
 
   def reply(received)
-    after = received.query.fetch("after", "0")
+    after = received.query.fetch("after_event_id", "0")
     if received.path == "/v1/failovers/start"
       json_answer(failover_start("origin", this_machine: true))
     elsif received.path == "/v1/backup-rules/stop"
@@ -143,7 +148,7 @@ class RoleDaemon
       # Long-polls and role reads fail alike, so the role stays unknown.
       @hang.wait(10) if @long_polls == "no answer"
       json_answer({ "code" => "unavailable", "message" => "the daemon is busy" }, 503)
-    elsif received.path == "/v1/databases/status"
+    elsif received.path == "/v1/databases/get"
       @role_reads += 1
       body = APP_DATABASE.merge("role" => @role_read)
       body["state"] = "conflicted" if @conflicted_from_read.positive? && @conflicted_from_read <= @role_reads
@@ -153,10 +158,10 @@ class RoleDaemon
       denial = { "id" => 9, "time" => "2026-01-01T00:01:00Z", "type" => "denied", "message" => DENIED_MESSAGE,
                  "name" => "app.sqlite", "path" => "/data/app.sqlite" }
       raced = @raced_changes["events"]
-      json_answer("events" => [older, denial, *raced], "next" => [9, *raced.map { |event| event["id"] }].max)
+      json_answer("events" => [older, denial, *raced], "next_event_id" => [9, *raced.map { |event| event["id"] }].max)
     else
       sleep(0.05)
-      json_answer("events" => [], "next" => after.to_i)
+      json_answer("events" => [], "next_event_id" => after.to_i)
     end
   end
 
@@ -164,16 +169,16 @@ class RoleDaemon
     # The look past the log end after the role read.
     if @returned && after != "-1"
       return json_answer(after == "9" ? @raced_changes : { "events" => [],
-                                                           "next" => after.to_i })
+                                                           "next_event_id" => after.to_i })
     end
 
     @log_end_cursors << after if @returned
     # Once returned, the first log end read is 9 and later ones find the raced changes' end.
     log_end = if !@returned then 7
               elsif @log_end_cursors.length == 1 then 9
-              else @raced_changes["next"]
+              else @raced_changes["next_event_id"]
               end
-    json_answer("events" => [], "next" => log_end)
+    json_answer("events" => [], "next_event_id" => log_end)
   end
 
   def close
@@ -194,7 +199,7 @@ def fixed_log_end_events(after, own_change_in_scan, newest)
     event.merge!("name" => "app.sqlite", "role" => "replica", "message" => "replica") if event_id == 2601
     event
   end
-  { "events" => events, "next" => events.empty? ? after : events.last["id"] }
+  { "events" => events, "next_event_id" => events.empty? ? after : events.last["id"] }
 end
 
 # Expires a failover's first cursor, then pages events through a log end of
@@ -213,13 +218,13 @@ class FixedLogEndDaemon
   end
 
   def reply(received)
-    after = received.query.fetch("after", "0").to_i
+    after = received.query.fetch("after_event_id", "0").to_i
     own_change_in_scan = @scan_condition == "role change on a later page"
     if received.path == "/v1/failovers/start"
       json_answer(failover_start("replica", this_machine: false))
     elsif received.path == "/v1/backup-rules/stop"
       json_answer("lease_pending" => false)
-    elsif received.path == "/v1/databases/status"
+    elsif received.path == "/v1/databases/get"
       @role_reads += 1
       json_answer(APP_DATABASE)
     elsif received.query.key?("wait_millis")
@@ -235,7 +240,7 @@ class FixedLogEndDaemon
       log_end = @log_ends.empty? ? @newest : @log_ends.shift
       # This database becomes a replica after the look stopped.
       @newest = 2601 if log_end == @newest && @role_reads == @want_role_reads
-      json_answer("events" => [], "next" => log_end)
+      json_answer("events" => [], "next_event_id" => log_end)
     elsif @scan_condition == "expired cursor" && @scans.zero?
       @scans += 1
       json_answer({ "code" => "cursor_expired", "message" => "pruned" }, 410)
@@ -247,8 +252,7 @@ end
 
 class FailoverTest < Minitest::Test
   def teardown
-    Litebackup::Failover.event_wait_seconds = 10.0
-    Litebackup::Failover.confirmation_limit_seconds = 15.0
+    Litebackup::Internal::Timing.reset
     super
   end
 
@@ -265,7 +269,7 @@ class FailoverTest < Minitest::Test
     Litebackup::Client.open(socket_path: fake.daemon.socket_path) do |client|
       failover = client.failovers.start("/data/app.sqlite", on_role_change: on_role_change)
       assert(entered.wait(5))
-      ending = Thread.new { failover.stop_following }
+      ending = Thread.new { failover_follower(failover).stop_following }
       refute(ending.join(0.2), "stop_following returned while a callback was running")
       gate.open!
       assert(ending.join(5))
@@ -374,11 +378,45 @@ class FailoverTest < Minitest::Test
       failover = client.failovers.start("/data/app.sqlite", on_error: stop_on_error)
       started.open!
       assert(stopped.wait(5))
-      failover.join_follower
+      failover_follower(failover).join
       assert_equal(["stop"], fake.reads)
     end
   ensure
     fake.daemon.close
+  end
+
+  def test_failover_ends_following_on_an_older_daemon
+    long_polls = Queue.new
+    daemon = ContractDaemon.new do |received|
+      case received.path
+      when "/v1/failovers/start" then json_answer(failover_start("origin", this_machine: true))
+      when "/v1/backup-rules/stop" then json_answer("lease_pending" => false)
+      when "/v1/databases/get" then json_answer(APP_DATABASE)
+      else
+        next json_answer("events" => [], "next_event_id" => 0) unless received.query.key?("wait_millis")
+
+        long_polls << received.query
+        # A 1.x daemon put at the socket after the start answers the long-polls.
+        json_answer("events" => [], "next_event_id" => 0) + [{ ContractDaemon::VERSION_HEADER => "1.22.0" }]
+      end
+    end
+    roles = []
+    errors = []
+    Litebackup::Client.open(socket_path: daemon.socket_path) do |client|
+      failover = client.failovers.start("/data/app.sqlite", on_role_change: ->(role) { roles << role },
+                                                            on_error: ->(error) { errors << error.code })
+      await_reported { errors == ["daemon_unsupported"] }
+      # A follower that went on after daemon_unsupported would never end.
+      following = failover_follower(failover).instance_variable_get(:@thread)
+      refute_nil(following.join(5), "following went on after daemon_unsupported")
+      sleep(0.3)
+      assert_equal(["daemon_unsupported"], errors)
+      assert_equal(%w[origin unknown], roles)
+      assert_equal(1, long_polls.size, "following went on after daemon_unsupported")
+      assert_equal("unknown", failover.role)
+    end
+  ensure
+    daemon&.close
   end
 
   def test_failover_reports_the_start_role_once_and_is_unknown_once_stopped
@@ -435,8 +473,8 @@ class FailoverTest < Minitest::Test
   ["answered errors", "no answer"].each do |long_polls|
     define_method("test_failover_role_the_daemon_does_not_confirm_is_unknown_after_the_limit_#{long_polls.tr(" ",
                                                                                                              "_")}") do
-      Litebackup::Failover.event_wait_seconds = 0.1
-      Litebackup::Failover.confirmation_limit_seconds = 0.4
+      Litebackup::Internal::Timing.failover_event_wait_seconds = 0.1
+      Litebackup::Internal::Timing.confirmation_limit_seconds = 0.4
       fake = RoleDaemon.new(long_polls)
       roles = []
       errors = []
@@ -460,7 +498,7 @@ class FailoverTest < Minitest::Test
   def test_failover_refreshes_role_after_logged_change
     fake = RoleDaemon.new
     fake.role_read = "replica"
-    fake.raced_changes = { "events" => [role_event(10, "origin"), role_event(11, "replica")], "next" => 11 }
+    fake.raced_changes = { "events" => [role_event(10, "origin"), role_event(11, "replica")], "next_event_id" => 11 }
     roles = []
     Litebackup::Client.open(socket_path: fake.daemon.socket_path) do |client|
       failover = client.failovers.start("/data/app.sqlite", on_role_change: ->(role) { roles << role })
@@ -486,7 +524,7 @@ class FailoverTest < Minitest::Test
     fake.conflicted_from_read = 2
     denial = { "id" => 10, "time" => "2026-01-01T00:02:00Z", "type" => "denied", "message" => DENIED_MESSAGE,
                "name" => "app.sqlite" }
-    fake.raced_changes = { "events" => [denial], "next" => 10 }
+    fake.raced_changes = { "events" => [denial], "next_event_id" => 10 }
     roles = []
     denials = []
     Litebackup::Client.open(socket_path: fake.daemon.socket_path) do |client|
@@ -531,21 +569,46 @@ end
 
 # Runs the fixtures in testdata/contract/failover: the start reports the
 # status role of the database it answered, unknown while it drains, and the
-# first role callback hears that role and no other.
+# first role callback hears that role. Then the follower's first long-poll
+# reads the fixture's events: role callbacks hear role_changes, on_error
+# hears errors_reported failures of the callbacks in callback_raises, the
+# role ends as final_role, and stop succeeds.
 class FailoverStartFixtureTest < Minitest::Test
   FIXTURES = File.join(CONTRACT_ROOT, "failover")
+
+  # Callbacks that hearer what they hear, and raise when the fixture says so.
+  def callbacks(fixture, heard)
+    raising = fixture.fetch("callback_raises", [])
+    hearer = lambda do |callback, list|
+      lambda do |value|
+        heard[:lock].synchronize { heard[list] << value }
+        raise "#{callback} failed" if raising.include?(callback)
+      end
+    end
+    { on_role_change: hearer.call("on_role_change", :roles), on_denied: hearer.call("on_denied", :denials),
+      on_error: hearer.call("on_error", :errors) }
+  end
 
   Dir[File.join(FIXTURES, "*.json")].map { |path| File.basename(path, ".json") }.sort.each do |name|
     define_method("test_start_reports_its_database_status_role_#{name.tr("-", "_")}") do
       fixture = JSON.parse(File.read(File.join(FIXTURES, "#{name}.json")))
+      skip(fixture["skip"]["ruby"]) if fixture.fetch("skip", {}).key?("ruby")
+      @events = fixture.fetch("events", [])
       daemon = ContractDaemon.new { |received| reply(fixture, received) }
-      roles = []
+      heard = { lock: Mutex.new, roles: [], denials: [], errors: [] }
+      roles = [fixture["role"]] + fixture.fetch("role_changes", [])
+      errors_reported = fixture.fetch("errors_reported", 0)
       Litebackup::Client.open(socket_path: daemon.socket_path) do |client|
-        failover = client.failovers.start(fixture["start"]["path"], on_role_change: ->(role) { roles << role })
-        assert_equal(fixture["role"], failover.role)
-        await_reported { roles.size == 1 }
+        failover = client.failovers.start(fixture["start"]["path"], **callbacks(fixture, heard))
+        assert_equal(fixture["role"], failover.role) if @events.empty?
+        await_reported { heard[:lock].synchronize { heard[:roles].size >= roles.size } }
         sleep(0.2)
-        assert_equal([fixture["role"]], roles)
+        heard[:lock].synchronize do
+          assert_equal(roles, heard[:roles])
+          assert_equal(errors_reported, heard[:errors].size, heard[:errors].inspect)
+          assert(heard[:errors].all?(RuntimeError), heard[:errors].inspect)
+        end
+        assert_equal(fixture.fetch("final_role", fixture["role"]), failover.role)
         failover.stop
       end
     ensure
@@ -556,14 +619,18 @@ class FailoverStartFixtureTest < Minitest::Test
   def reply(fixture, received)
     case received.path
     when "/v1/failovers/start" then json_answer(fixture["start"])
-    when "/v1/databases/status" then json_answer(fixture["role_read"])
+    when "/v1/databases/get" then json_answer(fixture["role_read"])
     when "/v1/backup-rules/stop" then json_answer("lease_pending" => false)
     else
-      after = received.query.fetch("after", "0")
-      return json_answer("events" => [], "next" => 7) unless received.query.key?("wait_millis")
+      after = received.query.fetch("after_event_id", "0")
+      return json_answer("events" => [], "next_event_id" => 7) unless received.query.key?("wait_millis")
+
+      events = @events
+      @events = []
+      return json_answer("events" => events, "next_event_id" => events.last["id"]) unless events.empty?
 
       sleep(0.05)
-      json_answer("events" => [], "next" => after.to_i)
+      json_answer("events" => [], "next_event_id" => after.to_i)
     end
   end
 end
@@ -571,9 +638,11 @@ end
 # The follower's decisions, without a daemon.
 class FailoverStateTest < Minitest::Test
   def failover_state(on_role_change: nil, on_denied: nil)
-    status = Litebackup::Models::Failover.from_wire("name" => "app.sqlite", "path" => "/data/app.sqlite",
-                                                    "role" => "origin")
-    Litebackup::Failover.new(Object.new, status, 7, on_role_change: on_role_change, on_denied: on_denied)
+    status = Litebackup::FailoverStatus.from_wire("name" => "app.sqlite", "path" => "/data/app.sqlite",
+                                                  "role" => "origin")
+    follower = Litebackup::Internal::FailoverFollower.new(Object.new, status, 7, on_role_change: on_role_change,
+                                                                                 on_denied: on_denied)
+    Litebackup::Failover.new(Object.new, follower)
   end
 
   def event(fields)
@@ -583,9 +652,9 @@ class FailoverStateTest < Minitest::Test
   def test_a_read_a_closing_client_ended_clears_the_role_without_a_callback
     roles = []
     failover = failover_state(on_role_change: ->(role) { roles << role })
-    progress = Litebackup::Failover::FollowProgress.new(7)
+    progress = Litebackup::Internal::FailoverFollower::FollowProgress.new(7)
     # The client's close ends the calls that wait with closed before it stops following.
-    assert_nil(failover.send(:retry_delay, Litebackup::Error.new("closed", "the client is closed"), progress))
+    assert_nil(failover_follower(failover).send(:retry_delay, Litebackup::Internal.closed_error, progress))
     assert_equal("unknown", failover.role)
     assert_empty(roles)
   end
@@ -593,30 +662,30 @@ class FailoverStateTest < Minitest::Test
   def test_a_draining_event_makes_the_role_unknown_until_the_next_role_change
     roles = []
     failover = failover_state(on_role_change: ->(role) { roles << role })
-    progress = Litebackup::Failover::FollowProgress.new(7)
+    progress = Litebackup::Internal::FailoverFollower::FollowProgress.new(7)
     draining = { "id" => 8, "time" => "2026-01-01T00:00:00Z", "type" => "draining",
                  "message" => "this machine is draining", "name" => "app.sqlite" }
-    failover.send(:apply_event, event(draining), progress)
+    failover_follower(failover).send(:apply_event, event(draining), progress)
     assert_equal(["unknown"], roles)
     refute(failover.origin?)
-    failover.send(:apply_event, event(role_event(9, "origin")), progress)
+    failover_follower(failover).send(:apply_event, event(role_event(9, "origin")), progress)
     assert_equal(%w[unknown origin], roles)
     assert(failover.origin?)
   end
 
   def test_a_role_unknown_after_draining_is_read_again_after_a_quiet_long_poll
     failover = failover_state
-    progress = Litebackup::Failover::FollowProgress.new(7)
-    quiet = Litebackup::EventList.from_wire("events" => [], "next" => 8)
-    failover.send(:read_unknown_role_again, quiet, progress)
+    progress = Litebackup::Internal::FailoverFollower::FollowProgress.new(7)
+    quiet = Litebackup::Internal::Wire::EventPage.new(events: [], next_event_id: 8)
+    failover_follower(failover).send(:read_unknown_role_again, quiet, progress)
     refute(progress.role_read_pending)
     draining = { "id" => 8, "time" => "2026-01-01T00:00:00Z", "type" => "draining",
                  "message" => "this machine is draining", "name" => "app.sqlite" }
-    failover.send(:apply_event, event(draining), progress)
-    failover.send(:read_unknown_role_again, Litebackup::EventList.from_wire("events" => [draining], "next" => 8),
-                  progress)
+    failover_follower(failover).send(:apply_event, event(draining), progress)
+    busy = Litebackup::Internal::Wire::EventPage.new(events: [event(draining)], next_event_id: 8)
+    failover_follower(failover).send(:read_unknown_role_again, busy, progress)
     refute(progress.role_read_pending)
-    failover.send(:read_unknown_role_again, quiet, progress)
+    failover_follower(failover).send(:read_unknown_role_again, quiet, progress)
     assert(progress.role_read_pending)
     assert(progress.log_end_pending)
   end
@@ -624,21 +693,21 @@ class FailoverStateTest < Minitest::Test
   def test_a_role_read_while_the_daemon_drains_reports_unknown
     failover = failover_state
     draining = APP_DATABASE.merge("draining" => true)
-    assert_equal("unknown", failover.send(:status_role, Litebackup::DatabaseStatus.from_wire(draining)))
-    assert_equal("origin", failover.send(:status_role, Litebackup::DatabaseStatus.from_wire(APP_DATABASE)))
+    assert_equal("unknown", failover_follower(failover).send(:status_role, Litebackup::DatabaseStatus.from_wire(draining)))
+    assert_equal("origin", failover_follower(failover).send(:status_role, Litebackup::DatabaseStatus.from_wire(APP_DATABASE)))
     # A refused file reads as conflicted, which makes the role unknown too.
     denied = APP_DATABASE.merge("role" => "replica", "state" => "conflicted")
-    assert_equal("unknown", failover.send(:status_role, Litebackup::DatabaseStatus.from_wire(denied)))
+    assert_equal("unknown", failover_follower(failover).send(:status_role, Litebackup::DatabaseStatus.from_wire(denied)))
   end
 
   def test_a_role_callback_that_stops_the_failover_hears_no_denial
     denials = []
     failover = nil
-    stop_on_unknown = ->(role) { failover.send(:mark_stopped) if role == "unknown" }
+    stop_on_unknown = ->(role) { failover_follower(failover).send(:mark_stopped) if role == "unknown" }
     failover = failover_state(on_role_change: stop_on_unknown, on_denied: ->(message) { denials << message })
     denial = { "id" => 9, "time" => "2026-01-01T00:01:00Z", "type" => "denied", "message" => DENIED_MESSAGE,
                "name" => "app.sqlite" }
-    failover.send(:apply_event, event(denial), Litebackup::Failover::FollowProgress.new(7))
+    failover_follower(failover).send(:apply_event, event(denial), Litebackup::Internal::FailoverFollower::FollowProgress.new(7))
     assert_empty(denials)
     assert_equal("unknown", failover.role)
   end

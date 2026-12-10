@@ -66,25 +66,24 @@ func TestIntegrationRegistrationAndManaged(t *testing.T) {
 	// Registration is idempotent; other settings are refused with the saved rule.
 	appPath := server.path("app", "main.sqlite")
 	addItems(t, appPath, 2)
-	first, err := worker.StartBackup(ctx, appPath, nil)
+	first, err := worker.Backups.Start(ctx, appPath, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	again, err := worker.StartBackup(ctx, appPath, nil)
+	again, err := worker.Backups.Start(ctx, appPath, nil)
 	if err != nil || again.ID != first.ID {
 		t.Fatalf("starting again: %+v %v", again, err)
 	}
-	_, err = worker.StartBackup(ctx, appPath, &StartBackupArgs{MaximumLocalDatabases: 3})
+	_, err = worker.Backups.Start(ctx, appPath, &StartBackupArgs{MaximumLocalDatabases: 3})
 	var denied *Error
 	if !errors.As(err, &denied) || denied.Code != CodeRuleExists || denied.Status != 409 {
 		t.Fatalf("other settings: %v", err)
 	}
-	rule, _ := denied.Attributes["rule"].(map[string]any)
-	if rule["id"] != first.ID || rule["name"] != "main.sqlite" {
-		t.Fatalf("the refusal carries %v, want the saved rule %s", denied.Attributes, first.ID)
+	if rule := denied.Rule(); rule == nil || rule.ID != first.ID || rule.Name != "main.sqlite" {
+		t.Fatalf("the refusal carries %+v, want the saved rule %s", denied.Rule(), first.ID)
 	}
 
-	// A lease with cloud durability returns once the bucket holds its work,
+	// A lease with bucket durability returns once the bucket holds its work,
 	// keeps the lock, and offloads when the pool releases it.
 	agentPath := server.path("agents", "42.sqlite")
 	if err := os.WriteFile(agentPath, nil, 0o644); err != nil {
@@ -95,7 +94,7 @@ func TestIntegrationRegistrationAndManaged(t *testing.T) {
 		t.Fatal(err)
 	}
 	err = pool.Lease(ctx, "agents/42.sqlite", &LeaseArgs{
-		Path: agentPath, Durability: DurabilityCloud, Offload: true,
+		Path: agentPath, Durability: DurabilityBucket, Offload: true,
 	}, func(_ context.Context, path string) error {
 		addItems(t, path, 5)
 		return nil
@@ -103,19 +102,19 @@ func TestIntegrationRegistrationAndManaged(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	database, err := worker.Database(ctx, "agents/42.sqlite")
+	database, err := worker.Databases.Get(ctx, "agents/42.sqlite")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if database.SyncedCloud.Version == 0 ||
-		database.SyncedCloud.Version != database.SyncedServer.Version ||
+	if database.SyncedBucket.Version == 0 ||
+		database.SyncedBucket.Version != database.SyncedServer.Version ||
 		!database.Acquired {
-		t.Fatalf("after a lease with cloud durability: %+v", database)
+		t.Fatalf("after a lease with bucket durability: %+v", database)
 	}
 	if err := pool.Release(ctx, "agents/42.sqlite"); err != nil {
 		t.Fatal(err)
 	}
-	database, _ = worker.Database(ctx, "agents/42.sqlite")
+	database, _ = worker.Databases.Get(ctx, "agents/42.sqlite")
 	if database.State != "offloaded" {
 		t.Fatalf("after the pool released with offload: %+v", database)
 	}
@@ -133,14 +132,14 @@ func TestIntegrationRegistrationAndManaged(t *testing.T) {
 	if err != workFailed {
 		t.Fatalf("failed work returned %v", err)
 	}
-	writer, err := worker.Writer(ctx, "agents/42.sqlite")
+	writer, err := worker.Databases.Writer(ctx, "agents/42.sqlite")
 	if err != nil || !writer.ThisMachine {
 		t.Fatalf("after failed work the lease is gone: %+v %v", writer, err)
 	}
 	if err := pool.Close(ctx); err != nil {
 		t.Fatal(err)
 	}
-	database, _ = worker.Database(ctx, "agents/42.sqlite")
+	database, _ = worker.Databases.Get(ctx, "agents/42.sqlite")
 	if database.State == "offloaded" {
 		t.Fatal("the release after failed work offloaded the local copy")
 	}
@@ -163,17 +162,17 @@ func TestIntegrationRegistrationAndManaged(t *testing.T) {
 		t.Fatal(err)
 	}
 	err = pool.Release(ctx, "agents/42.sqlite")
-	var cleanup *LeaseCleanupError
-	if !errors.As(err, &cleanup) || cleanup.Step != LeaseCleanupStepClose ||
+	if cleanup := firstLeaseCleanup(err); cleanup == nil ||
+		cleanup.Step != LeaseCleanupStepClose ||
 		!IsCode(err, CodeLeaseCleanupFailed) ||
 		!errors.Is(err, closeFailed) {
 		t.Fatalf("failed close returned %v", err)
 	}
-	writer, err = worker.Writer(ctx, "agents/42.sqlite")
+	writer, err = worker.Databases.Writer(ctx, "agents/42.sqlite")
 	if err != nil || !writer.ThisMachine {
 		t.Fatalf("after a failed close the lock moved: %+v %v", writer, err)
 	}
-	if _, err := worker.Release(
+	if _, err := worker.Databases.Release(
 		ctx,
 		"agents/42.sqlite",
 		&ReleaseArgs{Durability: DurabilityServer},
@@ -198,10 +197,11 @@ func TestIntegrationRegistrationAndManaged(t *testing.T) {
 		t.Fatal(err)
 	}
 	err = pool.Close(ctx)
-	cleanup = nil
-	if !errors.As(err, &cleanup) || cleanup.Step != LeaseCleanupStepRelease ||
-		cleanup.Err.Attributes["durability"] != "server" ||
-		!IsCode(cleanup.Err.Err, CodeStillOpen) {
+	var failed *Error
+	if !errors.As(err, &failed) || failed.LeaseCleanup == nil ||
+		failed.LeaseCleanup.Step != LeaseCleanupStepRelease ||
+		failed.LeaseCleanup.Durability != DurabilityServer ||
+		!IsCode(failed.Err, CodeStillOpen) {
 		t.Fatalf("release with a handle open returned %v", err)
 	}
 
@@ -211,21 +211,26 @@ func TestIntegrationRegistrationAndManaged(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Two first calls on each of six clients race to start one daemon.
 	var group sync.WaitGroup
 	clients := make([]*Client, 6)
-	failures := make([]error, len(clients))
 	for index := range clients {
+		client, err := Connect(ctx, &ConnectArgs{APIKey: token, Session: session})
+		if err != nil {
+			t.Fatalf("connect %d: %v", index, err)
+		}
+		clients[index] = client
+	}
+	failures := make([]error, 2*len(clients))
+	for index := range failures {
 		group.Go(func() {
-			clients[index], failures[index] = Connect(
-				ctx,
-				&ConnectArgs{APIKey: token, Session: session},
-			)
+			_, failures[index] = clients[index/2].Session.Summary(ctx)
 		})
 	}
 	group.Wait()
 	for index, failure := range failures {
 		if failure != nil {
-			t.Fatalf("connect %d: %v", index, failure)
+			t.Fatalf("first call %d: %v", index, failure)
 		}
 	}
 	server.clients = append(server.clients, clients[0])
@@ -238,8 +243,10 @@ func TestIntegrationRegistrationAndManaged(t *testing.T) {
 	}
 
 	// An explicit socket never launches; a missing binary is binary_not_found.
-	_, err = Connect(
+	// Connect succeeds in both, and the first call reports the failure.
+	err = firstCall(
 		ctx,
+		t,
 		&ConnectArgs{SocketPath: filepath.Join(shortDirectory(t), "missing.sock")},
 	)
 	if !IsCode(err, CodeConnectionFailed) {
@@ -248,7 +255,7 @@ func TestIntegrationRegistrationAndManaged(t *testing.T) {
 	t.Setenv(BinaryPathEnvironment, "")
 	t.Setenv("PATH", shortDirectory(t))
 	t.Setenv("HOME", shortDirectory(t))
-	_, err = Connect(ctx, &ConnectArgs{Session: server.session("nobinary")})
+	err = firstCall(ctx, t, &ConnectArgs{Session: server.session("nobinary")})
 	if !IsCode(err, CodeBinaryNotFound) {
 		t.Fatalf("no binary: %v", err)
 	}

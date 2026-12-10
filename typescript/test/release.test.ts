@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { SignatureError, findRelease } from "../src/index.js";
+import { SignatureError, findRelease } from "../src/release.js";
 
 // The fixtures are shared with the Go tests: the website's package metadata as
 // Litebackup's release key signed it, and a copy whose 1.8.0 document has one

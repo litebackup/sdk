@@ -18,8 +18,8 @@ class ReadmeTest < Minitest::Test
 
   def test_back_up_an_apps_database_example
     rule = { "id" => "rule-1", "path" => File.join(@working_directory, "data", "app.sqlite"), "name" => "",
-             "prefix" => "", "watch" => "inotify", "maximum_local_databases" => 0, "offload_durability" => "server",
-             "offload_rollback_journal" => false, "failover" => false }
+             "name_prefix" => "", "watch" => "inotify", "maximum_local_databases" => 0,
+             "offload_durability" => "server", "offload_rollback_journal" => false, "failover" => false }
     daemon = ContractDaemon.new { [200, "application/json", JSON.generate(rule)] }
     source = example("Back up an app's database")
     refute_nil(source)

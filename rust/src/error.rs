@@ -1,11 +1,11 @@
-//! The one error type every call returns, and the codes worth matching.
+//! The one error type every call returns.
 
-use std::borrow::Cow;
 use std::fmt;
 
 use serde_json::{Map, Value};
 
-use crate::generated::error_codes as codes;
+pub(crate) use crate::models::ErrorCode;
+use crate::models::{BackupRule, Durability};
 
 /// A boxed error from outside this crate, such as an adapter's or an I/O
 /// error, kept as an [`Error`]'s source.
@@ -14,108 +14,51 @@ pub type BoxError = Box<dyn std::error::Error + Send + Sync + 'static>;
 /// What every call of this crate returns.
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
-/// Codes this SDK raises itself, with status 0, and the daemon's codes worth
-/// matching against [`Error::code`]. A code the daemon answers with that is
-/// not listed here is kept verbatim.
+/// Every failure of this crate: an [`ErrorCode`], a message, the HTTP status
+/// the daemon answered with (0 for errors this SDK raised itself), and the
+/// request ID and the request field at fault when there are any.
+///
+/// A code the daemon sends is kept as sent, including codes this SDK has
+/// never heard of ([`ErrorCode::Unrecognized`]). Check one code with
+/// [`is_code`](Self::is_code), or match on [`code`](Self::code):
 ///
 /// ```
 /// # fn check(error: &litebackup::Error) {
-/// if error.code() == litebackup::ErrorCode::LOCK_UNAVAILABLE {
+/// use litebackup::ErrorCode;
+///
+/// if error.is_code(ErrorCode::LockUnavailable) {
 ///     // Another machine writes the database; try again later.
+/// }
+/// match error.code() {
+///     ErrorCode::StillOpen => { /* close every connection, then release again */ }
+///     _ => {}
 /// }
 /// # }
 /// ```
-#[derive(Debug)]
-pub enum ErrorCode {}
-
-impl ErrorCode {
-    /// An argument failed local validation; nothing was sent.
-    pub const INVALID_ARGUMENT: &'static str = codes::INVALID_ARGUMENT;
-    /// No litebackup binary was found to start the daemon or a foreground
-    /// backup, or the explicit binary path names no file.
-    pub const BINARY_NOT_FOUND: &'static str = "binary_not_found";
-    /// `litebackup launch` ran and failed.
-    pub const LAUNCH_FAILED: &'static str = codes::LAUNCH_FAILED;
-    /// `litebackup launch` refused the client's credential, which differs from
-    /// the one the session took its write locks with; a shutdown with the
-    /// current credential releases them first.
-    pub const DRAIN_REQUIRED: &'static str = codes::DRAIN_REQUIRED;
-    /// The socket refused the connection or closed it mid-call.
-    pub const CONNECTION_FAILED: &'static str = "connection_failed";
-    /// The daemon is older than [`MINIMUM_DAEMON_VERSION`](crate::MINIMUM_DAEMON_VERSION).
-    pub const DAEMON_UNSUPPORTED: &'static str = "daemon_unsupported";
-    /// A lease's cancellation token was cancelled; the daemon may still
-    /// finish the operation.
-    pub const CANCELLED: &'static str = codes::CANCELLED;
-    /// The client, or the pool, was closed.
-    pub const CLOSED: &'static str = "closed";
-    /// The daemon answered 200 with a body this SDK cannot decode.
-    pub const INVALID_RESPONSE: &'static str = "invalid_response";
-    /// A pool could not close a leased database or release it; see
-    /// [`Error::lease_cleanup`].
-    pub const LEASE_CLEANUP_FAILED: &'static str = "lease_cleanup_failed";
-    /// The file a restore or an acquire would write, or a journal file
-    /// beside it, already exists.
-    pub const FILE_EXISTS: &'static str = codes::FILE_EXISTS;
-    /// A backup rule on this machine owns the database and its write lock,
-    /// so it cannot be released; stop its backup instead.
-    pub const RULE_DATABASE: &'static str = codes::RULE_DATABASE;
-    /// The path already has a backup rule with different settings;
-    /// `attributes()["rule"]` is the saved rule.
-    pub const RULE_EXISTS: &'static str = codes::RULE_EXISTS;
-    /// Another machine writes the database.
-    pub const LOCK_UNAVAILABLE: &'static str = codes::LOCK_UNAVAILABLE;
-    /// This machine lost the database's write lock, as a pool's lease finds
-    /// when another machine broke it.
-    pub const LOCK_LOST: &'static str = codes::LOCK_LOST;
-    /// Neither the server nor this machine has the database.
-    pub const NOT_FOUND: &'static str = codes::NOT_FOUND;
-    /// A process still has the database open, so it cannot be released.
-    pub const STILL_OPEN: &'static str = codes::STILL_OPEN;
-    /// The operation's timeout ran out, on the daemon or, with status 0, in
-    /// this SDK; the daemon may still finish it.
-    pub const TIMEOUT: &'static str = codes::TIMEOUT;
-    /// This SDK is older than the daemon accepts.
-    pub const SDK_UNSUPPORTED: &'static str = codes::SDK_UNSUPPORTED;
-    /// The server needs a newer daemon than this machine runs.
-    pub const CLIENT_UNSUPPORTED: &'static str = codes::CLIENT_UNSUPPORTED;
-    /// Another job or a continuous backup has a foreground backup's writer lock.
-    pub const BUSY: &'static str = codes::BUSY;
-    /// An events cursor is older than the oldest event the daemon keeps; a
-    /// watch ends with it, and the caller picks a new cursor.
-    pub const CURSOR_EXPIRED: &'static str = codes::CURSOR_EXPIRED;
-    /// The local file holds writes the server lacks, and was left untouched.
-    pub const CONFLICT: &'static str = codes::CONFLICT;
-    /// The server or the daemon could not do it now, as a drain that left
-    /// databases: [`startup::shutdown`](crate::startup::shutdown).
-    pub const UNAVAILABLE: &'static str = codes::UNAVAILABLE;
-}
-
-/// Every failure of this crate: a code, a message, the HTTP status the
-/// daemon answered with (0 for errors this SDK raised itself), the request ID
-/// and the request field at fault when there are any, and the other fields
-/// of the daemon's answer.
 ///
-/// A code the daemon sends is kept verbatim, including codes this SDK has
-/// never heard of; [`ErrorCode`] names those worth matching.
+/// Build a code to compare with from its constant, or from its wire text
+/// with `ErrorCode::from("future_code")`, which gives the constant for a code
+/// this SDK knows. Never build [`ErrorCode::Unrecognized`] directly: a listed
+/// code wrapped in it is not equal to its constant under `==`, though
+/// [`is_code`](Self::is_code) still matches it by its text.
 pub struct Error {
     inner: Box<ErrorFields>,
 }
 
 struct ErrorFields {
-    code: Cow<'static, str>,
+    code: ErrorCode,
     message: String,
     status: u16,
     request_id: Option<String>,
     field: Option<String>,
-    attributes: Map<String, Value>,
+    rule: Option<BackupRule>,
     source: Option<BoxError>,
-    lease_cleanup: Option<LeaseCleanupError>,
+    lease_cleanup: Option<LeaseCleanup>,
 }
 
 impl Error {
-    /// An error with a code and a message, status 0, and no attributes.
-    pub(crate) fn new(code: impl Into<Cow<'static, str>>, message: impl Into<String>) -> Self {
+    /// An error with a code and a message, and status 0.
+    pub(crate) fn new(code: impl Into<ErrorCode>, message: impl Into<String>) -> Self {
         Self {
             inner: Box::new(ErrorFields {
                 code: code.into(),
@@ -123,7 +66,7 @@ impl Error {
                 status: 0,
                 request_id: None,
                 field: None,
-                attributes: Map::new(),
+                rule: None,
                 source: None,
                 lease_cleanup: None,
             }),
@@ -132,12 +75,18 @@ impl Error {
 
     /// `invalid_argument`: an argument failed local validation.
     pub(crate) fn invalid_argument(message: impl Into<String>) -> Self {
-        Self::new(ErrorCode::INVALID_ARGUMENT, message)
+        Self::new(ErrorCode::InvalidArgument, message)
     }
 
     /// `closed`: the client was closed.
     pub(crate) fn closed() -> Self {
-        Self::new(ErrorCode::CLOSED, "the client is closed")
+        Self::new(ErrorCode::Closed, "the client is closed")
+    }
+
+    /// `invalid_argument` for a call made outside a tokio runtime, which
+    /// every call needs.
+    pub(crate) fn no_runtime() -> Self {
+        Self::invalid_argument("litebackup calls run on a tokio runtime; make the call inside one")
     }
 
     pub(crate) fn with_status(mut self, status: u16) -> Self {
@@ -155,8 +104,13 @@ impl Error {
         self
     }
 
-    pub(crate) fn with_attributes(mut self, attributes: Map<String, Value>) -> Self {
-        self.inner.attributes = attributes;
+    /// Reads the saved rule of `rule_exists` from the daemon answer's other
+    /// fields, which are otherwise not public.
+    pub(crate) fn with_answer_fields(mut self, fields: &Map<String, Value>) -> Self {
+        self.inner.rule = match fields.get("rule") {
+            Some(rule) if self.inner.code == ErrorCode::RuleExists => serde_json::from_value(rule.clone()).ok(),
+            _ => None,
+        };
         self
     }
 
@@ -165,16 +119,44 @@ impl Error {
         self
     }
 
-    pub(crate) fn with_lease_cleanup(mut self, cleanup: LeaseCleanupError) -> Self {
+    pub(crate) fn with_lease_cleanup(mut self, cleanup: LeaseCleanup) -> Self {
         self.inner.lease_cleanup = Some(cleanup);
         self
     }
 
-    /// The error's code, such as `lock_unavailable`; compare it with the
-    /// [`ErrorCode`] constants.
+    /// The same error under another message, with this one as its source.
+    pub(crate) fn with_new_message(self, message: String) -> Self {
+        let mut error = Self::new(self.code().clone(), message)
+            .with_status(self.status())
+            .with_request_id(self.request_id().map(str::to_owned))
+            .with_field(self.field().map(str::to_owned));
+        error.inner.rule.clone_from(&self.inner.rule);
+        error.inner.lease_cleanup.clone_from(&self.inner.lease_cleanup);
+        error.with_source(self)
+    }
+
+    /// The error's code as sent: a code this SDK does not know is
+    /// [`ErrorCode::Unrecognized`] with its text.
     #[must_use]
-    pub fn code(&self) -> &str {
+    pub fn code(&self) -> &ErrorCode {
         &self.inner.code
+    }
+
+    /// Whether the error's code is `code`, compared as sent, by its wire
+    /// text: `ErrorCode::from("future_code")` matches a `future_code` answer
+    /// this SDK does not know.
+    ///
+    /// ```
+    /// # fn check(error: &litebackup::Error) -> bool {
+    /// use litebackup::ErrorCode;
+    ///
+    /// error.is_code(ErrorCode::LockUnavailable) || error.is_code(ErrorCode::from("future_code"))
+    /// # }
+    /// ```
+    #[must_use]
+    #[expect(clippy::needless_pass_by_value, reason = "callers pass a constant, as every SDK's code check takes one")]
+    pub fn is_code(&self, code: ErrorCode) -> bool {
+        self.inner.code.as_str() == code.as_str()
     }
 
     /// What went wrong, in words meant for people.
@@ -204,39 +186,35 @@ impl Error {
         self.inner.field.as_deref()
     }
 
-    /// The other fields of the daemon's error answer under their wire names,
-    /// such as `rule` with `rule_exists`, or the step of a pool's cleanup.
+    /// With `rule_exists`, the rule saved for the path with other settings.
     #[must_use]
-    pub fn attributes(&self) -> &Map<String, Value> {
-        &self.inner.attributes
+    pub fn rule(&self) -> Option<&BackupRule> {
+        self.inner.rule.as_ref()
     }
 
     /// For `lease_cleanup_failed`, which step of a pool's cleanup failed and
-    /// what it left as it was.
+    /// what it left as it was; none for every other error.
     #[must_use]
-    pub fn lease_cleanup(&self) -> Option<&LeaseCleanupError> {
+    pub fn lease_cleanup(&self) -> Option<&LeaseCleanup> {
         self.inner.lease_cleanup.as_ref()
-    }
-
-    /// Whether the error's code is `code`.
-    #[must_use]
-    pub fn has_code(&self, code: &str) -> bool {
-        self.code() == code
     }
 }
 
 impl fmt::Debug for Error {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         let mut debug = formatter.debug_struct("Error");
-        debug.field("code", &self.code()).field("message", &self.message()).field("status", &self.status());
+        debug.field("code", &self.inner.code).field("message", &self.message()).field("status", &self.status());
         if let Some(request_id) = self.request_id() {
             debug.field("request_id", &request_id);
         }
         if let Some(field) = self.field() {
             debug.field("field", &field);
         }
-        if !self.attributes().is_empty() {
-            debug.field("attributes", self.attributes());
+        if let Some(rule) = self.rule() {
+            debug.field("rule", rule);
+        }
+        if let Some(cleanup) = self.lease_cleanup() {
+            debug.field("lease_cleanup", cleanup);
         }
         if let Some(source) = &self.inner.source {
             debug.field("source", source);
@@ -247,7 +225,7 @@ impl fmt::Debug for Error {
 
 impl fmt::Display for Error {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(formatter, "{}: {}", self.code(), self.message())
+        write!(formatter, "{}: {}", self.inner.code, self.message())
     }
 }
 
@@ -272,7 +250,7 @@ pub enum LeaseCleanupStep {
 }
 
 impl LeaseCleanupStep {
-    /// The step as the error's attributes name it: `close` or `release`.
+    /// The step's name: `close` or `release`.
     #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
@@ -288,27 +266,25 @@ impl fmt::Display for LeaseCleanupStep {
     }
 }
 
-/// What a `lease_cleanup_failed` [`Error`] left as it was: the step that
-/// failed, and the database and file it was for. The [`Error`]'s source is
-/// the failure itself.
+/// What a `lease_cleanup_failed` [`Error`] left as it was, from
+/// [`Error::lease_cleanup`]: the step that failed, and the database and file
+/// it was for. The [`Error`]'s source is the failure itself.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
-pub struct LeaseCleanupError {
+pub struct LeaseCleanup {
     /// The step that failed.
     pub step: LeaseCleanupStep,
     /// The database's name.
     pub name: String,
     /// The database's local file.
     pub path: std::path::PathBuf,
+    /// For a failed close, whether the database stays acquired by this
+    /// machine; none for a failed release.
+    pub acquired: Option<bool>,
+    /// For a failed release, the durability it waited for; none for a
+    /// failed close.
+    pub durability: Option<Durability>,
 }
-
-impl fmt::Display for LeaseCleanupError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(formatter, "the {} step of {}'s cleanup failed", self.step, self.name)
-    }
-}
-
-impl std::error::Error for LeaseCleanupError {}
 
 #[cfg(test)]
 mod tests {
@@ -321,9 +297,43 @@ mod tests {
 
     #[test]
     fn display_shows_the_code_and_the_message() {
-        let error = Error::new("lock_lost", "this machine lost the write lock");
+        let error = Error::new(ErrorCode::LockLost, "this machine lost the write lock");
         assert_eq!(error.to_string(), "lock_lost: this machine lost the write lock");
         assert_eq!(error.status(), 0);
-        assert!(error.has_code(ErrorCode::LOCK_LOST));
+        assert_eq!(*error.code(), ErrorCode::LockLost);
+    }
+
+    #[test]
+    fn is_code_compares_the_code_as_sent() {
+        let error = Error::new(ErrorCode::NotFound, "");
+        assert!(error.is_code(ErrorCode::NotFound));
+        assert!(error.is_code(ErrorCode::from("not_found")));
+        assert!(error.is_code(ErrorCode::Unrecognized("not_found".to_owned())));
+        assert!(!error.is_code(ErrorCode::LockUnavailable));
+        let future = Error::new("future_code", "");
+        assert!(future.is_code(ErrorCode::from("future_code")));
+        assert!(!future.is_code(ErrorCode::from("unknown")));
+    }
+
+    #[test]
+    fn a_code_this_sdk_does_not_know_reads_as_its_wire_text() {
+        let error = Error::new("quota_low", "m");
+        assert_eq!(*error.code(), ErrorCode::Unrecognized("quota_low".to_owned()));
+        assert_eq!(error.code().as_str(), "quota_low");
+    }
+
+    #[test]
+    fn a_new_message_retains_the_rule_and_the_lease_cleanup() {
+        let cleanup = LeaseCleanup {
+            step: LeaseCleanupStep::Close,
+            name: "main.sqlite".to_owned(),
+            path: "/var/lib/app/main.sqlite".into(),
+            acquired: Some(true),
+            durability: None,
+        };
+        let error = Error::new(ErrorCode::LeaseCleanupFailed, "m").with_lease_cleanup(cleanup.clone());
+        let renamed = error.with_new_message("n".to_owned());
+        assert_eq!(renamed.lease_cleanup(), Some(&cleanup));
+        assert!(renamed.is_code(ErrorCode::LeaseCleanupFailed));
     }
 }

@@ -17,6 +17,7 @@ declare(strict_types=1);
  */
 
 use Litebackup\Client;
+use Litebackup\Durability;
 use Litebackup\Integrations\PdoSqlite;
 
 require dirname(__DIR__, 2) . '/vendor/autoload.php';
@@ -42,12 +43,12 @@ try {
         }
         $insert = null;
         $connection->commit();
-    }, path: $path, durability: 'server');
+    }, path: $path, durability: Durability::Server);
     $pool->close();
     echo "php handoff ok\n";
 } finally {
     try {
-        $shutdown = $client->session->shutdown(durability: 'server');
+        $shutdown = $client->session->shutdown(durability: Durability::Server);
         if ($shutdown->failures !== []) {
             fwrite(STDERR, 'the session kept ' . implode(', ', array_map(static fn($failure): string => $failure->name, $shutdown->failures)) . "\n");
         }

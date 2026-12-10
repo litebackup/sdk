@@ -4,15 +4,29 @@ The CLI and SDKs talk to a local Litebackup client over a Unix socket. That
 client reads SQLite files, sends changes to your [server](litebackup-server.md), and keeps
 syncing independently of the app process.
 
+<!-- mdformat-toc start --slug=github --no-anchors --maxlevel=2 --minlevel=2 -->
+
+- [Choose how to run it](#choose-how-to-run-it)
+- [Change detection](#change-detection)
+- [Join and register](#join-and-register)
+- [Sessions and configuration](#sessions-and-configuration)
+- [App exit and reboot](#app-exit-and-reboot)
+- [Run your app under litebackup run](#run-your-app-under-litebackup-run)
+- [Ephemeral machines](#ephemeral-machines)
+- [Containers and short-lived jobs](#containers-and-short-lived-jobs)
+- [Status summary](#status-summary)
+
+<!-- mdformat-toc end -->
+
 ## Choose how to run it
 
-| Environment | Setup |
-| --- | --- |
-| Node.js app | `npm install @litebackup/sdk`; it includes the platform binary and starts the client on demand |
-| Go app | Install the `litebackup` CLI and `go get github.com/litebackup/sdk/litebackup`; the SDK starts it on demand |
-| Existing app, no SDK | Install the CLI, join, then register a path or glob |
-| Linux host that must resume after reboot | Install the client as a systemd service under the app's OS user |
-| Container | Run the app and client with access to the same database files and persistent client state |
+| Environment                              | Setup                                                                                                          |
+| ---------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
+| Node.js app                              | `npm install @litebackup/sdk`; it includes the platform binary and starts the client on demand                 |
+| Go app                                   | Install the `litebackup` CLI and `go get github.com/litebackup/sdk/v2/litebackup`; the SDK starts it on demand |
+| Existing app, no SDK                     | Install the CLI, join, then register a path or glob                                                            |
+| Linux host that must resume after reboot | Install the client as a systemd service under the app's OS user                                                |
+| Container                                | Run the app and client with access to the same database files and persistent client state                      |
 
 Supported client binaries: Linux and macOS, amd64/x64 and arm64. Unix sockets
 are required; Windows is not a supported client target.
@@ -86,7 +100,7 @@ litebackup drain
 litebackup up "$NEW_API_KEY"
 ```
 
-An SDK app calls its shutdown (`Shutdown`, `session.shutdown()`) with the
+An SDK app calls its shutdown (Go `client.Session.Shutdown`, `session.shutdown()`) with the
 current credential, then connects with the new one. With no write lock held,
 the new credential is used at once. A client that stopped without a drain
 is started with its stored credential by `litebackup drain`, which then
@@ -136,23 +150,23 @@ replica, acquire, and offload also need directory write permissions.
 
 ## Sessions and configuration
 
-| Setting | Meaning |
-| --- | --- |
+| Setting              | Meaning                                                          |
+| -------------------- | ---------------------------------------------------------------- |
 | `LITEBACKUP_API_KEY` | `JOIN_TOKEN@HOST` or `API_KEY@HOST`, used when the client starts |
-| `LITEBACKUP_SESSION` | Session name; `default` when unset |
-| `LITEBACKUP_PATH` | Override the client binary path |
-| `XDG_RUNTIME_DIR` | Root for per-user sockets when no service install recorded one |
-| `XDG_STATE_HOME` | Root for the client's persistent per-user state |
+| `LITEBACKUP_SESSION` | Session name; `default` when unset                               |
+| `LITEBACKUP_PATH`    | Override the client binary path                                  |
+| `XDG_RUNTIME_DIR`    | Root for per-user sockets when no service install recorded one   |
+| `XDG_STATE_HOME`     | Root for the client's persistent per-user state                  |
 
 A TypeScript `apiKey` or `session` option overrides the environment. Use
 `new Litebackup({ apiKey, session })` for an explicit client; Go uses
 `litebackup.Connect(ctx, &litebackup.ConnectArgs{APIKey: apiKey, Session: session})`.
-Each TypeScript client connects on its first socket operation. Go's socket
-helpers use a single process-wide client.
+Each TypeScript client connects on its first socket operation. Go's
+`litebackup.Default(ctx)` returns one client the whole process shares.
 
 Session names use `[a-z0-9._-]` and start with a letter or digit. SDKs start
-`litebackup launch --session NAME` when the socket is absent. A launch lock prevents concurrent processes from
-starting duplicate clients for one session.
+`litebackup launch --session NAME` when the socket is absent. A launch lock
+prevents concurrent processes from starting duplicate clients for one session.
 
 Sessions isolate local configuration, not remote database names. Two sessions
 backing up `main.sqlite` can still collide on the server. Prefix names by
@@ -160,14 +174,20 @@ application or shard when they represent different databases.
 
 ## App exit and reboot
 
-`close()` / `Close()` closes this SDK connection and stops its event watchers. TypeScript also cancels foreground jobs started by this client.
-The daemon keeps running and syncing after your app exits.
+`close()` / `Close()` closes this SDK connection and stops its event watchers.
+TypeScript also cancels foreground jobs started by this client. The daemon
+keeps running and syncing after your app exits.
 
-Use `backups.stop(name)` or Go `StopBackup(ctx, name)` for a single database by remote name. Use `rules.stop(id)` or `StopBackupRule(ctx, id)` to remove a whole backup rule. The files and retained versions stay available. A scheduled job can call `backups.once()` with a server or cloud wait.
+Use `backups.stop(name)` or Go `client.Backups.Stop(ctx, name)` for a single
+database by remote name. Use `backups.stopRule(id)` or
+`client.Backups.StopRule(ctx, id)` to remove a whole backup rule. The files
+and retained versions stay available. A scheduled job can call
+`backups.once()` with a server or bucket wait.
 
-Use `release()` for databases obtained with `acquire()`. Close every SQLite connection before releasing.
+Use `databases.release()` for databases obtained with `databases.acquire()`.
+Close every SQLite connection before releasing.
 
-`session.shutdown()` / `Shutdown()` drains and stops the entire session. Only use it
+`session.shutdown()` / `client.Session.Shutdown()` drains and stops the entire session. Only use it
 when your process owns that session; another app can be sharing it. A backup
 another machine writes holds no lock to release, so the drain leaves it
 waiting, and the next start waits for the lock again. A database the drain
@@ -218,7 +238,7 @@ when it does not exist. Its events (`acquire`, `started`, `signal`,
 
 An SDK integration's own drain on shutdown is harmless under run: run's
 drain then finds no lock to release. The SDK's drain waits only for the
-server, so with `--drain-durability cloud` leave the SDK's drain off.
+server, so with `--drain-durability bucket` leave the SDK's drain off.
 
 ## Ephemeral machines
 
@@ -268,7 +288,7 @@ before removing that storage. Kubernetes volume access modes also constrain wher
 `litebackup status --summary` shows the total tracked databases and counts by
 public state without listing each database. Use `--stdout-format json` for
 a JSON object or `--stdout-format text` for one logfmt record. On a terminal,
-the default is a labeled human display. Paging flags `--after` and `--limit`
+the default is a labeled human display. Paging flags `--cursor` and `--limit`
 cannot be combined with `--summary`.
 
 The summary reads changes the daemon already knows about; it does not scan

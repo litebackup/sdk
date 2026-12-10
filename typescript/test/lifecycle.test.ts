@@ -12,7 +12,7 @@ const indexURL = new URL("../src/index.js", import.meta.url).href;
 
 test("a drain with failures rejects with unavailable naming each", async (t) => {
   const daemon = await FakeDaemon.start(t);
-  daemon.route("POST /v1/session/shutdown", () => [200, {
+  daemon.route("POST /v1/sessions/shutdown", () => [200, {
     released_count: 0,
     failures: [
       { name: "app.sqlite", code: "unavailable", message: "the server did not answer" },
@@ -33,7 +33,7 @@ test("a drain with failures rejects with unavailable naming each", async (t) => 
   // A second call returns the first one's rejection without draining again.
   await assert.rejects(lifecycle.shutdown());
   assert.deepEqual(closed, ["close"]);
-  assert.equal(daemon.received("/v1/session/shutdown").length, 1);
+  assert.equal(daemon.received("/v1/sessions/shutdown").length, 1);
 });
 
 /** What the child adds to one Lifecycle: an app listener of its own, or a second Lifecycle. */
@@ -71,30 +71,30 @@ async function signalledChild(socketPath: string, setup: ChildSetup): Promise<{ 
 
 test("SIGTERM with no listener of the app's closes, drains, and ends the process with the signal", async (t) => {
   const daemon = await FakeDaemon.start(t);
-  daemon.route("POST /v1/session/shutdown", () => [200, { released_count: 1, failures: [] }]);
+  daemon.route("POST /v1/sessions/shutdown", () => [200, { released_count: 1, failures: [] }]);
   const ended = await signalledChild(daemon.socketPath, "default");
   assert.equal(ended.signal, "SIGTERM");
   assert.match(ended.stdout, /closed/);
-  assert.equal(daemon.received("/v1/session/shutdown").length, 1);
+  assert.equal(daemon.received("/v1/sessions/shutdown").length, 1);
 });
 
 test("SIGTERM with a listener of the app's leaves the shutdown and the exit to it", async (t) => {
   const daemon = await FakeDaemon.start(t);
-  daemon.route("POST /v1/session/shutdown", () => [200, { released_count: 1, failures: [] }]);
+  daemon.route("POST /v1/sessions/shutdown", () => [200, { released_count: 1, failures: [] }]);
   const ended = await signalledChild(daemon.socketPath, "own");
   assert.equal(ended.code, 7);
   assert.match(ended.stdout, /app listener\nclosed/);
-  assert.equal(daemon.received("/v1/session/shutdown").length, 1);
+  assert.equal(daemon.received("/v1/sessions/shutdown").length, 1);
 });
 
 test("SIGTERM with two Lifecycles and no listener of the app's shuts both down and ends the process with the signal", async (t) => {
   const daemon = await FakeDaemon.start(t);
-  daemon.route("POST /v1/session/shutdown", () => [200, { released_count: 1, failures: [] }]);
+  daemon.route("POST /v1/sessions/shutdown", () => [200, { released_count: 1, failures: [] }]);
   const ended = await signalledChild(daemon.socketPath, "second");
   assert.equal(ended.signal, "SIGTERM");
   assert.match(ended.stdout, /^closed$/m);
   assert.match(ended.stdout, /^second closed$/m);
-  assert.equal(daemon.received("/v1/session/shutdown").length, 2);
+  assert.equal(daemon.received("/v1/sessions/shutdown").length, 2);
 });
 
 test("start listens for signals only once every database is acquired", async (t) => {
@@ -108,7 +108,7 @@ test("start listens for signals only once every database is acquired", async (t)
     await answered;
     return [200, { database: { ...databaseStatus("app.sqlite", "origin", "synced", 1, 1), acquired: true }, decision: "matched" }];
   });
-  daemon.route("POST /v1/session/shutdown", () => [200, { released_count: 1, failures: [] }]);
+  daemon.route("POST /v1/sessions/shutdown", () => [200, { released_count: 1, failures: [] }]);
   const client = new Litebackup({ socketPath: daemon.socketPath });
   t.after(() => client.close());
   const lifecycle = new Lifecycle(client, { acquire: [{ name: "app.sqlite", path: "app.sqlite" }], drainOnShutdown: true });

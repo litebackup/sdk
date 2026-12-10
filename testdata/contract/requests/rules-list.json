@@ -1,6 +1,6 @@
 {
   "description": "List the saved rules, a page of the most the daemon returns at a time.",
-  "operation": "rules.list",
+  "operation": "backups.list",
   "args": {},
   "request": {
     "method": "GET",
@@ -15,7 +15,7 @@
         "id": "01a1-rule",
         "path": "/var/lib/app/main.sqlite",
         "name": "main.sqlite",
-        "prefix": "",
+        "name_prefix": "",
         "watch": "inotify",
         "maximum_local_databases": 0,
         "offload_durability": "server",

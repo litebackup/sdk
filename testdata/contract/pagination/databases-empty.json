@@ -1,6 +1,6 @@
 {
   "description": "An empty first page ends iteration.",
-  "operation": "databases.all",
+  "operation": "databases.list",
   "args": {},
   "item_key": "name",
   "exchanges": [

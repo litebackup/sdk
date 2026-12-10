@@ -30,9 +30,7 @@ class Received:
 
 
 Reply = tuple[int, str, bytes] | tuple[int, str, bytes, dict[str, str]]
-STATUS_BODY = (
-    b'{"session":"contract","server":"http://example","client_version":"1.19.0","session_id":"s","watch":"inotify","databases":[]}'
-)
+STATUS_BODY = b'{"session":"contract","server":"http://example","client_version":"2.0.0","lease_id":"s","watch":"inotify","databases":[]}'
 
 
 class _Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
@@ -43,15 +41,20 @@ class _Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
 class ContractDaemon:
     """Answers the connect probe itself and hands every other request to reply."""
 
-    def __init__(self, reply: Callable[[Received], Reply], client_version: str | None = "1.19.0") -> None:
+    def __init__(self, reply: Callable[[Received], Reply], client_version: str | None = "2.0.0") -> None:
         self.directory = tempfile.mkdtemp(prefix="lbp-")
         self.socket_path = os.path.join(self.directory, "client.sock")
         self.received: list[Received] = []
+        # The connect probes, which received leaves out.
+        self.probes = 0
         self.sdk_versions: set[str] = set()
         # Set by stop: connections still open close without an answer, as a daemon that exits leaves them.
         self.stopped = False
         # Accepted connections, which stop shuts down.
         self._connections: set[socket.socket] = set()
+        # When later_version_set, every answer but the connect probe's carries later_version, or no version for None.
+        self.later_version: str | None = None
+        self.later_version_set = False
         daemon = self
 
         class Handler(BaseHTTPRequestHandler):  # vocabulary:allow an HTTP request handler
@@ -77,11 +80,16 @@ class ContractDaemon:
                 query = dict(parse_qsl(url.query, keep_blank_values=True))  # vocabulary:allow parse_qsl owns keep_blank_values
                 received = Received(self.command, url.path, query, self.rfile.read(length), dict(self.headers))
                 daemon.sdk_versions.add(self.headers.get("Litebackup-SDK-Version", ""))
-                if received.method == "GET" and received.path == "/v1/status/show" and received.query == {"limit": "1"}:
+                version = client_version
+                if received.method == "GET" and received.path == "/v1/status/get" and received.query == {"limit": "1"}:
                     status, content_type, body, extra_headers = 200, "application/json", STATUS_BODY, {}
+                    daemon.probes += 1
                 else:
                     daemon.received.append(received)
                     answer = reply(received)
+                    # Read after the reply, which may set the version of its own answer.
+                    if daemon.later_version_set:
+                        version = daemon.later_version
                     status, content_type, body = answer[:3]
                     extra_headers = answer[3] if len(answer) == 4 else {}
                 if daemon.stopped:
@@ -89,8 +97,8 @@ class ContractDaemon:
                     self.close_connection = True
                     return
                 self.send_response(status)
-                if client_version is not None:
-                    self.send_header("Litebackup-Client-Version", client_version)
+                if version is not None:
+                    self.send_header("Litebackup-Client-Version", version)
                 for name, value in extra_headers.items():
                     self.send_header(name, value)
                 self.send_header("Content-Type", content_type)

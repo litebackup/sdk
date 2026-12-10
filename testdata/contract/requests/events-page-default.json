@@ -1,5 +1,5 @@
 {
-  "description": "An event page with no options sends no query.",
+  "description": "An event page with no options sends no query, and an empty page still has a next cursor: the position it read up to.",
   "operation": "events.page",
   "args": {},
   "request": {
@@ -9,6 +9,9 @@
   },
   "response": {
     "events": [],
-    "next": 0
+    "next_event_id": 0
+  },
+  "result": {
+    "next_cursor": "0"
   }
 }

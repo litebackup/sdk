@@ -6,11 +6,11 @@ namespace Litebackup\Integrations\Symfony;
 
 use Doctrine\DBAL\Connection;
 use Doctrine\Persistence\ManagerRegistry;
-use Litebackup\Generated\BackupRule;
-use Litebackup\Integrations\BackupRegistration;
+use Litebackup\BackupRule;
 use Litebackup\Integrations\ConfigurationError;
 use Litebackup\Integrations\SqliteFile;
-use Litebackup\LitebackupError;
+use Litebackup\Internal\BackupRegistration;
+use Litebackup\LitebackupException;
 
 /**
  * Starts the backups of the Doctrine DBAL connections litebackup.connections
@@ -91,7 +91,7 @@ final class DoctrineBackups
         }
         try {
             $path = SqliteFile::databaseFile($params['path'] ?? '', (string) getcwd());
-        } catch (LitebackupError $error) {
+        } catch (LitebackupException $error) {
             throw new ConfigurationError($setting . ': ' . $error->getMessage(), 0, $error);
         }
         BackupRegistration::createEmptyDatabase($connectionName, $path);

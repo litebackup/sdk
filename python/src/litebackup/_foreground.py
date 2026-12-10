@@ -11,16 +11,24 @@ import time
 from . import _wire
 from ._binary import missing_path, start_failure_message
 from ._wire import Duration, PathSource, absolute_path, seconds
-from .errors import ErrorCode, LitebackupError, invalid_argument
+from .enums import ErrorCode
+from .errors import LitebackupError, invalid_argument, new_error
 
 
 def backup_command(
-    binary: str, source: PathSource, *, session: str | None, name: str | None, prefix: str | None, durability: str, timeout: Duration | None
+    binary: str,
+    source: PathSource,
+    *,
+    session: str | None,
+    name: str | None,
+    name_prefix: str | None,
+    durability: str,
+    timeout: Duration | None,
 ) -> list[str]:
     """The litebackup command line of one foreground job."""
     if not source:
         raise invalid_argument("backup needs a path")
-    if name is not None and prefix is not None:
+    if name is not None and name_prefix is not None:
         raise invalid_argument("choose a name or a prefix")
     if name is not None and (not name or name.endswith("/")):
         raise invalid_argument("expected an exact name")
@@ -33,8 +41,8 @@ def backup_command(
     command += ["--", absolute_path(source)]
     if name is not None:
         command.append(name)
-    if prefix:
-        command.append(prefix if prefix.endswith("/") else prefix + "/")
+    if name_prefix:
+        command.append(name_prefix if name_prefix.endswith("/") else name_prefix + "/")
     return command
 
 
@@ -69,14 +77,14 @@ def backup_failure(stderr: str, returncode: int) -> LitebackupError:
         if len(diagnostics) < MAXIMUM_FILE_DIAGNOSTICS and failure["message"] not in diagnostics:
             diagnostics.append(failure["message"])
     if final_report is None:
-        return LitebackupError("backup_failed", stderr.strip() or f"foreground backup failed with exit status {returncode}")
+        return LitebackupError(ErrorCode.BACKUP_FAILED, stderr.strip() or f"foreground backup failed with exit status {returncode}")
     message = final_report["message"]
     listed = {message}
     for diagnostic in diagnostics:
         if diagnostic not in listed:
             listed.add(diagnostic)
             message += "\n" + diagnostic
-    return LitebackupError(final_report["code"], message)
+    return new_error(final_report["code"], message)
 
 
 def start_failure(binary: str, error: OSError) -> LitebackupError:
@@ -263,4 +271,4 @@ def job_deadline(timeout: Duration | None) -> float | None:
 
 
 def timed_out_backup() -> LitebackupError:
-    return LitebackupError(ErrorCode.TIMEOUT, "the foreground backup did not finish within its timeout")
+    return new_error(ErrorCode.TIMEOUT, "the foreground backup did not finish within its timeout")

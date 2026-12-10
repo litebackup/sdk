@@ -16,7 +16,7 @@
     "id": "01a1-rule",
     "path": "/var/lib/app/main.sqlite",
     "name": "main.sqlite",
-    "prefix": "",
+    "name_prefix": "",
     "watch": "inotify",
     "maximum_local_databases": 0,
     "offload_durability": "server",

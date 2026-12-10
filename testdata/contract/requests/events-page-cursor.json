@@ -1,21 +1,23 @@
 {
-  "description": "A page of the event list reads on from cursor, with a limit.",
+  "description": "A page of the event list reads on from cursor, a previous page's next cursor, which the SDK sends as after_event_id, with a limit.",
   "operation": "events.page",
   "args": {
-    "cursor": "WzVd",
+    "cursor": "5",
     "limit": 10
   },
   "request": {
     "method": "GET",
     "path": "/v1/events/list",
     "query": {
-      "cursor": "WzVd",
+      "after_event_id": "5",
       "limit": "10"
     }
   },
   "response": {
     "events": [],
-    "next": 5,
-    "next_cursor": null
+    "next_event_id": 5
+  },
+  "result": {
+    "next_cursor": "5"
   }
 }

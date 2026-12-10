@@ -4,6 +4,17 @@ Separate SQLite files make tenant data easy to place, restore, and move
 individually. Litebackup gives each file a stable remote name. Complete
 [setup](litebackup-server.md) and [join your app machine](litebackup-client.md) first.
 
+<!-- mdformat-toc start --slug=github --no-anchors --maxlevel=2 --minlevel=2 -->
+
+- [Back up a directory](#back-up-a-directory)
+- [Add tenants from code](#add-tenants-from-code)
+- [Serve tenants from a pool](#serve-tenants-from-a-pool)
+- [Offload tenants to save disk](#offload-tenants-to-save-disk)
+- [Place tenants on multiple app machines](#place-tenants-on-multiple-app-machines)
+- [Replicate and restore tenants independently](#replicate-and-restore-tenants-independently)
+
+<!-- mdformat-toc end -->
+
 ## Back up a directory
 
 ```ts
@@ -24,7 +35,8 @@ matching files without waiting on each tenant's first upload. Open those files
 with your SQLite driver as usual.
 
 Use application-generated, validated tenant IDs for filenames. Do not derive
-paths directly from request input. Case is preserved, so `ACME.sqlite` and `acme.sqlite` are distinct backup names.
+paths directly from request input. Case is preserved, so `ACME.sqlite` and
+`acme.sqlite` are distinct backup names.
 
 ## Add tenants from code
 

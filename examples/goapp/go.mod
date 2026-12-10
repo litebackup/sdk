@@ -5,7 +5,7 @@ go 1.27
 toolchain go1.27.4
 
 require (
-	github.com/litebackup/sdk v1.21.3
+	github.com/litebackup/sdk/v2 v2.0.0
 	modernc.org/sqlite v1.62.0
 )
 
@@ -22,4 +22,4 @@ require (
 )
 
 // Build against this checkout; remove to use the published module.
-replace github.com/litebackup/sdk => ../..
+replace github.com/litebackup/sdk/v2 => ../..

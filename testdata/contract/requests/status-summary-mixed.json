@@ -4,7 +4,7 @@
   "args": {},
   "request": {
     "method": "GET",
-    "path": "/v1/status/summary",
+    "path": "/v1/status/get-summary",
     "query": {}
   },
   "response": {

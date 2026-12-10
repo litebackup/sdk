@@ -1,6 +1,7 @@
 # Back up SQLite in a scheduled job
 
-Run the foreground command on the host that holds the SQLite files, using the same credentials as the scheduled task.
+Run the foreground command on the host that holds the SQLite files, using the same credentials as
+the scheduled task.
 
 For a recurring schedule on fresh workers, choose **Multiple machines** in
 **Machines → Add machine**. A successful join spends one token use for
@@ -11,7 +12,10 @@ reuses its saved identity.
 litebackup backup '/data/exports/**/*.sqlite' scheduled/ --timeout 30m
 ```
 
-Each matched file takes its writer lock, captures committed SQLite pages and waits for acknowledgement. A failed file produces an error and the job continues with other matches. A nonzero exit means the job failed. An overlapping writer gets `busy`. Files already published remain available to restore.
+Each matched file takes its writer lock, captures committed SQLite pages and waits for
+acknowledgement. A failed file produces an error and the job continues with other matches. A nonzero
+exit means the job failed. An overlapping writer gets `busy`. Files already published remain
+available to restore.
 
 ```ts
 import { Litebackup } from "@litebackup/sdk";
@@ -24,6 +28,8 @@ await litebackup.backups.once("/data/exports/**/*.sqlite", {
 });
 ```
 
-A job exits nonzero when no files match or any file fails. The foreground process exits after cleanup. Use `litebackup start` for applications that need ongoing listing and uploads.
+A job exits nonzero when no files match or any file fails. The foreground process exits after
+cleanup. Use `litebackup start` for applications that need ongoing listing and uploads.
 
-[Runnable TypeScript example](../typescript/examples/one-shot.ts) · [Cron](sqlite-cron-backup.md) · [Temporal](sqlite-temporal.md)
+[Runnable TypeScript example](../typescript/examples/one-shot.ts) · [Cron](sqlite-cron-backup.md) ·
+[Temporal](sqlite-temporal.md)

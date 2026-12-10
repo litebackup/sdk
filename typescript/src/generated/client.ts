@@ -4,15 +4,15 @@
  */
 
 export interface paths {
-    "/v1/status/show": {
+    "/v1/status/get": {
         parameters: {
             query?: never;
             header?: never;
             path?: never;
             cookie?: never;
         };
-        /** @description Session, server, and a page of databases on this machine with its role and state. */
-        get: operations["showStatus"];
+        /** @description Session, server, and a page of databases on this machine in name order, with each one's role and state. */
+        get: operations["getStatus"];
         put?: never;
         post?: never;
         delete?: never;
@@ -38,7 +38,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/v1/databases/status": {
+    "/v1/databases/get": {
         parameters: {
             query?: never;
             header?: never;
@@ -46,7 +46,7 @@ export interface paths {
             cookie?: never;
         };
         /** @description One database: its role, state, and the versions the server and the bucket hold. */
-        get: operations["showDatabaseStatus"];
+        get: operations["getDatabaseStatus"];
         put?: never;
         post?: never;
         delete?: never;
@@ -55,14 +55,14 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/v1/databases/versions": {
+    "/v1/databases/list-versions": {
         parameters: {
             query?: never;
             header?: never;
             path?: never;
             cookie?: never;
         };
-        /** @description The versions of a database the server can restore, oldest first, from server history and kept bucket objects. */
+        /** @description A page of the versions of a database the server can restore, oldest first, from server history and kept bucket objects. */
         get: operations["listVersions"];
         put?: never;
         post?: never;
@@ -166,7 +166,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description Remove the local file of a released database once the server holds its last version, or, with durability cloud, once the server reports the bucket holds it. acquire brings it back. */
+        /** @description Remove the local file of a released database once the server holds its last version, or, with durability bucket, once the server reports the bucket holds it. acquire brings it back. */
         post: operations["offloadDatabase"];
         delete?: never;
         options?: never;
@@ -174,7 +174,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/v1/databases/writer": {
+    "/v1/databases/get-writer": {
         parameters: {
             query?: never;
             header?: never;
@@ -182,7 +182,24 @@ export interface paths {
             cookie?: never;
         };
         /** @description Which machine writes a database, when its lease runs out, and whether it ran out. */
-        get: operations["showWriter"];
+        get: operations["getWriter"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/databases/check-writer-readiness": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Whether this machine may take a write to a failover database now. The client reads the write lock from the server and the database's status, and answers ready only when the database is a failover origin, its lease runs and this machine holds it, the machine is not draining, the database is synced, and more than minimum_lease_millis of lease is left after the checks; otherwise reason names the first check that failed. */
+        get: operations["checkWriterReadiness"];
         put?: never;
         post?: never;
         delete?: never;
@@ -327,7 +344,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/v1/session/restart": {
+    "/v1/sessions/restart": {
         parameters: {
             query?: never;
             header?: never;
@@ -344,7 +361,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/v1/session/shutdown": {
+    "/v1/sessions/shutdown": {
         parameters: {
             query?: never;
             header?: never;
@@ -361,7 +378,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/v1/status/summary": {
+    "/v1/status/get-summary": {
         parameters: {
             query?: never;
             header?: never;
@@ -369,7 +386,7 @@ export interface paths {
             cookie?: never;
         };
         /** @description Counts of all tracked databases by public state, using changes the daemon has already observed. */
-        get: operations["showStatusSummary"];
+        get: operations["getStatusSummary"];
         put?: never;
         post?: never;
         delete?: never;
@@ -404,7 +421,7 @@ export interface components {
         SyncedState: {
             /** Format: int64 */
             version: number;
-            /** @description state digest as 16 lowercase hex characters */
+            /** @description opaque state digest, lowercase hex whose length the hash algorithm sets (16 digits today); compare it for equality only */
             state_digest: string;
             /** Format: date-time */
             time: string | null;
@@ -420,10 +437,10 @@ export interface components {
             archived: string | null;
         };
         /**
-         * @description how far a version must reach: server once the server holds it, cloud once the bucket holds it too
+         * @description how far a version must reach: server once the server holds it, bucket once the bucket holds it too, whether the bucket is a cloud provider's or a local directory
          * @enum {string}
          */
-        Durability: "server" | "cloud";
+        Durability: "server" | "bucket";
         /** @description the full scans of one database for one reason in this client session */
         FullScanCount: {
             /** @description why every page was read, such as first_sync, verify, hints_lost, hints_lost_in_background, staged_resume, head_match, file_replaced, or unchanged_check; a reason this list does not name may appear */
@@ -462,7 +479,7 @@ export interface components {
             backup_rule_id: string | null;
             local_changed: boolean;
             synced_server: components["schemas"]["SyncedState"];
-            synced_cloud: components["schemas"]["ArchivedVersion"];
+            synced_bucket: components["schemas"]["ArchivedVersion"];
             /** @description wal, rollback, or unknown before the first scan. A full scan of a rollback-journal database holds a read lock that blocks the app's writers until it ends, so it runs at full speed rather than at --scan-bytes-per-second, and the first scan past 256 MB records a rollback_scan event with its duration. Switch such a database to WAL mode (PRAGMA journal_mode = WAL), where scans never block writers; Litebackup never changes the journal mode itself. */
             journal_mode: string;
             /** Format: int64 */
@@ -520,18 +537,19 @@ export interface components {
             maintenance: boolean | null;
             /** @description the client deletes the released copy once offload_durability holds it */
             offload_on_release: boolean | null;
-            /** @description what an offload of this acquired copy waits for: server removes the released copy once the server holds its last version, cloud once the bucket holds it too. An acquire, a release with offload, and an explicit offload each save the durability they asked for. Absent when the database is not acquired */
+            /** @description what an offload of this acquired copy waits for: server removes the released copy once the server holds its last version, bucket once the bucket holds it too. An acquire, a release with offload, and an explicit offload each save the durability they asked for. Absent when the database is not acquired */
             offload_durability: components["schemas"]["Durability"] | null;
-            /** @description the syncs and checks that read every page of this database in this client session, by reason, empty when there were none. Null unless the request set include_full_scans, and from a daemon before 1.22, which does not count them; an SDK reads it as null when absent */
+            /** @description the syncs and checks that read every page of this database in this client session, by reason, empty when there were none. Null unless the request set include_full_scans */
             full_scans: components["schemas"]["FullScanCount"][] | null;
         };
         Status: {
-            /** @description Pass this name as after to read the next page. Omitted on the last page. */
-            next: string | null;
+            /** @description pass as cursor to read the next page; null on the last page */
+            next_cursor: string | null;
             session: string;
             server: string;
             client_version: string;
-            session_id: string;
+            /** @description the ID of the lease the server gave this client session, which holds its write locks; empty before the client reached the server */
+            lease_id: string;
             /** Format: date-time */
             lease_expires: string | null;
             watch: string;
@@ -547,7 +565,7 @@ export interface components {
             databases: components["schemas"]["DatabaseStatus"][];
         };
         /**
-         * @description What went wrong, in one word. The socket answers with file_exists (the file a restore or an acquire would write, or a -journal, -wal, or -shm beside it, already exists), rule_exists (a backup rule with other settings already covers the path, and the error carries that rule), lock_unavailable (another machine holds the write lock a command asks for, as an acquire, a revert, or a failover does), not_found, still_open, invalid_argument, timeout, cursor_expired (an events cursor older than the oldest event kept), changed (an offload or acquire refused because the local file changed under it: written after its last sync, never synced, or written while an acquire replaced it), rule_database (a release of a database a backup rule on this machine keeps, whose write lock the rule never gives up; stop its backup to hand it off), not_durable (an offload refused until the server, or the bucket when it waits for cloud, holds the synced version, or a cloud wait whose name now holds another server database), and the others by their names; busy (a foreground backup refused because another job, a continuous backup, or another machine writes the database), cancelled (a command interrupted before it finished), drain_required (a credential other than the one the client took its write locks with, refused until a drain released them), and launch_failed (the command could not start the client on this machine, or the client exited before it listened) come from the litebackup command alone, which also answers unauthenticated when this machine has not joined a server. A refusal from the server becomes client_unsupported (426: the server needs a newer litebackup on this machine) or, with 503, not_configured (the server waits for setup), wrong_server (the server this machine reached is not the one its session joined, or does not own the database), unauthenticated (the server no longer accepts this machine's key), forbidden (the key may not do this), plan_limit (the server's plan has no room for another database), rate_limited (the server limits requests and asks to be tried later: a restore retries it for about 30 seconds, as its Retry-After says, before it answers so), or integrity (the version's bucket objects failed an integrity check). A restore answers integrity too when every page of the version arrived intact but SQLite's quick_check finds the database damaged: the version itself is corrupt, so a retry gives the same file, and an earlier version is the way back. A transfer cut short stays unavailable. lock_unavailable, lock_lost, not_found, invalid_argument, and timeout keep their meaning, and any other refusal (a busy server, one short of disk, one unreachable) is unavailable. A client treats a code it does not know as a failure.
+         * @description What went wrong, in one word. The socket answers with file_exists (the file a restore or an acquire would write, or a -journal, -wal, or -shm beside it, already exists), rule_exists (a backup rule with other settings already covers the path, and the error carries that rule), lock_unavailable (another machine holds the write lock a command asks for, as an acquire, a revert, or a failover does), not_found, still_open, invalid_argument, timeout, cursor_expired (an events after_event_id older than the oldest event kept), changed (an offload or acquire refused because the local file changed under it: written after its last sync, never synced, or written while an acquire replaced it), rule_database (a release of a database a backup rule on this machine keeps, whose write lock the rule never gives up; stop its backup to hand it off), not_durable (an offload refused until the server, or the bucket when it waits for bucket durability, holds the synced version, or a wait for the bucket whose name now holds another server database), and the others by their names; busy (a foreground backup refused because another job, a continuous backup, or another machine writes the database), cancelled (a command interrupted before it finished), drain_required (a credential other than the one the client took its write locks with, refused until a drain released them), and launch_failed (the command could not start the client on this machine, or the client exited before it listened) come from the litebackup command alone, which also answers unauthenticated when this machine has not joined a server. A refusal from the server becomes client_unsupported (426: the server needs a newer litebackup on this machine) or, with 503, not_configured (the server waits for setup), wrong_server (the server this machine reached is not the one its session joined, or does not own the database), unauthenticated (the server no longer accepts this machine's key), forbidden (the key may not do this), plan_limit (the server's plan has no room for another database), rate_limited (the server limits requests and asks to be tried later: a restore retries it for about 30 seconds, as its Retry-After says, before it answers so), or integrity (the version's bucket objects failed an integrity check). A restore answers integrity too when every page of the version arrived intact but SQLite's quick_check finds the database damaged: the version itself is corrupt, so a retry gives the same file, and an earlier version is the way back. A transfer cut short stays unavailable. lock_unavailable, lock_lost, not_found, invalid_argument, and timeout keep their meaning, and any other refusal (a busy server, one short of disk, one unreachable) is unavailable. A client treats a code it does not know as a failure.
          * @enum {string}
          */
         ErrorCode: "busy" | "cancelled" | "changed" | "client_unsupported" | "conflict" | "cursor_expired" | "drain_required" | "file_exists" | "forbidden" | "integrity" | "internal" | "invalid_argument" | "launch_failed" | "limit_exceeded" | "lock_lost" | "lock_unavailable" | "method_not_allowed" | "not_configured" | "not_durable" | "not_found" | "plan_limit" | "rate_limited" | "rule_database" | "rule_exists" | "sdk_unsupported" | "still_open" | "timeout" | "unauthenticated" | "unavailable" | "wrong_server";
@@ -559,7 +577,8 @@ export interface components {
             exclude?: string[];
             /** @description the resolved remote name for a single file, or empty for a directory or glob */
             name: string;
-            prefix: string;
+            /** @description the database name prefix for a directory or glob, or empty for a single file */
+            name_prefix: string;
             watch: string;
             /** Format: int64 */
             maximum_local_databases: number;
@@ -591,6 +610,7 @@ export interface components {
         RestorableVersion: {
             /** Format: int64 */
             version: number;
+            /** @description opaque state digest, lowercase hex whose length the hash algorithm sets (16 digits today); compare it for equality only */
             state_digest: string;
             /**
              * Format: date-time
@@ -605,11 +625,8 @@ export interface components {
         };
         VersionList: {
             versions: components["schemas"]["RestorableVersion"][];
-            /**
-             * Format: int64
-             * @description pass as after to read the next page
-             */
-            next: number | null;
+            /** @description pass as cursor to read the next page; null on the last page */
+            next_cursor: string | null;
         };
         RestoreRequest: {
             name: string;
@@ -640,6 +657,7 @@ export interface components {
             page_count: number;
             /** Format: int64 */
             page_size: number;
+            /** @description opaque state digest, lowercase hex whose length the hash algorithm sets (16 digits today); compare it for equality only */
             state_digest: string;
         };
         RevertRequest: {
@@ -667,7 +685,7 @@ export interface components {
              * @description the new head, one past the head before the revert
              */
             version: number;
-            /** @description the new head's state digest, which is the source version's */
+            /** @description the new head's opaque state digest, which is the source version's, lowercase hex whose length the hash algorithm sets (16 digits today); compare it for equality only */
             state_digest: string;
         };
         SyncRequest: {
@@ -685,7 +703,7 @@ export interface components {
             discard_local?: boolean;
             /** @description lets Litebackup delete the released copy once offload_durability holds it */
             offload_on_release?: boolean;
-            /** @description what an offload of the released copy waits for; server, the default, once the server holds its last version, cloud once the bucket holds it too. A release with offload sets it to the release's durability. */
+            /** @description what an offload of the released copy waits for; server, the default, once the server holds its last version, bucket once the bucket holds it too. A release with offload sets it to the release's durability. */
             offload_durability?: components["schemas"]["Durability"];
             /** @description the name this machine shows on the server and as the writer of this database only */
             machine_label?: string;
@@ -715,9 +733,9 @@ export interface components {
         };
         ReleaseRequest: {
             name: string;
-            /** @description server returns once the final sync is acknowledged; cloud waits for the bucket too */
+            /** @description server returns once the final sync is acknowledged; bucket waits for the bucket too */
             durability?: components["schemas"]["Durability"];
-            /** @description remove the local file once durability holds the released version, the server with server and the bucket with cloud; an offload refused as not_durable is left to a later offload pass */
+            /** @description remove the local file once durability holds the released version, the server with durability server and the bucket with durability bucket; an offload refused as not_durable is left to a later offload pass */
             offload?: boolean;
             /**
              * Format: int64
@@ -737,7 +755,7 @@ export interface components {
         };
         OffloadRequest: {
             name: string;
-            /** @description what the offload waits for before it removes the copy: server, the default, once the server holds its synced version; cloud once the bucket holds it too. Until then it is refused with not_durable. */
+            /** @description what the offload waits for before it removes the copy: server, the default, once the server holds its synced version; bucket once the bucket holds it too. Until then it is refused with not_durable. */
             durability?: components["schemas"]["Durability"];
         };
         Writer: {
@@ -766,6 +784,23 @@ export interface components {
             /** @description the writer's lease ran out, so another machine may take over */
             lapsed: boolean;
         };
+        /**
+         * @description not_origin, the database is not a failover origin; lapsed, the lease ran out; not_writer, this machine does not hold an active lock; draining, this machine is draining, paused, or has not confirmed its lock after a pause; not_synced, the database is not synced, as while it restores or catches up; lease_short, no more than minimum_lease_millis of lease is left
+         * @enum {string}
+         */
+        ReadinessReason: "not_origin" | "lapsed" | "not_writer" | "draining" | "not_synced" | "lease_short";
+        WriterReadiness: {
+            name: string;
+            /** @description whether this machine may take a write now */
+            ready: boolean;
+            /** @description the first check that failed, or null when ready */
+            reason: components["schemas"]["ReadinessReason"] | null;
+            /**
+             * Format: int64
+             * @description the lease left when the client answered, after the time the checks took; null when no machine holds the lock
+             */
+            lease_remaining_millis: number | null;
+        };
         BackupRequest: {
             /** @description absolute file, directory, or glob with optional ** segments */
             path: string;
@@ -773,8 +808,8 @@ export interface components {
             exclude?: string[];
             /** @description the database name for a single path; must already be a valid name */
             name?: string;
-            /** @description name prefix such as app/ (a trailing / is added when missing); names are the prefix plus the relative file path */
-            prefix?: string;
+            /** @description database name prefix such as app/ (a trailing / is added when missing); names are the prefix plus the relative file path */
+            name_prefix?: string;
             /** @enum {string} */
             watch?: "inotify" | "poll";
             /**
@@ -782,7 +817,7 @@ export interface components {
              * @description when positive, offload the least recently changed idle databases past this count once offload_durability holds them
              */
             maximum_local_databases?: number;
-            /** @description what maximum_local_databases waits for before it removes a copy; server, the default, once the server holds its last version, cloud once the bucket holds it too */
+            /** @description what maximum_local_databases waits for before it removes a copy; server, the default, once the server holds its last version, bucket once the bucket holds it too */
             offload_durability?: components["schemas"]["Durability"];
             /** @description lets maximum_local_databases offload rollback-journal databases too, on the operator's word that nothing keeps them open while idle; WAL databases are offloaded either way */
             offload_rollback_journal?: boolean;
@@ -827,14 +862,14 @@ export interface components {
             database: components["schemas"]["DatabaseStatus"];
             writer: components["schemas"]["Writer"];
         };
-        /** @description Either name and path, for one database, or prefix and directory, for every database under it. */
+        /** @description Either name and path, for one database, or name_prefix and directory, for every database under it. */
         ReplicaRequest: {
             name?: string;
             /** @description with name, the replica file, defaulting to the path this machine uses */
             path?: string;
-            /** @description name prefix such as app; replicates every database under it */
-            prefix?: string;
-            /** @description with prefix, the directory that receives <directory>/<name relative to the prefix> */
+            /** @description database name prefix such as app/; replicates every database under it */
+            name_prefix?: string;
+            /** @description with name_prefix, the directory that receives <directory>/<name relative to the prefix> */
             directory?: string;
             /**
              * @description lock (default) holds the SQLite write lock so app writes get SQLITE_BUSY while readers carry on; detect rebases after a local write; none trusts apps to open with mode=ro
@@ -849,7 +884,8 @@ export interface components {
         };
         PrefixReplica: {
             id: string;
-            prefix: string;
+            /** @description the database name prefix the replica follows */
+            name_prefix: string;
             /** @description the directory that receives <directory>/<name relative to the prefix> */
             directory: string;
             write_protection: string;
@@ -870,11 +906,11 @@ export interface components {
             /** @description pass as cursor to read the next page; null on the last page */
             next_cursor: string | null;
         };
-        /** @description Either name for one replica, or prefix and directory for a prefix. */
+        /** @description Either name for one replica, or name_prefix and directory for a prefix replica. */
         StopReplicaRequest: {
             name?: string;
-            prefix?: string;
-            /** @description with prefix, the directory the prefix replica was started with */
+            name_prefix?: string;
+            /** @description with name_prefix, the directory the prefix replica was started with */
             directory?: string;
         };
         Empty: Record<string, never>;
@@ -882,15 +918,13 @@ export interface components {
             events: components["schemas"]["Event"][];
             /**
              * Format: int64
-             * @description pass as after to continue a watch
+             * @description the ID of the newest event in the answer, or the after_event_id asked with when it holds none; pass it as after_event_id to read the events after these, or to follow new ones with wait_millis. The answer is the newest event when it holds fewer events than its limit
              */
-            next: number;
-            /** @description pass as cursor to read the next page; null once the page holds the newest event */
-            next_cursor: string | null;
+            next_event_id: number;
         };
         ShutdownRequest: {
             /** @enum {string} */
-            durability?: "none" | "server" | "cloud";
+            durability?: "none" | "server" | "bucket";
             /** Format: int64 */
             timeout_millis?: number;
         };
@@ -947,17 +981,18 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
-    showStatus: {
+    getStatus: {
         parameters: {
             query?: {
-                /** @description Return names after this cursor in binary sort order. */
-                after?: string;
+                /** @description The next_cursor of the previous page; without it the first page, which also carries unreadable_paths. The cursor is opaque; pass it back unchanged. A malformed one is denied with 400 invalid_argument naming cursor. A cursor marks a position in the list and grants nothing, and the page holds only what the caller may read. */
+                cursor?: string;
+                /** @description The most databases the page holds; any other value is denied with 400 invalid_argument naming limit. */
                 limit?: number;
                 /** @description Include each database's full scans by reason in this client session. */
                 include_full_scans?: boolean;
             };
             header: {
-                /** @description the calling SDK's or command's version, optionally after its name, as in typescript/1.1.0; without it the call is denied with 400 invalid_argument, and older than Litebackup-Minimum-SDK-Version with 426 sdk_unsupported */
+                /** @description the calling SDK's or command's version, optionally after its name, as in typescript/2.0.0; without it the call is denied with 400 invalid_argument, and older than Litebackup-Minimum-SDK-Version with 426 sdk_unsupported */
                 "Litebackup-SDK-Version": string;
             };
             path?: never;
@@ -1014,13 +1049,13 @@ export interface operations {
     listDatabases: {
         parameters: {
             query?: {
-                /** @description The next_cursor of the previous page; without it the first page. A cursor no page of this list returned is denied with 400 invalid_argument naming cursor. */
+                /** @description The next_cursor of the previous page; without it the first page. The cursor is opaque; pass it back unchanged. A malformed one is denied with 400 invalid_argument naming cursor. A cursor marks a position in the list and grants nothing, and the page holds only what the caller may read. */
                 cursor?: string;
                 /** @description The most entries the page holds; any other value is denied with 400 invalid_argument naming limit. */
                 limit?: number;
             };
             header: {
-                /** @description the calling SDK's or command's version, optionally after its name, as in typescript/1.1.0; without it the call is denied with 400 invalid_argument, and older than Litebackup-Minimum-SDK-Version with 426 sdk_unsupported */
+                /** @description the calling SDK's or command's version, optionally after its name, as in typescript/2.0.0; without it the call is denied with 400 invalid_argument, and older than Litebackup-Minimum-SDK-Version with 426 sdk_unsupported */
                 "Litebackup-SDK-Version": string;
             };
             path?: never;
@@ -1074,13 +1109,13 @@ export interface operations {
             };
         };
     };
-    showDatabaseStatus: {
+    getDatabaseStatus: {
         parameters: {
             query: {
                 name: string;
             };
             header: {
-                /** @description the calling SDK's or command's version, optionally after its name, as in typescript/1.1.0; without it the call is denied with 400 invalid_argument, and older than Litebackup-Minimum-SDK-Version with 426 sdk_unsupported */
+                /** @description the calling SDK's or command's version, optionally after its name, as in typescript/2.0.0; without it the call is denied with 400 invalid_argument, and older than Litebackup-Minimum-SDK-Version with 426 sdk_unsupported */
                 "Litebackup-SDK-Version": string;
             };
             path?: never;
@@ -1138,12 +1173,13 @@ export interface operations {
         parameters: {
             query: {
                 name: string;
-                /** @description last version of the previous page */
-                after?: number;
+                /** @description The next_cursor of the previous page; without it the first page. The cursor is the server's, opaque, and passed back unchanged. One that is malformed, or that lists another database (one deleted and replaced under the same name), is denied with 400 invalid_argument naming cursor. A cursor grants nothing beyond the key the daemon uses. */
+                cursor?: string;
+                /** @description The most versions the page holds; any other value is denied with 400 invalid_argument naming limit. */
                 limit?: number;
             };
             header: {
-                /** @description the calling SDK's or command's version, optionally after its name, as in typescript/1.1.0; without it the call is denied with 400 invalid_argument, and older than Litebackup-Minimum-SDK-Version with 426 sdk_unsupported */
+                /** @description the calling SDK's or command's version, optionally after its name, as in typescript/2.0.0; without it the call is denied with 400 invalid_argument, and older than Litebackup-Minimum-SDK-Version with 426 sdk_unsupported */
                 "Litebackup-SDK-Version": string;
             };
             path?: never;
@@ -1212,7 +1248,7 @@ export interface operations {
         parameters: {
             query?: never;
             header: {
-                /** @description the calling SDK's or command's version, optionally after its name, as in typescript/1.1.0; without it the call is denied with 400 invalid_argument, and older than Litebackup-Minimum-SDK-Version with 426 sdk_unsupported */
+                /** @description the calling SDK's or command's version, optionally after its name, as in typescript/2.0.0; without it the call is denied with 400 invalid_argument, and older than Litebackup-Minimum-SDK-Version with 426 sdk_unsupported */
                 "Litebackup-SDK-Version": string;
             };
             path?: never;
@@ -1307,7 +1343,7 @@ export interface operations {
         parameters: {
             query?: never;
             header: {
-                /** @description the calling SDK's or command's version, optionally after its name, as in typescript/1.1.0; without it the call is denied with 400 invalid_argument, and older than Litebackup-Minimum-SDK-Version with 426 sdk_unsupported */
+                /** @description the calling SDK's or command's version, optionally after its name, as in typescript/2.0.0; without it the call is denied with 400 invalid_argument, and older than Litebackup-Minimum-SDK-Version with 426 sdk_unsupported */
                 "Litebackup-SDK-Version": string;
             };
             path?: never;
@@ -1413,7 +1449,7 @@ export interface operations {
         parameters: {
             query?: never;
             header: {
-                /** @description the calling SDK's or command's version, optionally after its name, as in typescript/1.1.0; without it the call is denied with 400 invalid_argument, and older than Litebackup-Minimum-SDK-Version with 426 sdk_unsupported */
+                /** @description the calling SDK's or command's version, optionally after its name, as in typescript/2.0.0; without it the call is denied with 400 invalid_argument, and older than Litebackup-Minimum-SDK-Version with 426 sdk_unsupported */
                 "Litebackup-SDK-Version": string;
             };
             path?: never;
@@ -1519,7 +1555,7 @@ export interface operations {
         parameters: {
             query?: never;
             header: {
-                /** @description the calling SDK's or command's version, optionally after its name, as in typescript/1.1.0; without it the call is denied with 400 invalid_argument, and older than Litebackup-Minimum-SDK-Version with 426 sdk_unsupported */
+                /** @description the calling SDK's or command's version, optionally after its name, as in typescript/2.0.0; without it the call is denied with 400 invalid_argument, and older than Litebackup-Minimum-SDK-Version with 426 sdk_unsupported */
                 "Litebackup-SDK-Version": string;
             };
             path?: never;
@@ -1625,7 +1661,7 @@ export interface operations {
         parameters: {
             query?: never;
             header: {
-                /** @description the calling SDK's or command's version, optionally after its name, as in typescript/1.1.0; without it the call is denied with 400 invalid_argument, and older than Litebackup-Minimum-SDK-Version with 426 sdk_unsupported */
+                /** @description the calling SDK's or command's version, optionally after its name, as in typescript/2.0.0; without it the call is denied with 400 invalid_argument, and older than Litebackup-Minimum-SDK-Version with 426 sdk_unsupported */
                 "Litebackup-SDK-Version": string;
             };
             path?: never;
@@ -1720,7 +1756,7 @@ export interface operations {
         parameters: {
             query?: never;
             header: {
-                /** @description the calling SDK's or command's version, optionally after its name, as in typescript/1.1.0; without it the call is denied with 400 invalid_argument, and older than Litebackup-Minimum-SDK-Version with 426 sdk_unsupported */
+                /** @description the calling SDK's or command's version, optionally after its name, as in typescript/2.0.0; without it the call is denied with 400 invalid_argument, and older than Litebackup-Minimum-SDK-Version with 426 sdk_unsupported */
                 "Litebackup-SDK-Version": string;
             };
             path?: never;
@@ -1800,13 +1836,13 @@ export interface operations {
             };
         };
     };
-    showWriter: {
+    getWriter: {
         parameters: {
             query: {
                 name: string;
             };
             header: {
-                /** @description the calling SDK's or command's version, optionally after its name, as in typescript/1.1.0; without it the call is denied with 400 invalid_argument, and older than Litebackup-Minimum-SDK-Version with 426 sdk_unsupported */
+                /** @description the calling SDK's or command's version, optionally after its name, as in typescript/2.0.0; without it the call is denied with 400 invalid_argument, and older than Litebackup-Minimum-SDK-Version with 426 sdk_unsupported */
                 "Litebackup-SDK-Version": string;
             };
             path?: never;
@@ -1871,11 +1907,84 @@ export interface operations {
             };
         };
     };
+    checkWriterReadiness: {
+        parameters: {
+            query: {
+                name: string;
+                /** @description the least lease, in milliseconds, that must be left after the checks for the answer to be ready; 5000 when absent; negative is invalid_argument */
+                minimum_lease_millis?: number;
+            };
+            header: {
+                /** @description the calling SDK's or command's version, optionally after its name, as in typescript/2.0.0; without it the call is denied with 400 invalid_argument, and older than Litebackup-Minimum-SDK-Version with 426 sdk_unsupported */
+                "Litebackup-SDK-Version": string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description success */
+            200: {
+                headers: {
+                    "Litebackup-Client-Version": components["headers"]["ClientVersion"];
+                    "Litebackup-Minimum-SDK-Version": components["headers"]["MinimumSDKVersion"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WriterReadiness"];
+                };
+            };
+            /** @description error */
+            400: {
+                headers: {
+                    "Litebackup-Client-Version": components["headers"]["ClientVersion"];
+                    "Litebackup-Minimum-SDK-Version": components["headers"]["MinimumSDKVersion"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description error */
+            404: {
+                headers: {
+                    "Litebackup-Client-Version": components["headers"]["ClientVersion"];
+                    "Litebackup-Minimum-SDK-Version": components["headers"]["MinimumSDKVersion"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description sdk_unsupported, when the calling SDK is older than Litebackup-Minimum-SDK-Version; client_unsupported, when the server denies this client as older than it accepts */
+            426: {
+                headers: {
+                    "Litebackup-Client-Version": components["headers"]["ClientVersion"];
+                    "Litebackup-Minimum-SDK-Version": components["headers"]["MinimumSDKVersion"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description error */
+            503: {
+                headers: {
+                    "Litebackup-Client-Version": components["headers"]["ClientVersion"];
+                    "Litebackup-Minimum-SDK-Version": components["headers"]["MinimumSDKVersion"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
     startBackup: {
         parameters: {
             query?: never;
             header: {
-                /** @description the calling SDK's or command's version, optionally after its name, as in typescript/1.1.0; without it the call is denied with 400 invalid_argument, and older than Litebackup-Minimum-SDK-Version with 426 sdk_unsupported */
+                /** @description the calling SDK's or command's version, optionally after its name, as in typescript/2.0.0; without it the call is denied with 400 invalid_argument, and older than Litebackup-Minimum-SDK-Version with 426 sdk_unsupported */
                 "Litebackup-SDK-Version": string;
             };
             path?: never;
@@ -1969,13 +2078,13 @@ export interface operations {
     listBackups: {
         parameters: {
             query?: {
-                /** @description The next_cursor of the previous page; without it the first page. A cursor no page of this list returned is denied with 400 invalid_argument naming cursor. */
+                /** @description The next_cursor of the previous page; without it the first page. The cursor is opaque; pass it back unchanged. A malformed one is denied with 400 invalid_argument naming cursor. A cursor marks a position in the list and grants nothing, and the page holds only what the caller may read. */
                 cursor?: string;
                 /** @description The most entries the page holds; any other value is denied with 400 invalid_argument naming limit. */
                 limit?: number;
             };
             header: {
-                /** @description the calling SDK's or command's version, optionally after its name, as in typescript/1.1.0; without it the call is denied with 400 invalid_argument, and older than Litebackup-Minimum-SDK-Version with 426 sdk_unsupported */
+                /** @description the calling SDK's or command's version, optionally after its name, as in typescript/2.0.0; without it the call is denied with 400 invalid_argument, and older than Litebackup-Minimum-SDK-Version with 426 sdk_unsupported */
                 "Litebackup-SDK-Version": string;
             };
             path?: never;
@@ -2033,7 +2142,7 @@ export interface operations {
         parameters: {
             query?: never;
             header: {
-                /** @description the calling SDK's or command's version, optionally after its name, as in typescript/1.1.0; without it the call is denied with 400 invalid_argument, and older than Litebackup-Minimum-SDK-Version with 426 sdk_unsupported */
+                /** @description the calling SDK's or command's version, optionally after its name, as in typescript/2.0.0; without it the call is denied with 400 invalid_argument, and older than Litebackup-Minimum-SDK-Version with 426 sdk_unsupported */
                 "Litebackup-SDK-Version": string;
             };
             path?: never;
@@ -2106,7 +2215,7 @@ export interface operations {
         parameters: {
             query?: never;
             header: {
-                /** @description the calling SDK's or command's version, optionally after its name, as in typescript/1.1.0; without it the call is denied with 400 invalid_argument, and older than Litebackup-Minimum-SDK-Version with 426 sdk_unsupported */
+                /** @description the calling SDK's or command's version, optionally after its name, as in typescript/2.0.0; without it the call is denied with 400 invalid_argument, and older than Litebackup-Minimum-SDK-Version with 426 sdk_unsupported */
                 "Litebackup-SDK-Version": string;
             };
             path?: never;
@@ -2201,7 +2310,7 @@ export interface operations {
         parameters: {
             query?: never;
             header: {
-                /** @description the calling SDK's or command's version, optionally after its name, as in typescript/1.1.0; without it the call is denied with 400 invalid_argument, and older than Litebackup-Minimum-SDK-Version with 426 sdk_unsupported */
+                /** @description the calling SDK's or command's version, optionally after its name, as in typescript/2.0.0; without it the call is denied with 400 invalid_argument, and older than Litebackup-Minimum-SDK-Version with 426 sdk_unsupported */
                 "Litebackup-SDK-Version": string;
             };
             path?: never;
@@ -2295,13 +2404,13 @@ export interface operations {
     listReplicas: {
         parameters: {
             query?: {
-                /** @description The next_cursor of the previous page; without it the first page. A cursor no page of this list returned is denied with 400 invalid_argument naming cursor. */
+                /** @description The next_cursor of the previous page; without it the first page. The cursor is opaque; pass it back unchanged. A malformed one is denied with 400 invalid_argument naming cursor. A cursor marks a position in the list and grants nothing, and the page holds only what the caller may read. */
                 cursor?: string;
                 /** @description The most entries the page holds; any other value is denied with 400 invalid_argument naming limit. */
                 limit?: number;
             };
             header: {
-                /** @description the calling SDK's or command's version, optionally after its name, as in typescript/1.1.0; without it the call is denied with 400 invalid_argument, and older than Litebackup-Minimum-SDK-Version with 426 sdk_unsupported */
+                /** @description the calling SDK's or command's version, optionally after its name, as in typescript/2.0.0; without it the call is denied with 400 invalid_argument, and older than Litebackup-Minimum-SDK-Version with 426 sdk_unsupported */
                 "Litebackup-SDK-Version": string;
             };
             path?: never;
@@ -2359,7 +2468,7 @@ export interface operations {
         parameters: {
             query?: never;
             header: {
-                /** @description the calling SDK's or command's version, optionally after its name, as in typescript/1.1.0; without it the call is denied with 400 invalid_argument, and older than Litebackup-Minimum-SDK-Version with 426 sdk_unsupported */
+                /** @description the calling SDK's or command's version, optionally after its name, as in typescript/2.0.0; without it the call is denied with 400 invalid_argument, and older than Litebackup-Minimum-SDK-Version with 426 sdk_unsupported */
                 "Litebackup-SDK-Version": string;
             };
             path?: never;
@@ -2431,16 +2540,14 @@ export interface operations {
     listEvents: {
         parameters: {
             query?: {
-                /** @description return events with IDs greater than this one, for a watch that follows events by ID (not with cursor); -1 returns no events and, as next, the newest event's ID, to follow events from now on */
-                after?: number;
+                /** @description return events with IDs greater than this one, oldest first; 0 or absent starts at the oldest event kept. Pass the previous answer's next_event_id to follow events. -1 returns no events and, as next_event_id, the newest event's ID, to follow events from now on */
+                after_event_id?: number;
                 wait_millis?: number;
-                /** @description The next_cursor of the previous page; without it the first page. A cursor no page of this list returned is denied with 400 invalid_argument naming cursor. */
-                cursor?: string;
-                /** @description The most events the page holds. */
+                /** @description The most events the answer holds. */
                 limit?: number;
             };
             header: {
-                /** @description the calling SDK's or command's version, optionally after its name, as in typescript/1.1.0; without it the call is denied with 400 invalid_argument, and older than Litebackup-Minimum-SDK-Version with 426 sdk_unsupported */
+                /** @description the calling SDK's or command's version, optionally after its name, as in typescript/2.0.0; without it the call is denied with 400 invalid_argument, and older than Litebackup-Minimum-SDK-Version with 426 sdk_unsupported */
                 "Litebackup-SDK-Version": string;
             };
             path?: never;
@@ -2470,7 +2577,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description cursor_expired; the events after the cursor were deleted, so the cursor is older than the oldest event kept. Start again from after=0, or from -1 to follow new events */
+            /** @description cursor_expired; the events after after_event_id were deleted, so it is older than the oldest event kept. Start again from after_event_id=0, or from -1 to follow new events */
             410: {
                 headers: {
                     "Litebackup-Client-Version": components["headers"]["ClientVersion"];
@@ -2498,7 +2605,7 @@ export interface operations {
         parameters: {
             query?: never;
             header: {
-                /** @description the calling SDK's or command's version, optionally after its name, as in typescript/1.1.0; without it the call is denied with 400 invalid_argument, and older than Litebackup-Minimum-SDK-Version with 426 sdk_unsupported */
+                /** @description the calling SDK's or command's version, optionally after its name, as in typescript/2.0.0; without it the call is denied with 400 invalid_argument, and older than Litebackup-Minimum-SDK-Version with 426 sdk_unsupported */
                 "Litebackup-SDK-Version": string;
             };
             path?: never;
@@ -2556,7 +2663,7 @@ export interface operations {
         parameters: {
             query?: never;
             header: {
-                /** @description the calling SDK's or command's version, optionally after its name, as in typescript/1.1.0; without it the call is denied with 400 invalid_argument, and older than Litebackup-Minimum-SDK-Version with 426 sdk_unsupported */
+                /** @description the calling SDK's or command's version, optionally after its name, as in typescript/2.0.0; without it the call is denied with 400 invalid_argument, and older than Litebackup-Minimum-SDK-Version with 426 sdk_unsupported */
                 "Litebackup-SDK-Version": string;
             };
             path?: never;
@@ -2603,11 +2710,11 @@ export interface operations {
             };
         };
     };
-    showStatusSummary: {
+    getStatusSummary: {
         parameters: {
             query?: never;
             header: {
-                /** @description the calling SDK's or command's version, optionally after its name, as in typescript/1.1.0; without it the call is denied with 400 invalid_argument, and older than Litebackup-Minimum-SDK-Version with 426 sdk_unsupported */
+                /** @description the calling SDK's or command's version, optionally after its name, as in typescript/2.0.0; without it the call is denied with 400 invalid_argument, and older than Litebackup-Minimum-SDK-Version with 426 sdk_unsupported */
                 "Litebackup-SDK-Version": string;
             };
             path?: never;

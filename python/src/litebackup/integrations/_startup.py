@@ -12,9 +12,10 @@ import os
 from collections.abc import Iterable, Mapping
 from datetime import timedelta
 
-from .._generated import error_codes, models
+from .. import models
 from .._wire import PathSource
 from ..client import AsyncLitebackup, Litebackup
+from ..enums import ErrorCode
 from ..errors import LitebackupError, invalid_argument
 
 Acquire = Mapping[str, PathSource] | Iterable[tuple[str, PathSource]]
@@ -78,4 +79,4 @@ async def drain_async(client: AsyncLitebackup) -> None:
 def _check_drained(result: models.ShutdownResult) -> None:
     if result.failures:
         failures = "; ".join(f"{failure.name}: {failure.code}: {failure.message}" for failure in result.failures)
-        raise LitebackupError(error_codes.UNAVAILABLE, f"drain incomplete: {failures}")
+        raise LitebackupError(ErrorCode.UNAVAILABLE, f"drain incomplete: {failures}")

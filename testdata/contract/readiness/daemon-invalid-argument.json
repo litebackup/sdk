@@ -1,0 +1,26 @@
+{
+  "description": "The daemon's 400 invalid_argument raises; it is one of the three codes writer_ready raises.",
+  "operation": "databases.writer_ready",
+  "args": {
+    "name": "main.sqlite"
+  },
+  "request": {
+    "method": "GET",
+    "path": "/v1/databases/check-writer-readiness",
+    "query": {
+      "name": "main.sqlite"
+    }
+  },
+  "response": {
+    "status": 400,
+    "body": {
+      "code": "invalid_argument",
+      "message": "name must not be empty"
+    }
+  },
+  "expect": {
+    "raises": {
+      "code": "invalid_argument"
+    }
+  }
+}

@@ -1,0 +1,19 @@
+{
+  "description": "An event page with a wait under half a millisecond comes to 0 milliseconds and sends no wait_millis, never wait_millis=0.",
+  "operation": "events.page",
+  "args": {
+    "wait": "0.4ms"
+  },
+  "request": {
+    "method": "GET",
+    "path": "/v1/events/list",
+    "query": {}
+  },
+  "response": {
+    "events": [],
+    "next_event_id": 0
+  },
+  "result": {
+    "next_cursor": "0"
+  }
+}

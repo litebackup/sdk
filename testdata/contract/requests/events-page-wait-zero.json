@@ -1,0 +1,19 @@
+{
+  "description": "An event page with a wait of zero sends no wait_millis, as an unset wait does.",
+  "operation": "events.page",
+  "args": {
+    "wait": "0s"
+  },
+  "request": {
+    "method": "GET",
+    "path": "/v1/events/list",
+    "query": {}
+  },
+  "response": {
+    "events": [],
+    "next_event_id": 0
+  },
+  "result": {
+    "next_cursor": "0"
+  }
+}

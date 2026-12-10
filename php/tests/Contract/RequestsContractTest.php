@@ -4,7 +4,8 @@ declare(strict_types=1);
 
 namespace Litebackup\Tests\Contract;
 
-use Litebackup\LitebackupError;
+use Litebackup\LitebackupException;
+use Litebackup\Page;
 use Litebackup\Tests\Support\ContractFixtures;
 use Litebackup\Tests\Support\DaemonTestCase;
 use Litebackup\Tests\Support\FakeDaemon;
@@ -25,7 +26,11 @@ final class RequestsContractTest extends DaemonTestCase
         $fixture = ContractFixtures::read('requests', $name, $this->workingDirectory);
         $daemon = $this->startDaemon([FakeDaemon::json([], $fixture['response'] ?? (object) [], 200, ['uses' => 0])]);
         $client = $this->clientTo($daemon);
-        $client->connect();
+        // A fixture refused before anything is sent runs on a client that has
+        // not connected, so a connect probe sent first would be counted too.
+        if (isset($fixture['request'])) {
+            $client->connect();
+        }
         /** @var array<string, mixed> $args */
         $args = $fixture['args'];
         $operation = ContractFixtures::text($fixture, 'operation');
@@ -35,13 +40,23 @@ final class RequestsContractTest extends DaemonTestCase
             try {
                 ContractFixtures::invoke($client, $operation, $args);
                 self::fail($operation . ' did not fail');
-            } catch (LitebackupError $error) {
-                self::assertSame($expected['code'], $error->errorCode, $error->getMessage());
+            } catch (LitebackupException $error) {
+                self::assertSame($expected['code'], $error->errorCode->value, $error->getMessage());
             }
-            self::assertSame([], $daemon->requests());
-            return;
+            // An error with a request is the answer's: the request went out as given.
+            if (!isset($fixture['request'])) {
+                self::assertSame(0, $daemon->requestCount());
+                return;
+            }
+        } else {
+            $result = ContractFixtures::invoke($client, $operation, $args);
+            if (isset($fixture['result'])) {
+                /** @var array{next_cursor: string|null} $expectedResult */
+                $expectedResult = $fixture['result'];
+                self::assertInstanceOf(Page::class, $result);
+                self::assertSame($expectedResult['next_cursor'], $result->nextCursor);
+            }
         }
-        ContractFixtures::invoke($client, $operation, $args);
         $requests = $daemon->requests();
         self::assertCount(1, $requests);
         /** @var array{method: string, path: string, query: array<string, string>, body?: mixed} $expected */

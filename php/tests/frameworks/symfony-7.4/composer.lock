@@ -4,7 +4,7 @@
         "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
         "This file is @generated automatically"
     ],
-    "content-hash": "b05627a33f01dbec0ab4b12e2c16af9c",
+    "content-hash": "f104ad07634160ed1840cac8356e984e",
     "packages": [
         {
             "name": "doctrine/dbal",
@@ -533,15 +533,16 @@
         },
         {
             "name": "litebackup/sdk",
-            "version": "1.22.0",
+            "version": "2.0.0",
             "dist": {
                 "type": "path",
                 "url": "../../..",
-                "reference": "6b12747c24eb515317938e7db78c807825e33d30"
+                "reference": "83b57283a02b485bace206f5fc059d754aded336"
             },
             "require": {
                 "ext-json": "*",
-                "php": ">=8.2"
+                "php": ">=8.2",
+                "php-64bit": "*"
             },
             "require-dev": {
                 "doctrine/dbal": "4.6.*",
@@ -556,7 +557,6 @@
             },
             "suggest": {
                 "ext-pdo_sqlite": "for the PDO adapter, Litebackup\\Integrations\\PdoSqlite",
-                "ext-sodium": "to verify signed release metadata with Litebackup\\Release::findRelease",
                 "ext-sqlite3": "for the SQLite3 adapter, Litebackup\\Integrations\\Sqlite3"
             },
             "type": "library",

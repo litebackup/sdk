@@ -2,15 +2,15 @@
   "description": "Shutdown with a durability and a timeout, which could not drain one database.",
   "operation": "session.shutdown",
   "args": {
-    "durability": "cloud",
+    "durability": "bucket",
     "timeout": "1m"
   },
   "request": {
     "method": "POST",
-    "path": "/v1/session/shutdown",
+    "path": "/v1/sessions/shutdown",
     "query": {},
     "body": {
-      "durability": "cloud",
+      "durability": "bucket",
       "timeout_millis": 60000
     }
   },

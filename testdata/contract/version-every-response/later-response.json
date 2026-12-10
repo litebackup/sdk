@@ -1,0 +1,72 @@
+{
+  "description": "The daemon version is checked on every answer, not only when connecting. A client connects to a current daemon (connect_version), then calls operation, and that answer carries an older version, or none. The call fails with daemon_unsupported, status 0, before the SDK decodes the body or reports success, whatever the answer's status: an answer whose body this operation cannot decode still fails as daemon_unsupported, not invalid_response, and a 404 still fails as daemon_unsupported, not not_found. The request was already sent, so the message says the daemon may have acted on it.",
+  "connect_version": "2.0.0",
+  "operation": "databases.get",
+  "args": {
+    "name": "main.sqlite"
+  },
+  "request": {
+    "method": "GET",
+    "path": "/v1/databases/get",
+    "query": {
+      "name": "main.sqlite"
+    }
+  },
+  "cases": [
+    {
+      "name": "older",
+      "client_version": "1.22.0",
+      "response": {
+        "status": 200,
+        "body": "not a database"
+      },
+      "expect": {
+        "code": "daemon_unsupported",
+        "status": 0,
+        "message_contains": [
+          "the litebackup daemon is version 1.22.0, and this SDK needs 2.0.0 or later.",
+          "The request was sent, and the daemon may have acted on it.",
+          "Upgrade the server and all clients together."
+        ]
+      }
+    },
+    {
+      "name": "missing",
+      "client_version": null,
+      "response": {
+        "status": 200,
+        "body": "not a database"
+      },
+      "expect": {
+        "code": "daemon_unsupported",
+        "status": 0,
+        "message_contains": [
+          "the litebackup daemon does not report its version, and this SDK needs 2.0.0 or later.",
+          "The request was sent, and the daemon may have acted on it."
+        ],
+        "message_excludes": [
+          "1.x"
+        ]
+      }
+    },
+    {
+      "name": "older-error",
+      "client_version": "1.22.0",
+      "response": {
+        "status": 404,
+        "body": {
+          "code": "not_found",
+          "message": "no database main.sqlite"
+        }
+      },
+      "expect": {
+        "code": "daemon_unsupported",
+        "status": 0,
+        "message_contains": [
+          "the litebackup daemon is version 1.22.0, and this SDK needs 2.0.0 or later.",
+          "The request was sent, and the daemon may have acted on it."
+        ]
+      }
+    }
+  ]
+}

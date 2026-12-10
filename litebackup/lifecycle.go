@@ -84,7 +84,7 @@ func NewLifecycle(client *Client, args *LifecycleArgs) (*Lifecycle, error) {
 // not serve.
 func (l *Lifecycle) Start(ctx context.Context) error {
 	for _, database := range l.settings.Acquire {
-		acquired, err := l.client.Acquire(ctx, database.Name, &AcquireArgs{
+		acquired, err := l.client.Databases.Acquire(ctx, database.Name, &AcquireArgs{
 			Path:        database.Path,
 			LockTimeout: startLockTimeout,
 		})
@@ -99,7 +99,7 @@ func (l *Lifecycle) Start(ctx context.Context) error {
 	return nil
 }
 
-// Shutdown drains the session with Client.Shutdown's defaults when
+// Shutdown drains the session with Session.Shutdown's defaults when
 // DrainOnShutdown is set, and does nothing otherwise. Call it after the app
 // stopped serving and closed its databases. A drain that names failures is an
 // unavailable *Error, "drain incomplete: <name>: <code>: <message>; ...", as
@@ -109,7 +109,7 @@ func (l *Lifecycle) Shutdown(ctx context.Context) error {
 	if !l.settings.DrainOnShutdown {
 		return nil
 	}
-	drained, err := l.client.Shutdown(ctx, nil)
+	drained, err := l.client.Session.Shutdown(ctx, nil)
 	if err != nil {
 		return err
 	}

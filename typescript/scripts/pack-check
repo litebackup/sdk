@@ -19,7 +19,9 @@ try {
     join(scratch, "check.mjs"),
     [
       'import { execFileSync } from "node:child_process";',
-      'import { Litebackup, litebackupBinary } from "@litebackup/sdk";',
+      'import { Litebackup } from "@litebackup/sdk";',
+      // The binary lookup is internal: import the installed file the package's root export loads.
+      'import { litebackupBinary } from "./node_modules/@litebackup/sdk/dist/src/launch.js";',
       'import { databasePath } from "@litebackup/sdk/node-sqlite";',
       'if (typeof databasePath !== "function") throw new Error("missing the node-sqlite subpath export");',
       "const client = new Litebackup();",

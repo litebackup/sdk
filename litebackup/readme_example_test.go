@@ -13,7 +13,7 @@ import (
 )
 
 // readmeExampleSteps returns the Litebackup calls of the Go example in
-// ../README.md: from the StartBackup call to the last line of main.
+// ../README.md: from the Default call to the last line of main.
 func readmeExampleSteps(t *testing.T) string {
 	t.Helper()
 	readme, err := os.ReadFile(filepath.Join("..", "README.md"))
@@ -26,10 +26,10 @@ func readmeExampleSteps(t *testing.T) string {
 		t.Fatal("README.md has no Go example")
 	}
 	text := string(block[1])
-	start := strings.Index(text, "\trule, err := litebackup.StartBackup")
+	start := strings.Index(text, "\tclient, err := litebackup.Default")
 	end := strings.LastIndex(text, "\n}")
 	if start < 0 || end < start {
-		t.Fatal("the README's Go example has no StartBackup call")
+		t.Fatal("the README's Go example has no Default call")
 	}
 	return text[start:end]
 }
@@ -87,15 +87,16 @@ func TestReadmeExample(t *testing.T) {
 
 // readmeExample is the README example after its database setup.
 func readmeExample(ctx context.Context, path string) {
-	rule, err := StartBackup(ctx, path, nil)
+	client, err := Default(ctx) // the process's shared client
 	if err != nil {
 		log.Fatal(err)
 	}
-	client, err := Default(ctx) // the client the package functions share
+	rule, err := client.Backups.Start(ctx, path, nil)
 	if err != nil {
 		log.Fatal(err)
 	}
-	synced, err := client.Sync(ctx, rule.Name) // optional: wait until your server has it
+	// Optional: wait until your server has it.
+	synced, err := client.Databases.Sync(ctx, rule.Name, nil)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -113,9 +114,6 @@ func readmeExampleSource(t *testing.T) string {
 	text := string(source)
 	_, body, _ := strings.Cut(text, "func readmeExample(ctx context.Context, path string) {\n")
 	body, _, _ = strings.Cut(body, "\n}\n")
-	body = strings.NewReplacer(
-		"StartBackup(", "litebackup.StartBackup(",
-		"Default(", "litebackup.Default(",
-	).Replace(body)
+	body = strings.ReplaceAll(body, "Default(", "litebackup.Default(")
 	return body
 }

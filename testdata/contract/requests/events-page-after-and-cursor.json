@@ -1,0 +1,11 @@
+{
+  "description": "after and a valid cursor together send nothing.",
+  "operation": "events.page",
+  "args": {
+    "after": 5,
+    "cursor": "7"
+  },
+  "error": {
+    "code": "invalid_argument"
+  }
+}

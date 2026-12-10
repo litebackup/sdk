@@ -2,14 +2,26 @@
 
 The PHP SDK talks to the litebackup client on the same machine, as the other
 SDKs do. It needs PHP 8.2 or later on Linux or macOS with `ext-json`; the PDO
-adapter needs `ext-pdo_sqlite`, the SQLite3 adapter `ext-sqlite3`, and release
-verification `ext-sodium`. Install the Composer package `litebackup/sdk` from
-Packagist with `composer require litebackup/sdk`.
+adapter needs `ext-pdo_sqlite`, and the SQLite3 adapter `ext-sqlite3`.
+Install the Composer package `litebackup/sdk` from Packagist with
+`composer require litebackup/sdk`.
 
 The package bundles no `litebackup` binary, because Composer has no platform
 packages. The SDK uses `LITEBACKUP_PATH`, then `litebackup` on `PATH`, then
 `~/.local/bin/litebackup`; install it with
 `curl -fsSL https://litebackup.com/cli.sh | bash`.
+
+<!-- mdformat-toc start --slug=github --no-anchors --maxlevel=2 --minlevel=2 -->
+
+- [Plain PHP](#plain-php)
+- [Restore](#restore)
+- [Leases with a pool](#leases-with-a-pool)
+- [Failovers](#failovers)
+- [Laravel](#laravel)
+- [Symfony](#symfony)
+- [Errors](#errors)
+
+<!-- mdformat-toc end -->
 
 ## Plain PHP
 
@@ -43,21 +55,22 @@ so make one there.
 
 `backups->start()` returns the saved rule when the same path was registered
 with the same settings, so call it on every start. Different settings for a
-saved path raise `rule_exists`, with the saved rule in
-`$error->attributes['rule']`.
+saved path raise a `LitebackupException` with code `rule_exists`;
+`$error->rule()` returns the saved rule.
 
 Durations are seconds, so `timeout: 90` and `timeout: 1.5` are both
 accepted. Times are `DateTimeImmutable`, and paths are a string, an
 `SplFileInfo`, or any `Stringable`. Results are readonly objects with
 camelCase properties, such as `$status->syncedServer->version`.
-`databases->all()`, `databases->allVersions()`, and `events->watch()` return
-a `Generator`:
+`databases->list()`, `databases->versions()`, `backups->list()`, and
+`events->watch()` return a `Generator`, and closed sets such as `Role` and
+`EventType` are backed enums:
 
 ```php
-foreach ($litebackup->events->watch(after: -1) as $event) {
-    if ($event->type === 'released') {
-        echo $event->name, ' was released', PHP_EOL;
-    }
+use Litebackup\EventType;
+
+foreach ($litebackup->events->watch(after: -1, types: [EventType::Released]) as $event) {
+    echo $event->name, ' was released', PHP_EOL;
 }
 ```
 
@@ -92,6 +105,7 @@ connections.
 require __DIR__ . '/vendor/autoload.php';
 
 use Litebackup\Client;
+use Litebackup\Durability;
 use Litebackup\Integrations\PdoSqlite;
 
 $litebackup = new Client();
@@ -102,7 +116,7 @@ try {
         $db->exec('CREATE TABLE IF NOT EXISTS steps (body TEXT)');
         $db->prepare('INSERT INTO steps (body) VALUES (?)')->execute(['tests passed']);
         $db->commit();
-    }, path: 'data/agents/42.sqlite', durability: 'cloud', offload: true);
+    }, path: 'data/agents/42.sqlite', durability: Durability::Bucket, offload: true);
 } finally {
     $pool->close();
     $litebackup->close();
@@ -111,14 +125,15 @@ try {
 
 The first lease of a name locks the database for this machine and opens it,
 creating an empty file when none is there unless `requireExisting: true`.
-With `requireExisting: true` the acquire sends `existing`, so a database
-neither the server nor this machine has fails with `not_found` instead of
-being created. `$litebackup->databases->acquire($name, path: $path, existing:
-true)` does the same without a pool. Later leases reuse the lock and the open database. `lockTimeout:` is how long
-the first lease waits while another machine has the write lock; without it
-the lease fails at once with `lock_unavailable`. With `durability`, work that
-returns comes back once the server, or with `'cloud'` the bucket, has what it
-committed. `$pool->use($name, $work)` is for a database a backup rule on this
+With `requireExisting: true`, a database neither the server nor this machine
+has fails with `not_found` instead of being created.
+`$litebackup->databases->acquire($name, path: $path, requireExisting: true)`
+does the same without a pool. Later leases reuse the lock and the open
+database. `lockTimeout:` is how long the first lease waits while another
+machine has the write lock; without it the lease fails at once with
+`lock_unavailable`. With `durability`, work that
+returns comes back once the server, or with `Durability::Bucket` the bucket,
+has what it committed. `$pool->use($name, $work)` is for a database a backup rule on this
 machine covers.
 
 The pool releases a lease after `idleRelease` seconds unused (a minute by
@@ -131,10 +146,11 @@ never offloads the file.
 PDO has no `close()`. The adapter checks that nothing else holds the
 connection when the pool closes it, so a `PDOStatement` or a copy of the
 connection that the work keeps, in a property or a static variable, keeps the
-file open: the close fails, and the lease stays acquired. The pool raises
-`Litebackup\LeaseCleanupError` with `step` `close`, and the database stays
-locked for this machine until the statement is gone and `$pool->release($name)`
-succeeds. Several failures at once are a `Litebackup\ErrorGroup`, whose
+file open: the close fails, and the lease stays acquired. The pool raises a
+`LitebackupException` with code `lease_cleanup_failed`, whose
+`$error->leaseCleanup->step` is `LeaseCleanupStep::Close`, and the database
+stays locked for this machine until the statement is gone and
+`$pool->release($name)` succeeds. Several failures at once are a `Litebackup\ErrorGroup`, whose
 `errors` hold them.
 
 PHP has no threads, so the idle close and the idle release are cooperative:
@@ -157,12 +173,12 @@ releases it.
 ## Failovers
 
 ```php
-use Litebackup\Failover;
+use Litebackup\Role;
 
 $failover = $litebackup->failovers->start(
     '/var/lib/app/main.sqlite',
-    onRoleChange: static function (string $role): void {
-        error_log('this machine is now ' . $role);
+    onRoleChange: static function (Role $role): void {
+        error_log('this machine is now ' . $role->value);
     },
 );
 while (!$failover->stopped()) {
@@ -177,10 +193,21 @@ while (!$failover->stopped()) {
 the callbacks there; the first one first passes `onRoleChange` the role the
 start answered. Nothing follows the failover outside it, so `role()` reports
 the last confirmed role for 15 seconds after its confirmation and
-`Failover::UNKNOWN` after that, and `isOrigin()` turns false. A process that
+`Role::Unknown` after that, and `isOrigin()` turns false. A process that
 writes only while `isOrigin()` holds never writes as a stale origin.
 `onDenied` hears the daemon's message when it refused this machine's file,
-and `$failover->stop()` stops the failover and releases its write lock.
+and `onError` hears a failed read and any `Throwable` another callback
+throws, while following goes on. `$failover->stop()` stops the failover and
+releases its write lock.
+
+Under PHP-FPM, where no process follows the failover, ask the daemon before a
+write instead: `$litebackup->databases->writerReady('main.sqlite')->ready` is
+true only while this machine is the origin and its lease outlasts `minimumLease`
+(5 seconds when omitted or 0) after the round trip. A daemon that is slow, down, or paused
+answers not ready with reason `ReadinessReason::Unavailable` instead of
+throwing; it throws only for `invalid_argument`, `not_found` (a name this
+machine does not track), and `closed`. `$failover->writerReady()` asks the
+same for the handle's database.
 
 ## Laravel
 
@@ -204,15 +231,15 @@ return [
 Each key of `connections` is a connection of `config/database.php`, its
 `url` and its `read` and `write` variants included; a relative database path
 resolves against the app's base path. Its options are those of
-`backups->start()`, in snake_case: `name`, `prefix`,
+`backups->start()`, in snake_case: `name`, `prefix`, `exclude`,
 `maximum_local_databases`, `offload_durability`, and
 `offload_rollback_journal`. The file also takes the client's `api_key`,
 `session`, `socket_path`, and `binary_path`.
 
-| Setting | Default | What happens |
-| --- | --- | --- |
-| `connections` | none | Nothing is registered until a connection is named |
-| `enabled` | yes, except in the testing environment | `queue:work`, `horizon:work`, `schedule:work`, and Octane workers register the backups when they start |
+| Setting       | Default                                | What happens                                                                                           |
+| ------------- | -------------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| `connections` | none                                   | Nothing is registered until a connection is named                                                      |
+| `enabled`     | yes, except in the testing environment | `queue:work`, `horizon:work`, `schedule:work`, and Octane workers register the backups when they start |
 
 Run `php artisan litebackup:start` at every deploy: it registers each named
 connection's database and prints its path. Workers register once when they
@@ -227,7 +254,7 @@ connection, a driver other than `sqlite`, an in-memory database, a file whose
 directory does not exist, an unknown key, the testing environment, or a
 backup the daemon refuses. The same settings register again safely; changed
 settings raise `rule_exists` until the old rule is stopped with
-`$litebackup->rules->stop($id)`.
+`$litebackup->backups->stopRule($id)`.
 
 ### Acquire at startup, drain at shutdown
 
@@ -239,14 +266,14 @@ return [
 ];
 ```
 
-| Setting | Default | What happens |
-| --- | --- | --- |
-| `acquire` | none | Each database, in order, is acquired before the app opens it: in each HTTP request before the service providers start, in each Octane worker, and in each outermost console command. A relative path resolves against the base path |
-| `drain_on_shutdown` | false | When the outermost console command finishes, `queue:work` included, the app's connections are closed and the session drained; the next command acquires again |
+| Setting             | Default | What happens                                                                                                                                                                                                                        |
+| ------------------- | ------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `acquire`           | none    | Each database, in order, is acquired before the app opens it: in each HTTP request before the service providers start, in each Octane worker, and in each outermost console command. A relative path resolves against the base path |
+| `drain_on_shutdown` | false   | When the outermost console command finishes, `queue:work` included, the app's connections are closed and the session drained; the next command acquires again                                                                       |
 
 Each acquire waits up to five minutes for a lock a stopped predecessor still
 holds; a database neither the server nor this machine has is created. A
-refused acquire throws the daemon's `LitebackupError`, and a backup rule's
+refused acquire throws the daemon's `LitebackupException`, and a backup rule's
 database, which takes no write lock, throws `invalid_argument`; the request
 or command fails before it opens the database. A console command starts
 after the service providers do, so a provider must not open a database as
@@ -275,7 +302,7 @@ CMD ["php-fpm", "--nodaemonize"]
 
 The integration's acquire then finds the database already held, and an
 integration drain followed by run's is harmless: the second finds no lock to
-release. Under `litebackup run --drain-durability cloud` leave
+release. Under `litebackup run --drain-durability bucket` leave
 `drain_on_shutdown` off: the integration's drain releases every lock once
 the server has the data, and run's drain then has nothing left to wait for
 in the bucket.
@@ -310,8 +337,8 @@ false in the test environment and true otherwise; while it is false,
 Run `bin/console litebackup:start` at every deploy: it registers each named
 connection's database and prints its path. Each `messenger:consume` worker
 registers once before it consumes its first message, and stops with the
-`ConfigurationError` when registration fails. HTTP requests, `cache:clear`, `doctrine:migrations:migrate`, and other
-commands never register.
+`ConfigurationError` when registration fails. HTTP requests, `cache:clear`,
+`doctrine:migrations:migrate`, and other commands never register.
 
 `acquire` and `drain_on_shutdown` work as in Laravel: the databases are
 acquired before each main request and before the outermost console command,
@@ -331,25 +358,31 @@ litebackup:
 
 ## Errors
 
-Every failure is a `Litebackup\LitebackupError` with `errorCode`, the
-message, `status`, and `attributes`. The code is `errorCode` because PHP's
-`getCode()` is an integer; `describe()` gives the code and the message as one
-line, and `getPrevious()` the underlying error. `Litebackup\ErrorCode` names
-the codes worth matching:
+Every failure is a `Litebackup\LitebackupException`, which extends
+`RuntimeException`, with the message, `status`, `requestId`, `field`, and
+two codes: `errorCode`, a `Litebackup\ErrorCode` case (`Unknown` for a code
+this SDK does not know), and `reportedCode`, the code as sent. The code is
+two properties because PHP's `getCode()` is an integer. `describe()` gives
+the code and the message as one line, and `getPrevious()` the underlying
+error. `$error->isCode()` checks one code against `reportedCode`, so it
+takes an `ErrorCode` case or the string of a code this SDK does not know:
 
 ```php
 use Litebackup\ErrorCode;
-use Litebackup\LitebackupError;
+use Litebackup\LitebackupException;
 
 try {
     $litebackup->databases->acquire('agents/42.sqlite', path: 'data/agents/42.sqlite');
-} catch (LitebackupError $error) {
-    if ($error->errorCode !== ErrorCode::LOCK_UNAVAILABLE) {
+} catch (LitebackupException $error) {
+    if (!$error->isCode(ErrorCode::LockUnavailable)) {
         throw $error;
     }
     error_log('another machine writes agents/42.sqlite; try again later');
 }
 ```
+
+`databases->tryAcquire()` takes the same arguments and returns null instead
+of raising `lock_unavailable`.
 
 [Troubleshooting](sqlite-backup-errors.md) lists what each code means and what
 to do.

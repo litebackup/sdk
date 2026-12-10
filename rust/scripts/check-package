@@ -11,18 +11,22 @@ set -o errexit
 set -o nounset
 set -o pipefail
 
-CRATE_DIRECTORY="$(cd "$(dirname "${0}")/.." && pwd)"
+CRATE_DIRECTORY="$(cd "$(dirname "$0")/.." && pwd)"
 RUST_VERSION=1.94.1
 CACHE_ROOT="${HOME}/.cache/litebackup-rust/${RUST_VERSION}"
-PACKAGE_VERSION="$(sed --quiet '0,/^version = /s/^version = "\(.*\)"$/\1/p' "${CRATE_DIRECTORY}/Cargo.toml")"
+PACKAGE_VERSION="$(sed --quiet '0,/^version = /s/^version = "\(.*\)"$/\1/p' \
+  "${CRATE_DIRECTORY}/Cargo.toml")"
 WORK_DIRECTORY="$(mktemp --directory)"
 trap 'rm --recursive --force "${WORK_DIRECTORY}"' EXIT
 
 # The crate's files as git sees them, so build output never comes along.
-mkdir --parents "${WORK_DIRECTORY}/source" "${WORK_DIRECTORY}/consumer/src" "${WORK_DIRECTORY}/consumer/bin"
+mkdir --parents \
+  "${WORK_DIRECTORY}/source" \
+  "${WORK_DIRECTORY}/consumer/src" \
+  "${WORK_DIRECTORY}/consumer/bin"
 git -C "${CRATE_DIRECTORY}" ls-files -z --cached --others --exclude-standard \
-    | tar --create --directory "${CRATE_DIRECTORY}" --null --files-from=- \
-    | tar --extract --directory "${WORK_DIRECTORY}/source"
+  | tar --create --directory "${CRATE_DIRECTORY}" --null --files-from=- \
+  | tar --extract --directory "${WORK_DIRECTORY}/source"
 
 cat > "${WORK_DIRECTORY}/consumer/Cargo.toml" << TOML
 [package]
@@ -33,7 +37,7 @@ rust-version = "1.94"
 publish = false
 
 [dependencies]
-litebackup = { path = "/work/packaged/litebackup-${PACKAGE_VERSION}", features = ["release", "rusqlite", "sqlx", "tracing"] }
+litebackup = { path = "/work/packaged/litebackup-${PACKAGE_VERSION}", features = ["rusqlite", "sqlx", "tracing"] }
 tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread"] }
 TOML
 
@@ -50,7 +54,7 @@ use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let _acquire = AcquireOptions::default().path("data/a.sqlite").lock_timeout(Duration::from_secs(5)).umask(0o22);
-    let _lease = LeaseOptions::default().durability(Durability::CLOUD).offload(true);
+    let _lease = LeaseOptions::default().durability(Durability::Bucket).offload(true);
     let socket = "/work/consumer/daemon.sock";
     let listener = tokio::net::UnixListener::bind(socket)?;
     let answering = tokio::spawn(async move {
@@ -96,8 +100,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 RUST
 
-printf '#!/bin/sh\necho "{\\"code\\":\\"launch_failed\\",\\"message\\":\\"stand-in $0\\"}" >&2\nexit 1\n' \
-    > "${WORK_DIRECTORY}/consumer/bin/litebackup"
+STAND_IN='#!/bin/sh\necho "{\\"code\\":\\"launch_failed\\",'
+STAND_IN+='\\"message\\":\\"stand-in $0\\"}" >&2\nexit 1\n'
+printf '%b' "${STAND_IN}" > "${WORK_DIRECTORY}/consumer/bin/litebackup"
 chmod 755 "${WORK_DIRECTORY}/consumer/bin/litebackup"
 
 "${CRATE_DIRECTORY}/scripts/test" --rust "${RUST_VERSION}" -- true > /dev/null
@@ -117,25 +122,27 @@ cd /work/consumer
 cargo run --quiet --target-dir /work/consumer-target
 SCRIPT
 if ! REPORT="$(docker run --rm \
-    --user "$(id --user):$(id --group)" \
-    --volume "${WORK_DIRECTORY}:/work" \
-    --volume "${CACHE_ROOT}/cargo:/tmp/cargo" \
-    --env HOME=/tmp \
-    --env CARGO_HOME=/tmp/cargo \
-    --env "PACKAGE_VERSION=${PACKAGE_VERSION}" \
-    "litebackup-rust-test:${RUST_VERSION}" \
-    bash -c "${PACKAGE_CHECK}" 2>&1)"; then
-    echo "FAIL the package check:" >&2
-    echo "${REPORT:-}" >&2
-    exit 1
+  --user "$(id --user):$(id --group)" \
+  --volume "${WORK_DIRECTORY}:/work" \
+  --volume "${CACHE_ROOT}/cargo:/tmp/cargo" \
+  --env HOME=/tmp \
+  --env CARGO_HOME=/tmp/cargo \
+  --env "PACKAGE_VERSION=${PACKAGE_VERSION}" \
+  "litebackup-rust-test:${RUST_VERSION}" \
+  bash -c "${PACKAGE_CHECK}" 2>&1)"; then
+  echo "FAIL the package check:" >&2
+  echo "${REPORT:-}" >&2
+  exit 1
 fi
 EXPECTED="header rust/${PACKAGE_VERSION}
 launch starting Litebackup failed: stand-in /work/consumer/bin/litebackup"
 if [[ "${REPORT}" != "${EXPECTED}" ]]; then
-    echo "FAIL rust:${RUST_VERSION}: want" >&2
-    echo "${EXPECTED}" >&2
-    echo "got" >&2
-    echo "${REPORT}" >&2
-    exit 1
+  echo "FAIL rust:${RUST_VERSION}: want" >&2
+  echo "${EXPECTED}" >&2
+  echo "got" >&2
+  echo "${REPORT}" >&2
+  exit 1
 fi
-echo "ok   rust:${RUST_VERSION}: litebackup ${PACKAGE_VERSION} packages, builds in a clean consumer, sends rust/${PACKAGE_VERSION}, and uses litebackup on PATH"
+echo "ok   rust:${RUST_VERSION}: litebackup ${PACKAGE_VERSION} packages," \
+  "builds in a clean consumer, sends rust/${PACKAGE_VERSION}," \
+  "and uses litebackup on PATH"

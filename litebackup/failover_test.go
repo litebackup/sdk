@@ -2,8 +2,10 @@ package litebackup
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -19,15 +21,15 @@ func failoverDaemon(t *testing.T, pages chan map[string]any, stopGate chan struc
 	t.Helper()
 	daemon := newMemoryDaemon(t)
 	daemon.route("GET /v1/events/list", func(request *fakeRequest) (int, any) {
-		after, _ := strconv.ParseInt(request.Query["after"], 10, 64)
+		after, _ := strconv.ParseInt(request.Query["after_event_id"], 10, 64)
 		if request.Query["wait_millis"] == "" {
-			return http.StatusOK, map[string]any{"events": []any{}, "next": 7}
+			return http.StatusOK, map[string]any{"events": []any{}, "next_event_id": 7}
 		}
 		select {
 		case page := <-pages:
 			return http.StatusOK, page
 		case <-time.After(50 * time.Millisecond):
-			return http.StatusOK, map[string]any{"events": []any{}, "next": after}
+			return http.StatusOK, map[string]any{"events": []any{}, "next_event_id": after}
 		}
 	})
 	daemon.route("POST /v1/failovers/start", func(request *fakeRequest) (int, any) {
@@ -58,7 +60,7 @@ func roleEvent(id int, role string) map[string]any {
 				"name":    "app/main.db",
 				"role":    role,
 			},
-		}, "next": id}
+		}, "next_event_id": id}
 }
 
 func TestFailoverStopWaitsUntilCallbackReturns(t *testing.T) {
@@ -68,7 +70,7 @@ func TestFailoverStopWaitsUntilCallbackReturns(t *testing.T) {
 		client := failoverDaemon(t, pages, stopGate).connect(t)
 		entered := make(chan Role, 4)
 		proceed := make(chan struct{})
-		failover, err := client.StartFailover(t.Context(), "/var/lib/app/main.db", &FailoverArgs{
+		failover, err := client.Failovers.Start(t.Context(), "/var/lib/app/main.db", &FailoverArgs{
 			OnRoleChange: func(role Role) {
 				entered <- role
 				<-proceed
@@ -117,7 +119,7 @@ func TestFailoverStopInsideCallback(t *testing.T) {
 		stopped := make(chan error, 1)
 		ready := make(chan struct{})
 		var err error
-		failover, err = client.StartFailover(t.Context(), "/var/lib/app/main.db", &FailoverArgs{
+		failover, err = client.Failovers.Start(t.Context(), "/var/lib/app/main.db", &FailoverArgs{
 			OnRoleChange: func(Role) {
 				<-ready
 				stopped <- failover.Stop(t.Context())
@@ -140,7 +142,7 @@ func TestCloseEndsBlockedCallback(t *testing.T) {
 		daemon := failoverDaemon(t, pages, nil)
 		hang := make(chan struct{})
 		t.Cleanup(func() { close(hang) })
-		daemon.route("GET /v1/databases/writer", func(*fakeRequest) (int, any) {
+		daemon.route("GET /v1/databases/get-writer", func(*fakeRequest) (int, any) {
 			<-hang
 			return http.StatusOK, map[string]any{}
 		})
@@ -149,7 +151,7 @@ func TestCloseEndsBlockedCallback(t *testing.T) {
 		callbackErr := make(chan error, 1)
 		var failover *Failover
 		var err error
-		failover, err = client.StartFailover(t.Context(), "/var/lib/app/main.db", &FailoverArgs{
+		failover, err = client.Failovers.Start(t.Context(), "/var/lib/app/main.db", &FailoverArgs{
 			OnRoleChange: func(role Role) {
 				// The start role's call may come before StartFailover returns.
 				if role != RoleOrigin {
@@ -202,19 +204,19 @@ func checkLogEndResume(t *testing.T, failedRoleReads int32) {
 	}
 	var logEndReads, roleReads, freshPages atomic.Int32
 	daemon.route("GET /v1/events/list", func(request *fakeRequest) (int, any) {
-		after := request.Query["after"]
+		after := request.Query["after_event_id"]
 		if request.Query["wait_millis"] == "" && after != "-1" {
 			// The look past the log end after the role read.
 			addRead("events after " + after)
 			next, _ := strconv.ParseInt(after, 10, 64)
-			return http.StatusOK, map[string]any{"events": []any{}, "next": next}
+			return http.StatusOK, map[string]any{"events": []any{}, "next_event_id": next}
 		}
 		if request.Query["wait_millis"] == "" {
 			if logEndReads.Add(1) == 1 {
-				return http.StatusOK, map[string]any{"events": []any{}, "next": 7}
+				return http.StatusOK, map[string]any{"events": []any{}, "next_event_id": 7}
 			}
 			addRead("log end")
-			return http.StatusOK, map[string]any{"events": []any{}, "next": 20}
+			return http.StatusOK, map[string]any{"events": []any{}, "next_event_id": 20}
 		}
 		switch after {
 		case "7":
@@ -230,9 +232,9 @@ func checkLogEndResume(t *testing.T, failedRoleReads int32) {
 		}
 		time.Sleep(50 * time.Millisecond)
 		next, _ := strconv.ParseInt(after, 10, 64)
-		return http.StatusOK, map[string]any{"events": []any{}, "next": next}
+		return http.StatusOK, map[string]any{"events": []any{}, "next_event_id": next}
 	})
-	daemon.route("GET /v1/databases/status", func(request *fakeRequest) (int, any) {
+	daemon.route("GET /v1/databases/get", func(request *fakeRequest) (int, any) {
 		if request.Query["name"] != "app/main.db" {
 			t.Errorf("role read for %q, want app/main.db", request.Query["name"])
 		}
@@ -254,7 +256,7 @@ func checkLogEndResume(t *testing.T, failedRoleReads int32) {
 	client := daemon.connect(t)
 	roles := make(chan Role, 4)
 	reported := make(chan error, 4)
-	failover, err := client.StartFailover(t.Context(), "/var/lib/app/main.db", &FailoverArgs{
+	failover, err := client.Failovers.Start(t.Context(), "/var/lib/app/main.db", &FailoverArgs{
 		OnRoleChange: func(role Role) { roles <- role },
 		OnError:      func(err error) { reported <- err },
 	})
@@ -321,7 +323,7 @@ func TestFailoverReportsStartRole(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		client := failoverDaemon(t, make(chan map[string]any), nil).connect(t)
 		roles := make(chan Role, 4)
-		failover, err := client.StartFailover(t.Context(), "/var/lib/app/main.db", &FailoverArgs{
+		failover, err := client.Failovers.Start(t.Context(), "/var/lib/app/main.db", &FailoverArgs{
 			OnRoleChange: func(role Role) { roles <- role },
 		})
 		if err != nil {
@@ -344,35 +346,79 @@ func TestFailoverReportsStartRole(t *testing.T) {
 	})
 }
 
-// failoverStartFixture is a fixture in testdata/contract/failover: the
-// daemon's answer to a failover start and to role reads, and the role the
-// start reports.
-type failoverStartFixture struct {
-	Start    map[string]any `json:"start"`
-	RoleRead map[string]any `json:"role_read"`
-	Role     Role           `json:"role"`
+// failoverFixture is a fixture in testdata/contract/failover: the daemon's
+// answer to a failover start and to role reads, the role the start reports,
+// and optionally the events the follower reads next, the roles they report,
+// and the callbacks that panic.
+type failoverFixture struct {
+	Start          map[string]any    `json:"start"`
+	RoleRead       map[string]any    `json:"role_read"`
+	Role           Role              `json:"role"`
+	Events         []map[string]any  `json:"events"`
+	RoleChanges    []Role            `json:"role_changes"`
+	FinalRole      Role              `json:"final_role"`
+	CallbackRaises []string          `json:"callback_raises"`
+	ErrorsReported int               `json:"errors_reported"`
+	Skip           map[string]string `json:"skip"`
 }
 
-// TestFailoverStartRoleFixtures checks that the start reports the status role
-// of the database it answered: unknown while it drains, though the answer
-// names origin, and that the first callback hears that role and no other.
-func TestFailoverStartRoleFixtures(t *testing.T) {
-	for name, fixture := range contractFixtures[failoverStartFixture](t, "failover", "/") {
+// TestFailoverFixtures checks that the start reports the status role of the
+// database it answered, unknown while it drains though the answer names
+// origin, and that the first callback hears that role. It then serves the
+// fixture's events to the first long-poll and checks the role changes they
+// report, that a role_changed event without a role is ignored, and that a
+// callback that panics is reported to OnError without ending following,
+// while a panic in OnError is dropped. Stop then succeeds.
+func TestFailoverFixtures(t *testing.T) {
+	for name, fixture := range contractFixtures[failoverFixture](t, "failover", "/") {
 		t.Run(name, func(t *testing.T) {
+			skipInGo(t, fixture.Skip)
 			synctest.Test(t, func(t *testing.T) {
-				daemon := failoverDaemon(t, make(chan map[string]any), nil)
+				pages := make(chan map[string]any, 1)
+				if fixture.Events != nil {
+					next := 7
+					events := make([]any, 0, len(fixture.Events))
+					for _, event := range fixture.Events {
+						events = append(events, event)
+						next = max(next, int(event["id"].(float64)))
+					}
+					pages <- map[string]any{"events": events, "next_event_id": next}
+				}
+				daemon := failoverDaemon(t, pages, nil)
 				daemon.route("POST /v1/failovers/start", func(*fakeRequest) (int, any) {
 					return http.StatusOK, fixture.Start
 				})
-				daemon.route("GET /v1/databases/status", func(*fakeRequest) (int, any) {
+				daemon.route("GET /v1/databases/get", func(*fakeRequest) (int, any) {
 					return http.StatusOK, fixture.RoleRead
 				})
 				client := daemon.connect(t)
-				roles := make(chan Role, 4)
-				failover, err := client.StartFailover(
+				panics := func(callback string) bool {
+					return slices.Contains(fixture.CallbackRaises, callback)
+				}
+				roles := make(chan Role, 8)
+				var reported atomic.Int64
+				failover, err := client.Failovers.Start(
 					t.Context(),
 					fixture.Start["path"].(string),
-					&FailoverArgs{OnRoleChange: func(role Role) { roles <- role }},
+					&FailoverArgs{
+						OnRoleChange: func(role Role) {
+							roles <- role
+							if panics("on_role_change") {
+								panic("on_role_change failed")
+							}
+						},
+						OnDenied: func(string) {
+							if panics("on_denied") {
+								panic(errors.New("on_denied failed"))
+							}
+						},
+						OnError: func(error) {
+							reported.Add(1)
+							if panics("on_error") {
+								panic("on_error failed")
+							}
+						},
+					},
 				)
 				if err != nil {
 					t.Fatal(err)
@@ -383,12 +429,30 @@ func TestFailoverStartRoleFixtures(t *testing.T) {
 				if role := receive(t, roles); role != fixture.Role {
 					t.Fatalf("first callback %s, want %s", role, fixture.Role)
 				}
+				for _, expected := range fixture.RoleChanges {
+					if role := receive(t, roles); role != expected {
+						t.Fatalf("role change %s, want %s", role, expected)
+					}
+				}
 				select {
 				case role := <-roles:
 					t.Fatalf("an extra role change: %s", role)
 				case <-time.After(200 * time.Millisecond):
 				}
+				finalRole := fixture.FinalRole
+				if finalRole == "" {
+					finalRole = fixture.Role
+				}
+				if role := failover.Role(); role != finalRole {
+					t.Fatalf("final role %s, want %s", role, finalRole)
+				}
+				if count := reported.Load(); count != int64(fixture.ErrorsReported) {
+					t.Fatalf("OnError ran %d times, want %d", count, fixture.ErrorsReported)
+				}
 				if err := failover.Stop(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				if err := client.Close(); err != nil {
 					t.Fatal(err)
 				}
 			})
@@ -417,13 +481,13 @@ func TestFailoverRoleUnknownWhileDaemonStopped(t *testing.T) {
 		var returned atomic.Bool
 		logEnd := make(chan string, 4)
 		daemon.route("GET /v1/events/list", func(request *fakeRequest) (int, any) {
-			after := request.Query["after"]
+			after := request.Query["after_event_id"]
 			if request.Query["wait_millis"] == "" {
 				if !returned.Load() {
-					return http.StatusOK, map[string]any{"events": []any{}, "next": 7}
+					return http.StatusOK, map[string]any{"events": []any{}, "next_event_id": 7}
 				}
 				logEnd <- after
-				return http.StatusOK, map[string]any{"events": []any{}, "next": 9}
+				return http.StatusOK, map[string]any{"events": []any{}, "next_event_id": 9}
 			}
 			if returned.Load() && after == "7" {
 				return http.StatusOK, map[string]any{
@@ -432,25 +496,25 @@ func TestFailoverRoleUnknownWhileDaemonStopped(t *testing.T) {
 						map[string]any{
 							"id":      9,
 							"time":    "2026-11-15T09:02:00Z",
-							"type":    EventTypeDenied,
+							"type":    EventDenied,
 							"message": deniedMessage,
 							"name":    "app/main.db",
 							"path":    "/var/lib/app/main.db",
 						},
-					}, "next": 9}
+					}, "next_event_id": 9}
 			}
 			time.Sleep(50 * time.Millisecond)
 			next, _ := strconv.ParseInt(after, 10, 64)
-			return http.StatusOK, map[string]any{"events": []any{}, "next": next}
+			return http.StatusOK, map[string]any{"events": []any{}, "next_event_id": next}
 		})
-		daemon.route("GET /v1/databases/status", func(*fakeRequest) (int, any) {
+		daemon.route("GET /v1/databases/get", func(*fakeRequest) (int, any) {
 			return http.StatusOK, originStatus()
 		})
 		client := daemon.connect(t)
 		roles := make(chan Role, 8)
 		denials := make(chan string, 4)
 		reported := make(chan error, 64)
-		failover, err := client.StartFailover(t.Context(), "/var/lib/app/main.db", &FailoverArgs{
+		failover, err := client.Failovers.Start(t.Context(), "/var/lib/app/main.db", &FailoverArgs{
 			OnRoleChange: func(role Role) { roles <- role },
 			OnDenied:     func(message string) { denials <- message },
 			OnError:      func(err error) { reported <- err },
@@ -517,7 +581,7 @@ func TestFailoverRoleUnknownAfterConfirmationLimit(t *testing.T) {
 				t.Cleanup(func() { close(hang) })
 				daemon.route("GET /v1/events/list", func(request *fakeRequest) (int, any) {
 					if request.Query["wait_millis"] == "" {
-						return http.StatusOK, map[string]any{"events": []any{}, "next": 7}
+						return http.StatusOK, map[string]any{"events": []any{}, "next_event_id": 7}
 					}
 					if failing == "no answer" {
 						<-hang
@@ -531,7 +595,7 @@ func TestFailoverRoleUnknownAfterConfirmationLimit(t *testing.T) {
 				roles := make(chan Role, 4)
 				reported := make(chan error, 64)
 				started := time.Now()
-				failover, err := client.StartFailover(
+				failover, err := client.Failovers.Start(
 					t.Context(),
 					"/var/lib/app/main.db",
 					&FailoverArgs{
@@ -552,7 +616,7 @@ func TestFailoverRoleUnknownAfterConfirmationLimit(t *testing.T) {
 				if elapsed < limit || elapsed > limit+500*time.Millisecond {
 					t.Fatalf("the role became unknown after %s, want about %s", elapsed, limit)
 				}
-				wantCode := specCodeUnavailable
+				wantCode := CodeUnavailable
 				if failing == "no answer" {
 					wantCode = CodeTimeout
 				}
@@ -587,33 +651,33 @@ func TestFailoverRereadsRacedRole(t *testing.T) {
 			"events": []any{
 				roleEvent(10, "origin")["events"].([]any)[0],
 				roleEvent(11, "replica")["events"].([]any)[0],
-			}, "next": 11}
+			}, "next_event_id": 11}
 		daemon.route("GET /v1/events/list", func(request *fakeRequest) (int, any) {
-			after := request.Query["after"]
+			after := request.Query["after_event_id"]
 			if request.Query["wait_millis"] == "" {
 				switch {
 				case !returned.Load():
-					return http.StatusOK, map[string]any{"events": []any{}, "next": 7}
+					return http.StatusOK, map[string]any{"events": []any{}, "next_event_id": 7}
 				case after == "-1" && logEndReads.Add(1) == 1:
-					return http.StatusOK, map[string]any{"events": []any{}, "next": 9}
+					return http.StatusOK, map[string]any{"events": []any{}, "next_event_id": 9}
 				case after == "-1":
 					// The role changes landed after the first log end read.
-					return http.StatusOK, map[string]any{"events": []any{}, "next": 11}
+					return http.StatusOK, map[string]any{"events": []any{}, "next_event_id": 11}
 				case after == "9":
 					return http.StatusOK, racedChanges
 				}
 				next, _ := strconv.ParseInt(after, 10, 64)
-				return http.StatusOK, map[string]any{"events": []any{}, "next": next}
+				return http.StatusOK, map[string]any{"events": []any{}, "next_event_id": next}
 			}
 			if returned.Load() && after == "7" {
 				return http.StatusOK, racedChanges
 			}
 			time.Sleep(50 * time.Millisecond)
 			next, _ := strconv.ParseInt(after, 10, 64)
-			return http.StatusOK, map[string]any{"events": []any{}, "next": next}
+			return http.StatusOK, map[string]any{"events": []any{}, "next_event_id": next}
 		})
 		var roleReads atomic.Int32
-		daemon.route("GET /v1/databases/status", func(*fakeRequest) (int, any) {
+		daemon.route("GET /v1/databases/get", func(*fakeRequest) (int, any) {
 			roleReads.Add(1)
 			status := originStatus()
 			status["role"] = RoleReplica
@@ -621,7 +685,7 @@ func TestFailoverRereadsRacedRole(t *testing.T) {
 		})
 		client := daemon.connect(t)
 		roles := make(chan Role, 8)
-		failover, err := client.StartFailover(t.Context(), "/var/lib/app/main.db", &FailoverArgs{
+		failover, err := client.Failovers.Start(t.Context(), "/var/lib/app/main.db", &FailoverArgs{
 			OnRoleChange: func(role Role) { roles <- role },
 		})
 		if err != nil {
@@ -674,48 +738,48 @@ func TestFailoverRereadsRoleRacedWithDenial(t *testing.T) {
 				map[string]any{
 					"id":      10,
 					"time":    "2026-11-15T09:02:00Z",
-					"type":    EventTypeDenied,
+					"type":    EventDenied,
 					"message": deniedMessage,
 					"name":    "app/main.db",
 					"path":    "/var/lib/app/main.db",
 				},
-			}, "next": 10}
+			}, "next_event_id": 10}
 		daemon.route("GET /v1/events/list", func(request *fakeRequest) (int, any) {
-			after := request.Query["after"]
+			after := request.Query["after_event_id"]
 			if request.Query["wait_millis"] == "" {
 				switch {
 				case !returned.Load():
-					return http.StatusOK, map[string]any{"events": []any{}, "next": 7}
+					return http.StatusOK, map[string]any{"events": []any{}, "next_event_id": 7}
 				case after == "-1" && logEndReads.Add(1) == 1:
-					return http.StatusOK, map[string]any{"events": []any{}, "next": 9}
+					return http.StatusOK, map[string]any{"events": []any{}, "next_event_id": 9}
 				case after == "-1":
 					// The refusal landed after the first log end read.
-					return http.StatusOK, map[string]any{"events": []any{}, "next": 10}
+					return http.StatusOK, map[string]any{"events": []any{}, "next_event_id": 10}
 				case after == "9":
 					return http.StatusOK, racedDenial
 				}
 				next, _ := strconv.ParseInt(after, 10, 64)
-				return http.StatusOK, map[string]any{"events": []any{}, "next": next}
+				return http.StatusOK, map[string]any{"events": []any{}, "next_event_id": next}
 			}
 			if returned.Load() && after == "7" {
 				return http.StatusOK, racedDenial
 			}
 			time.Sleep(50 * time.Millisecond)
 			next, _ := strconv.ParseInt(after, 10, 64)
-			return http.StatusOK, map[string]any{"events": []any{}, "next": next}
+			return http.StatusOK, map[string]any{"events": []any{}, "next_event_id": next}
 		})
 		var roleReads atomic.Int32
-		daemon.route("GET /v1/databases/status", func(*fakeRequest) (int, any) {
+		daemon.route("GET /v1/databases/get", func(*fakeRequest) (int, any) {
 			status := originStatus()
 			if roleReads.Add(1) > 1 {
-				status["state"] = DatabaseStatusStateConflicted
+				status["state"] = StateConflicted
 			}
 			return http.StatusOK, status
 		})
 		client := daemon.connect(t)
 		roles := make(chan Role, 8)
 		denials := make(chan string, 4)
-		failover, err := client.StartFailover(t.Context(), "/var/lib/app/main.db", &FailoverArgs{
+		failover, err := client.Failovers.Start(t.Context(), "/var/lib/app/main.db", &FailoverArgs{
 			OnRoleChange: func(role Role) { roles <- role },
 			OnDenied:     func(message string) { denials <- message },
 		})
@@ -766,7 +830,7 @@ func fixedLogEndEvents(after int64, ownChangeInScan bool, newest int64) map[stri
 		event := map[string]any{
 			"id":   id,
 			"time": "2026-11-15T09:01:00Z",
-			"type": EventTypeRoleChanged,
+			"type": EventRoleChanged,
 			"name": "other.db",
 			"role": RoleOrigin,
 		}
@@ -782,7 +846,7 @@ func fixedLogEndEvents(after int64, ownChangeInScan bool, newest int64) map[stri
 	if len(events) > 0 {
 		next = events[len(events)-1].(map[string]any)["id"].(int64)
 	}
-	return map[string]any{"events": events, "next": next}
+	return map[string]any{"events": events, "next_event_id": next}
 }
 
 // TestFailoverRoleReadThroughFixedLogEnd checks the look past the log
@@ -807,7 +871,7 @@ func TestFailoverRoleReadThroughFixedLogEnd(t *testing.T) {
 				var newest atomic.Int64
 				newest.Store(2600)
 				daemon.route("GET /v1/events/list", func(request *fakeRequest) (int, any) {
-					after, _ := strconv.ParseInt(request.Query["after"], 10, 64)
+					after, _ := strconv.ParseInt(request.Query["after_event_id"], 10, 64)
 					if request.Query["wait_millis"] != "" {
 						if after == 7 {
 							return http.StatusGone, map[string]any{
@@ -828,7 +892,7 @@ func TestFailoverRoleReadThroughFixedLogEnd(t *testing.T) {
 						read := int(logEndReads.Add(1)) - 1
 						if read < len(ends) {
 							return http.StatusOK, map[string]any{
-								"events": []any{}, "next": ends[read],
+								"events": []any{}, "next_event_id": ends[read],
 							}
 						}
 						end := newest.Load()
@@ -836,7 +900,8 @@ func TestFailoverRoleReadThroughFixedLogEnd(t *testing.T) {
 							// This database becomes a replica after the look stopped.
 							newest.Store(2601)
 						}
-						return http.StatusOK, map[string]any{"events": []any{}, "next": end}
+						page := map[string]any{"events": []any{}, "next_event_id": end}
+						return http.StatusOK, page
 					}
 					if scanCondition == "expired cursor" && scans.Add(1) == 1 {
 						return http.StatusGone, map[string]any{
@@ -846,13 +911,13 @@ func TestFailoverRoleReadThroughFixedLogEnd(t *testing.T) {
 					}
 					return http.StatusOK, fixedLogEndEvents(after, ownChangeInScan, newest.Load())
 				})
-				daemon.route("GET /v1/databases/status", func(*fakeRequest) (int, any) {
+				daemon.route("GET /v1/databases/get", func(*fakeRequest) (int, any) {
 					roleReads.Add(1)
 					return http.StatusOK, originStatus()
 				})
 				client := daemon.connect(t)
 				roles := make(chan Role, 8)
-				failover, err := client.StartFailover(
+				failover, err := client.Failovers.Start(
 					t.Context(),
 					"/var/lib/app/main.db",
 					&FailoverArgs{
@@ -921,7 +986,7 @@ func drainingEvent(id int) map[string]any {
 				"message": "this machine is draining",
 				"name":    "app/main.db",
 			},
-		}, "next": id}
+		}, "next_event_id": id}
 }
 
 // TestFailoverDrainingMakesRoleUnknown checks that a draining event makes an
@@ -932,14 +997,14 @@ func TestFailoverDrainingMakesRoleUnknown(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		pages := make(chan map[string]any, 4)
 		daemon := failoverDaemon(t, pages, nil)
-		daemon.route("GET /v1/databases/status", func(*fakeRequest) (int, any) {
+		daemon.route("GET /v1/databases/get", func(*fakeRequest) (int, any) {
 			draining := originStatus()
 			draining["draining"] = true
 			return http.StatusOK, draining
 		})
 		client := daemon.connect(t)
 		roles := make(chan Role, 8)
-		failover, err := client.StartFailover(t.Context(), "/var/lib/app/main.db", &FailoverArgs{
+		failover, err := client.Failovers.Start(t.Context(), "/var/lib/app/main.db", &FailoverArgs{
 			OnRoleChange: func(role Role) { roles <- role },
 		})
 		if err != nil {
@@ -974,7 +1039,7 @@ func TestFailoverRereadsRoleAfterFailedDrain(t *testing.T) {
 		daemon := failoverDaemon(t, pages, nil)
 		var drainFailed atomic.Bool
 		var roleReads atomic.Int32
-		daemon.route("GET /v1/databases/status", func(*fakeRequest) (int, any) {
+		daemon.route("GET /v1/databases/get", func(*fakeRequest) (int, any) {
 			roleReads.Add(1)
 			status := originStatus()
 			status["draining"] = !drainFailed.Load()
@@ -982,7 +1047,7 @@ func TestFailoverRereadsRoleAfterFailedDrain(t *testing.T) {
 		})
 		client := daemon.connect(t)
 		roles := make(chan Role, 8)
-		failover, err := client.StartFailover(t.Context(), "/var/lib/app/main.db", &FailoverArgs{
+		failover, err := client.Failovers.Start(t.Context(), "/var/lib/app/main.db", &FailoverArgs{
 			OnRoleChange: func(role Role) { roles <- role },
 		})
 		if err != nil {
@@ -1019,11 +1084,11 @@ func TestFailoverRereadsRoleAfterFailedDrain(t *testing.T) {
 // otherwise.
 func TestStatusRoleWhileDraining(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		role := statusRole(&DatabaseStatus{Role: RoleOrigin, Draining: new(true)})
+		role := statusRole(&DatabaseStatus{Role: RoleOrigin, Draining: true})
 		if role != RoleUnknown {
 			t.Fatalf("a draining origin reads as %s", role)
 		}
-		denied := &DatabaseStatus{Role: RoleReplica, State: DatabaseStatusStateConflicted}
+		denied := &DatabaseStatus{Role: RoleReplica, State: StateConflicted}
 		if role := statusRole(denied); role != RoleUnknown {
 			t.Fatalf("a refused replica reads as %s", role)
 		}
@@ -1040,7 +1105,7 @@ func TestFailoverSendsDiscardLocal(t *testing.T) {
 		for _, discardLocal := range []bool{false, true} {
 			daemon := failoverDaemon(t, make(chan map[string]any), nil)
 			client := daemon.connect(t)
-			failover, err := client.StartFailover(
+			failover, err := client.Failovers.Start(
 				t.Context(),
 				"/var/lib/app/main.db",
 				&FailoverArgs{DiscardLocal: discardLocal},
@@ -1105,7 +1170,7 @@ func TestCloseWaitsUntilStoppedFailoverReturns(t *testing.T) {
 		release := make(chan struct{})
 		var failover *Failover
 		var err error
-		failover, err = client.StartFailover(t.Context(), "/var/lib/app/main.db", &FailoverArgs{
+		failover, err = client.Failovers.Start(t.Context(), "/var/lib/app/main.db", &FailoverArgs{
 			OnRoleChange: func(Role) {
 				<-ready
 				stopped <- failover.Stop(t.Context())
@@ -1145,7 +1210,8 @@ func TestFailoverCallbackClosesClient(t *testing.T) {
 			closedInside := make(chan error, 1)
 			var failover *Failover
 			var err error
-			failover, err = client.StartFailover(t.Context(), "/var/lib/app/main.db", &FailoverArgs{
+			const path = "/var/lib/app/main.db"
+			failover, err = client.Failovers.Start(t.Context(), path, &FailoverArgs{
 				OnRoleChange: func(Role) {
 					<-ready
 					if stopFirst {
@@ -1182,4 +1248,61 @@ func TestFailoverCallbackClosesClient(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestFailoverEndsOnAnOlderDaemon checks that a follower whose long-poll is
+// answered by a daemon too old for the SDK, as a 1.x daemon put at the
+// socket while it follows, makes the role unknown, reports
+// daemon_unsupported once, and polls no more.
+func TestFailoverEndsOnAnOlderDaemon(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		daemon := failoverDaemon(t, nil, nil)
+		var longPolls atomic.Int32
+		daemon.mutex.Lock()
+		daemon.answerVersion = func(request *fakeRequest) string {
+			if request.Path == "/v1/events/list" && request.Query["wait_millis"] != "" {
+				longPolls.Add(1)
+				return "1.22.0"
+			}
+			return "2.0.0"
+		}
+		daemon.mutex.Unlock()
+		client := daemon.connect(t)
+		roles := make(chan Role, 4)
+		reported := make(chan error, 4)
+		failover, err := client.Failovers.Start(t.Context(), "/var/lib/app/main.db", &FailoverArgs{
+			OnRoleChange: func(role Role) { roles <- role },
+			OnError:      func(err error) { reported <- err },
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if role := receive(t, roles); role != RoleReplica {
+			t.Fatalf("start role %s, want replica", role)
+		}
+		if err := receive(t, reported); !IsCode(err, CodeDaemonUnsupported) {
+			t.Fatalf("OnError got %v, want daemon_unsupported", err)
+		}
+		if role := receive(t, roles); role != RoleUnknown {
+			t.Fatalf("role after the older daemon %s, want unknown", role)
+		}
+		time.Sleep(time.Minute)
+		synctest.Wait()
+		select {
+		case role := <-roles:
+			t.Fatalf("an extra role change: %s", role)
+		case err := <-reported:
+			t.Fatalf("an extra error: %v", err)
+		default:
+		}
+		if polls := longPolls.Load(); polls != 1 {
+			t.Fatalf("%d long-polls, want 1 and then none", polls)
+		}
+		if failover.Role() != RoleUnknown {
+			t.Fatalf("role %s, want unknown", failover.Role())
+		}
+		if err := failover.Stop(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	})
 }

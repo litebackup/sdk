@@ -1,51 +1,97 @@
 import assert from "node:assert/strict";
-import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, lstatSync } from "node:fs";
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir, userInfo } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { pathToFileURL } from "node:url";
 
-import { ErrorCode, Litebackup, LitebackupError, apiKeyEnvironment, installCommand, litebackupBinary, sdkVersion, sessionSocket } from "../src/index.js";
+import { ErrorCode, Litebackup, LitebackupError, sdkVersion, type FailoverOptions } from "../src/index.js";
 import { specErrorCodes } from "../src/generated/error_codes.js";
-import { foregroundBackup } from "../src/backup.js";
+import { foregroundBackup } from "../src/foreground-backup.js";
 import { failoverTiming } from "../src/failover.js";
-import { launchDenial, startFailureMessage } from "../src/launch.js";
-import { FakeDaemon, databaseStatus, hangUp } from "./fake.js";
+import { apiKeyEnvironment, installCommand, launchDenial, litebackupBinary, startFailureMessage } from "../src/launch.js";
+import { sessionSocket } from "../src/paths.js";
+import { FakeDaemon, credentialStandIn, databaseStatus, hangUp } from "./fake.js";
 
 /** The refusal a test daemon reports for a failover's file. */
 const deniedMessage = "/var/lib/app/main.db differs from the server head; it was left as it is";
 
+/** What a failover's callbacks report: each role, a refusal with its message, or a failed read with its error. */
+interface FailoverNotices {
+  origin: [];
+  replica: [];
+  unknown: [];
+  denied: [message: string];
+  error: [error: unknown];
+}
+
+/** Hands a failover's callbacks to listeners a test adds and removes by notice. */
+class FailoverListeners {
+  readonly #listeners = new Map<keyof FailoverNotices, ((...values: never[]) => void)[]>();
+  /** The callbacks to pass to failovers.start(). */
+  readonly options: Pick<FailoverOptions, "onRoleChange" | "onDenied" | "onError"> = {
+    onRoleChange: (role) => this.#hear(role as "origin" | "replica" | "unknown"),
+    onDenied: (message) => this.#hear("denied", message),
+    onError: (error) => this.#hear("error", error),
+  };
+
+  on<N extends keyof FailoverNotices>(notice: N, listener: (...values: FailoverNotices[N]) => void): this {
+    this.#listeners.set(notice, [...(this.#listeners.get(notice) ?? []), listener as (...values: never[]) => void]);
+    return this;
+  }
+
+  off<N extends keyof FailoverNotices>(notice: N, listener: (...values: FailoverNotices[N]) => void): this {
+    this.#listeners.set(notice, (this.#listeners.get(notice) ?? []).filter((heard) => heard !== listener));
+    return this;
+  }
+
+  #hear<N extends keyof FailoverNotices>(notice: N, ...values: FailoverNotices[N]): void {
+    for (const listener of [...(this.#listeners.get(notice) ?? [])]) (listener as (...heard: FailoverNotices[N]) => void)(...values);
+  }
+}
+
 test("sends the SDK version, converts answers to camelCase, and maps errors", async (t) => {
   const daemon = await FakeDaemon.start(t);
-  daemon.route("GET /v1/databases/status", (request) => [200, databaseStatus(request.query.get("name")!, "origin", "syncing", 3, 2)]);
+  daemon.route("GET /v1/databases/get", (request) => [200, databaseStatus(request.query.get("name")!, "origin", "syncing", 3, 2)]);
   daemon.route("POST /v1/databases/release", () => [409, { code: "still_open", message: "a process still has the database open" }]);
   daemon.route("POST /v1/databases/offload", () => [426, "not json"]);
   const litebackup = new Litebackup({ socketPath: daemon.socketPath });
   await litebackup.connect();
-  assert.equal(litebackup.clientVersion, "1.19.0");
+  assert.equal(litebackup.daemonVersion, "2.0.0");
+  // The daemon's version is readonly.
+  assert.throws(() => {
+    (litebackup as unknown as { daemonVersion: string }).daemonVersion = "9.9.9";
+  }, TypeError);
 
   const status = await litebackup.databases.get("app/main.db");
   assert.equal(status.syncedServer.version, 3);
-  assert.equal(status.syncedCloud.version, 2);
+  assert.equal(status.syncedBucket.version, 2);
   assert.equal(status.fullScanReason, "first");
   assert.equal(status.localChanged, false);
   assert.equal((status as unknown as Record<string, unknown>).synced_server, undefined);
 
-  await assert.rejects(litebackup.databases.release("app/main.db", { durability: "cloud", timeout: "5s" }), (error: unknown) => {
+  await assert.rejects(litebackup.databases.release("app/main.db", { durability: "bucket", timeout: "5s" }), (error: unknown) => {
     assert.ok(error instanceof LitebackupError);
     assert.equal(error.code, "still_open");
     assert.equal(error.status, 409);
     return true;
   });
-  assert.deepEqual(daemon.received("/v1/databases/release")[0]!.body, { name: "app/main.db", durability: "cloud", timeout_millis: 5000 });
+  assert.deepEqual(daemon.received("/v1/databases/release")[0]!.body, { name: "app/main.db", durability: "bucket", timeout_millis: 5000 });
   await assert.rejects(litebackup.databases.offload("x.db"), (error: unknown) => error instanceof LitebackupError && error.code === "http_426");
   for (const request of daemon.requests) {
     assert.equal(request.headers["litebackup-sdk-version"], `typescript/${sdkVersion}`);
   }
-  assert.equal(sdkVersion, "1.22.0");
+  assert.equal(sdkVersion, "2.0.0");
 });
+
+/** Reads every item an iterator yields. */
+async function readAll<T>(items: AsyncIterable<T>): Promise<T[]> {
+  const read: T[] = [];
+  for await (const item of items) read.push(item);
+  return read;
+}
 
 test("a GET that finds its connection closed is sent once more on a new one", async (t) => {
   const daemon = await FakeDaemon.start(t);
@@ -53,8 +99,8 @@ test("a GET that finds its connection closed is sent once more on a new one", as
   daemon.route("GET /v1/backup-rules/list", () => (calls++ === 0 ? hangUp : [200, { rules: [] }]));
   const client = new Litebackup({ socketPath: daemon.socketPath });
   await client.connect();
-  assert.deepEqual(await client.rules.list(), []);
-  const [probe] = daemon.received("/v1/status/show");
+  assert.deepEqual(await readAll(client.backups.list()), []);
+  const [probe] = daemon.received("/v1/status/get");
   assert.deepEqual(daemon.received("/v1/backup-rules/list").map((request) => request.connection), [probe!.connection, probe!.connection + 1]);
 });
 
@@ -63,7 +109,7 @@ test("a GET is sent again only once", async (t) => {
   daemon.route("GET /v1/backup-rules/list", () => hangUp);
   const client = new Litebackup({ socketPath: daemon.socketPath });
   await client.connect();
-  await assert.rejects(client.rules.list(), (error: unknown) => error instanceof LitebackupError && error.code === ErrorCode.connectionFailed && error.status === 0);
+  await assert.rejects(readAll(client.backups.list()), (error: unknown) => error instanceof LitebackupError && error.code === ErrorCode.connectionFailed && error.status === 0);
   assert.equal(daemon.received("/v1/backup-rules/list").length, 2);
 });
 
@@ -86,10 +132,10 @@ test("startBackup awaits the local rule and stop reports a pending lease", async
   await client.backups.start(pathToFileURL(join(process.cwd(), "url dir", "My App.db")));
   assert.deepEqual(
     daemon.received("/v1/backup-rules/start").map((req) => req.body),
-    [{ path: join(process.cwd(), "My App.db"), prefix: "É/" }, { path: join(process.cwd(), "url dir", "My App.db") }],
+    [{ path: join(process.cwd(), "My App.db"), name_prefix: "É/" }, { path: join(process.cwd(), "url dir", "My App.db") }],
   );
   assert.deepEqual(await client.backups.stop("É/My App.db"), { leasePending: true });
-  assert.deepEqual(await client.rules.stop("rule"), { leasePending: true });
+  assert.deepEqual(await client.backups.stopRule("rule"), { leasePending: true });
   assert.deepEqual(
     daemon.received("/v1/backup-rules/stop").map((req) => req.body),
     [{ name: "É/My App.db" }, { rule_id: "rule" }],
@@ -126,42 +172,50 @@ test("sync sends only the name", async (t) => {
 });
 test("restore, versions, replicate, and acquire send the socket fields", async (t) => {
   const daemon = await FakeDaemon.start(t);
-  daemon.route("GET /v1/databases/versions", (request) =>
-    request.query.get("after")
-      ? [200, { versions: [{ version: 2, state_digest: "bb", time: "2026-11-15T09:31:00Z" }] }]
-      : [200, { versions: [{ version: 1, state_digest: "aa", time: "2026-11-15T09:30:00Z" }], next: 1 }],
-  );
+  daemon.route("GET /v1/databases/list-versions", (request) => {
+    const cursor = request.query.get("cursor");
+    if (cursor === null) return [200, { versions: [{ version: 1, state_digest: "aa", time: "2026-11-15T09:30:00Z" }], next_cursor: "WyJhc2NlbmRpbmciLDFd" }];
+    // Only the daemon reads a versions cursor; one it never returned is refused.
+    if (cursor !== "WyJhc2NlbmRpbmciLDFd") return [400, { code: ErrorCode.invalidArgument, message: "the cursor is not one a page returned", field: "cursor" }];
+    return [200, { versions: [{ version: 2, state_digest: "bb", time: "2026-11-15T09:31:00Z" }], next_cursor: null }];
+  });
   daemon.route("POST /v1/databases/restore", (request) => [200, { name: request.body!.name, path: request.body!.path, version: 2, page_count: 3, page_size: 4096, state_digest: "bb" }]);
   daemon.route("POST /v1/replicas/start", () => [200, { database: databaseStatus("app/main.db", "replica", "syncing", 2, 2) }]);
   daemon.route("POST /v1/databases/acquire", () => [200, { database: databaseStatus("tenants/42.db", "origin", "syncing", 0, 0), decision: "created" }]);
-  daemon.route("GET /v1/databases/writer", () => [200, { name: "tenants/42.db", active: true, this_machine: true, writer_machine_label: "web-1", lease_remaining_millis: 5000, lapsed: false }]);
+  daemon.route("GET /v1/databases/get-writer", () => [200, { name: "tenants/42.db", active: true, this_machine: true, writer_machine_label: "web-1", lease_remaining_millis: 5000, lapsed: false }]);
   const litebackup = new Litebackup({ socketPath: daemon.socketPath });
   await litebackup.connect();
 
-  const listed = await litebackup.databases.versions("app/main.db");
+  const listed = await readAll(litebackup.databases.versions("app/main.db"));
   assert.deepEqual(listed, [
-    { version: 1, stateDigest: "aa", time: "2026-11-15T09:30:00Z" },
-    { version: 2, stateDigest: "bb", time: "2026-11-15T09:31:00Z" },
+    { version: 1, stateDigest: "aa", time: new Date("2026-11-15T09:30:00Z"), archived: null },
+    { version: 2, stateDigest: "bb", time: new Date("2026-11-15T09:31:00Z"), archived: null },
   ]);
-  assert.equal(daemon.received("/v1/databases/versions")[1]!.query.get("after"), "1");
+  assert.equal(daemon.received("/v1/databases/list-versions")[1]!.query.get("cursor"), "WyJhc2NlbmRpbmciLDFd");
 
   const firstPage = await litebackup.databases.versionsPage("app/main.db", { limit: 1 });
-  assert.deepEqual(firstPage, { versions: [{ version: 1, stateDigest: "aa", time: "2026-11-15T09:30:00Z" }], next: 1 });
-  const pageRequest = daemon.received("/v1/databases/versions").at(-1)!;
+  assert.deepEqual(firstPage, { items: [{ version: 1, stateDigest: "aa", time: new Date("2026-11-15T09:30:00Z"), archived: null }], nextCursor: "WyJhc2NlbmRpbmciLDFd" });
+  const pageRequest = daemon.received("/v1/databases/list-versions").at(-1)!;
   assert.equal(pageRequest.query.get("limit"), "1");
-  assert.equal(pageRequest.query.get("after"), null);
-  const nextPage = await litebackup.databases.versionsPage("app/main.db", { after: firstPage.next });
-  assert.deepEqual(nextPage.versions, [{ version: 2, stateDigest: "bb", time: "2026-11-15T09:31:00Z" }]);
-  const versionNumbers: number[] = [];
-  for await (const version of litebackup.databases.allVersions("app/main.db")) versionNumbers.push(version.version);
-  assert.deepEqual(versionNumbers, [1, 2]);
+  assert.equal(pageRequest.query.get("cursor"), null);
+  const nextPage = await litebackup.databases.versionsPage("app/main.db", { cursor: firstPage.nextCursor! });
+  assert.deepEqual(nextPage.items.map((version) => version.version), [2]);
+  assert.equal(nextPage.nextCursor, null);
+  assert.equal(daemon.received("/v1/databases/list-versions").at(-1)!.query.get("cursor"), "WyJhc2NlbmRpbmciLDFd");
 
-  const restored = await litebackup.databases.restore("app/main.db", { path: "/tmp/restored.db", time: new Date("2026-11-15T09:30:30Z") });
+  // A malformed cursor is the daemon's to judge: it is sent, and the daemon's invalid_argument surfaces.
+  const malformed = { code: ErrorCode.invalidArgument, field: "cursor" };
+  await assert.rejects(litebackup.databases.versionsPage("app/main.db", { cursor: "later" }), malformed);
+  assert.equal(daemon.received("/v1/databases/list-versions").at(-1)!.query.get("cursor"), "later");
+  await assert.rejects(readAll(litebackup.databases.versions("app/main.db", { cursor: "later" })), malformed);
+  assert.equal(daemon.received("/v1/databases/list-versions").at(-1)!.query.get("cursor"), "later");
+
+  const restored = await litebackup.databases.restore("app/main.db", "/tmp/restored.db", { time: new Date("2026-11-15T09:30:30Z") });
   assert.equal(restored.pageSize, 4096);
   assert.deepEqual(daemon.received("/v1/databases/restore")[0]!.body, { name: "app/main.db", path: "/tmp/restored.db", time: "2026-11-15T09:30:30Z", umask: process.umask() });
-  await assert.rejects(litebackup.databases.restore("app/main.db", { path: "/tmp/x.db", version: 1, time: "2026-11-15T09:30:30Z" }), LitebackupError);
+  await assert.rejects(litebackup.databases.restore("app/main.db", "/tmp/x.db", { version: 1, time: "2026-11-15T09:30:30Z" }), LitebackupError);
 
-  const replica = await litebackup.replicas.start("app/main.db", { path: "replica/main.db", writeProtection: "detect", timeout: "2m" });
+  const replica = await litebackup.replicas.start("app/main.db", "replica/main.db", { writeProtection: "detect", timeout: "2m" });
   assert.equal(replica.role, "replica");
   assert.deepEqual(daemon.received("/v1/replicas/start")[0]!.body, { name: "app/main.db", path: join(process.cwd(), "replica", "main.db"), write_protection: "detect", timeout_millis: 120000 });
 
@@ -182,11 +236,11 @@ test("failover follows role_changed, draining, and denied events", async (t) => 
     waiting?.();
   };
   daemon.route("GET /v1/events/list", async (request) => {
-    const after = Number(request.query.get("after") ?? 0);
+    const after = Number(request.query.get("after_event_id") ?? 0);
     if (!request.query.get("wait_millis")) {
       // The cursor read before the start request asks where the log ends.
       assert.equal(after, -1);
-      return [200, { events: [], next: 7 }];
+      return [200, { events: [], next_event_id: 7 }];
     }
     if (pages.length === 0) {
       await new Promise<void>((resolve) => {
@@ -195,7 +249,7 @@ test("failover follows role_changed, draining, and denied events", async (t) => 
       });
     }
     const page = pages.shift();
-    return [200, page ?? { events: [], next: after }];
+    return [200, page ?? { events: [], next_event_id: after }];
   });
   daemon.route("POST /v1/failovers/start", (request) => [
     200,
@@ -209,27 +263,27 @@ test("failover follows role_changed, draining, and denied events", async (t) => 
   ]);
   daemon.route("POST /v1/backup-rules/stop", () => [200, {}]);
   // While the role is unknown the follower reads it again; the drain goes on.
-  daemon.route("GET /v1/databases/status", () => [200, { ...databaseStatus("app/main.db", "origin", "syncing", 3, 3), draining: true }]);
+  daemon.route("GET /v1/databases/get", () => [200, { ...databaseStatus("app/main.db", "origin", "syncing", 3, 3), draining: true }]);
   const litebackup = new Litebackup({ socketPath: daemon.socketPath });
   await litebackup.connect();
   t.after(() => litebackup.close());
 
-  const failover = await litebackup.failovers.start("/var/lib/app/main.db");
+  const listeners = new FailoverListeners();
+  const failover = await litebackup.failovers.start("/var/lib/app/main.db", listeners.options);
   assert.deepEqual(daemon.received("/v1/failovers/start")[0]!.body, { path: "/var/lib/app/main.db" });
   assert.equal(failover.role, "replica");
   assert.equal(failover.isOrigin, false);
-  assert.equal(failover.status.writer.writerMachineLabel, "web-1");
 
   const seen: string[] = [];
   const next = (event: "origin" | "replica" | "unknown" | "denied") =>
     new Promise<string>((resolve) => {
       const listener = (path?: string) => {
-        failover.off(event, listener);
+        listeners.off(event, listener);
         resolve(path ?? event);
       };
-      failover.on(event, listener);
+      listeners.on(event, listener);
     });
-  failover.on("origin", () => seen.push("origin")).on("replica", () => seen.push("replica"));
+  listeners.on("origin", () => seen.push("origin")).on("replica", () => seen.push("replica"));
 
   const becameOrigin = next("origin");
   push({
@@ -237,7 +291,7 @@ test("failover follows role_changed, draining, and denied events", async (t) => 
       { id: 8, time: "2026-11-15T09:01:00Z", type: "role_changed", message: "origin", name: "other.db", role: "origin" },
       { id: 9, time: "2026-11-15T09:01:00Z", type: "role_changed", message: "origin", name: "app/main.db", role: "origin" },
     ],
-    next: 9,
+    next_event_id: 9,
   });
   await becameOrigin;
   assert.equal(failover.isOrigin, true);
@@ -246,7 +300,7 @@ test("failover follows role_changed, draining, and denied events", async (t) => 
   const drained = next("unknown");
   push({
     events: [{ id: 10, time: "2026-11-15T09:01:30Z", type: "draining", message: "this machine is draining", name: "app/main.db" }],
-    next: 10,
+    next_event_id: 10,
   });
   await drained;
   assert.equal(failover.role, "unknown");
@@ -259,13 +313,13 @@ test("failover follows role_changed, draining, and denied events", async (t) => 
       { id: 11, time: "2026-11-15T09:02:00Z", type: "role_changed", message: "replica", name: "app/main.db", role: "replica" },
       { id: 12, time: "2026-11-15T09:02:00Z", type: "denied", message: deniedMessage, name: "app/main.db", path: "/var/lib/app/main.db" },
     ],
-    next: 12,
+    next_event_id: 12,
   });
   await becameReplica;
   assert.equal(await denied, deniedMessage);
   for (const request of daemon.received("/v1/events/list")) {
     if (request.query.get("wait_millis")) {
-      assert.ok(Number(request.query.get("after")) >= 7, "the long-poll starts at the end of the log");
+      assert.ok(Number(request.query.get("after_event_id")) >= 7, "the long-poll starts at the end of the log");
     }
   }
 
@@ -280,12 +334,12 @@ test("failover reads a role unknown after draining again until the failed drain 
   const daemon = await FakeDaemon.start(t);
   const pages: unknown[] = [];
   daemon.route("GET /v1/events/list", async (request) => {
-    const after = Number(request.query.get("after") ?? 0);
+    const after = Number(request.query.get("after_event_id") ?? 0);
     if (!request.query.get("wait_millis")) {
-      return [200, { events: [], next: 7 }];
+      return [200, { events: [], next_event_id: 7 }];
     }
     await new Promise((resolve) => setTimeout(resolve, 50));
-    return [200, pages.shift() ?? { events: [], next: after }];
+    return [200, pages.shift() ?? { events: [], next_event_id: after }];
   });
   daemon.route("POST /v1/failovers/start", (request) => [
     200,
@@ -300,24 +354,25 @@ test("failover reads a role unknown after draining again until the failed drain 
   daemon.route("POST /v1/backup-rules/stop", () => [200, {}]);
   let drainFailed = false;
   let roleReads = 0;
-  daemon.route("GET /v1/databases/status", () => {
+  daemon.route("GET /v1/databases/get", () => {
     roleReads++;
     return [200, { ...databaseStatus("app/main.db", "origin", "syncing", 3, 3), draining: !drainFailed }];
   });
   const litebackup = new Litebackup({ socketPath: daemon.socketPath });
   await litebackup.connect();
   t.after(() => litebackup.close());
-  const failover = await litebackup.failovers.start("/var/lib/app/main.db");
+  const listeners = new FailoverListeners();
+  const failover = await litebackup.failovers.start("/var/lib/app/main.db", listeners.options);
   const next = (event: "origin" | "unknown") =>
     new Promise<void>((resolve) => {
       const listener = () => {
-        failover.off(event, listener);
+        listeners.off(event, listener);
         resolve();
       };
-      failover.on(event, listener);
+      listeners.on(event, listener);
     });
   const drained = next("unknown");
-  pages.push({ events: [{ id: 8, time: "2026-11-15T09:01:30Z", type: "draining", message: "this machine is draining", name: "app/main.db" }], next: 8 });
+  pages.push({ events: [{ id: 8, time: "2026-11-15T09:01:30Z", type: "draining", message: "this machine is draining", name: "app/main.db" }], next_event_id: 8 });
   await drained;
   while (roleReads < 2) {
     await new Promise((resolve) => setTimeout(resolve, 10));
@@ -333,10 +388,10 @@ test("failover reads a role unknown after draining again until the failed drain 
 test("failover sends discard_local only when discardLocal asks", { timeout: 10_000 }, async (t) => {
   const daemon = await FakeDaemon.start(t);
   daemon.route("GET /v1/events/list", async (request) => {
-    const after = Number(request.query.get("after") ?? 0);
-    if (!request.query.get("wait_millis")) return [200, { events: [], next: 1 }];
+    const after = Number(request.query.get("after_event_id") ?? 0);
+    if (!request.query.get("wait_millis")) return [200, { events: [], next_event_id: 1 }];
     await new Promise((resolve) => setTimeout(resolve, 50));
-    return [200, { events: [], next: after }];
+    return [200, { events: [], next_event_id: after }];
   });
   daemon.route("POST /v1/failovers/start", (request) => [
     200,
@@ -359,6 +414,84 @@ test("failover sends discard_local only when discardLocal asks", { timeout: 10_0
   assert.deepEqual(bodies, [{ path: "/var/lib/app/main.db" }, { path: "/var/lib/app/main.db", discard_local: true }]);
 });
 
+/** JSON.rawJSON, which Node has and the TypeScript library does not declare yet: the fake daemon sends the integer unrounded. */
+const exactInteger = (JSON as unknown as { rawJSON(text: string): unknown }).rawJSON;
+
+test("failover reports an event ID above Number.MAX_SAFE_INTEGER as invalid_response and never acts on it", { timeout: 10_000 }, async (t) => {
+  const daemon = await FakeDaemon.start(t);
+  const longPolls: string[] = [];
+  daemon.route("GET /v1/events/list", async (request) => {
+    if (!request.query.get("wait_millis")) return [200, { events: [], next_event_id: 1 }];
+    longPolls.push(request.query.get("after_event_id") ?? "");
+    if (longPolls.length === 1) {
+      const roleChange = { id: exactInteger("9007199254740993"), time: "2026-11-15T09:30:00Z", type: "role_changed", message: "", name: "app/main.db", role: "origin", path: null };
+      return [200, { events: [roleChange], next_event_id: exactInteger("9007199254740993") }];
+    }
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    return [200, { events: [], next_event_id: 1 }];
+  });
+  daemon.route("POST /v1/failovers/start", (request) => [
+    200,
+    {
+      name: "app/main.db",
+      path: request.body!.path,
+      role: "replica",
+      database: databaseStatus("app/main.db", "replica", "waiting", 3, 3),
+      writer: { name: "app/main.db", active: true, this_machine: false, writer_machine_label: "web-1", lapsed: false },
+    },
+  ]);
+  daemon.route("POST /v1/backup-rules/stop", () => [200, {}]);
+  const litebackup = new Litebackup({ socketPath: daemon.socketPath });
+  t.after(() => litebackup.close());
+  const errors: string[] = [];
+  const roles: string[] = [];
+  const failover = await litebackup.failovers.start("/var/lib/app/main.db", { onError: (error) => errors.push((error as LitebackupError).code), onRoleChange: (role) => roles.push(role) });
+  while (longPolls.length < 2) await new Promise((resolve) => setTimeout(resolve, 10));
+  await failover.stop();
+  assert.deepEqual(errors, [ErrorCode.invalidResponse]);
+  // The role change the unreadable page held is not applied, and the cursor stays where it was.
+  assert.deepEqual(roles, ["replica"]);
+  assert.deepEqual(longPolls.slice(0, 2), ["1", "1"]);
+});
+
+test("failover stops following when the daemon answers as one too old for the SDK", { timeout: 10_000 }, async (t) => {
+  const daemon = await FakeDaemon.start(t);
+  daemon.route("GET /v1/events/list", (request) => {
+    if (!request.query.get("wait_millis")) return [200, { events: [], next_event_id: 1 }];
+    // A 1.x daemon put at the socket after the client connected answers the long-poll.
+    return [200, { events: [], next_event_id: 1 }, { "litebackup-client-version": "1.22.0" }];
+  });
+  daemon.route("POST /v1/failovers/start", (request) => [
+    200,
+    {
+      name: "app/main.db",
+      path: request.body!.path,
+      role: "replica",
+      database: databaseStatus("app/main.db", "replica", "waiting", 3, 3),
+      writer: { name: "app/main.db", active: true, this_machine: false, writer_machine_label: "web-1", lapsed: false },
+    },
+  ]);
+  daemon.route("POST /v1/backup-rules/stop", () => [200, {}]);
+  const litebackup = new Litebackup({ socketPath: daemon.socketPath });
+  t.after(() => litebackup.close());
+  const listeners = new FailoverListeners();
+  const heard: string[] = [];
+  const errors: unknown[] = [];
+  listeners.on("unknown", () => heard.push("unknown")).on("error", (error) => errors.push(error));
+  const failover = await litebackup.failovers.start("/var/lib/app/main.db", listeners.options);
+  while (errors.length === 0) await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.ok(errors[0] instanceof LitebackupError && errors[0].code === ErrorCode.daemonUnsupported, `heard ${String(errors[0])}`);
+  assert.deepEqual(heard, ["unknown"]);
+  const longPolls = () => daemon.received("/v1/events/list").filter((request) => request.query.get("wait_millis")).length;
+  const polled = longPolls();
+  // A retry would come after 250ms; following has ended, so none does.
+  await new Promise((resolve) => setTimeout(resolve, 600));
+  assert.equal(longPolls(), polled);
+  assert.equal(errors.length, 1);
+  assert.equal(failover.role, "unknown");
+  await failover.stop();
+});
+
 test("failover listeners hear nothing once stop is called", { timeout: 10_000 }, async (t) => {
   const daemon = await FakeDaemon.start(t);
   const pages: unknown[] = [];
@@ -368,15 +501,15 @@ test("failover listeners hear nothing once stop is called", { timeout: 10_000 },
     waiting?.();
   };
   daemon.route("GET /v1/events/list", async (request) => {
-    const after = Number(request.query.get("after") ?? 0);
-    if (!request.query.get("wait_millis")) return [200, { events: [], next: 1 }];
+    const after = Number(request.query.get("after_event_id") ?? 0);
+    if (!request.query.get("wait_millis")) return [200, { events: [], next_event_id: 1 }];
     if (pages.length === 0) {
       await new Promise<void>((resolve) => {
         waiting = resolve;
         setTimeout(resolve, 100);
       });
     }
-    return [200, pages.shift() ?? { events: [], next: after }];
+    return [200, pages.shift() ?? { events: [], next_event_id: after }];
   });
   daemon.route("POST /v1/failovers/start", (request) => [
     200,
@@ -399,18 +532,18 @@ test("failover listeners hear nothing once stop is called", { timeout: 10_000 },
   t.after(() => litebackup.close());
   const roleChanged = (id: number, role: string) => ({
     events: [{ id, time: "2026-11-15T09:01:00Z", type: "role_changed", message: role, name: "app/main.db", role }],
-    next: id,
+    next_event_id: id,
   });
 
-  // A listener that stops the failover keeps the later listeners from hearing the event.
-  const first = await litebackup.failovers.start("/var/lib/app/main.db");
+  // A role callback may stop the failover it hears.
+  const firstListeners = new FailoverListeners();
+  const first = await litebackup.failovers.start("/var/lib/app/main.db", firstListeners.options);
   const heard: string[] = [];
   let stopping: Promise<void> | undefined;
-  first.on("origin", () => {
+  firstListeners.on("origin", () => {
     heard.push("stopper");
     stopping = first.stop();
   });
-  first.on("origin", () => heard.push("later"));
   push(roleChanged(2, "origin"));
   while (!stopping) await new Promise((resolve) => setTimeout(resolve, 10));
   assert.deepEqual(heard, ["stopper"]);
@@ -419,13 +552,14 @@ test("failover listeners hear nothing once stop is called", { timeout: 10_000 },
   finishStop = undefined;
 
   // While the stop request is pending, events no longer reach listeners.
-  const second = await litebackup.failovers.start("/var/lib/app/main.db");
+  const secondListeners = new FailoverListeners();
+  const second = await litebackup.failovers.start("/var/lib/app/main.db", secondListeners.options);
   const late: string[] = [];
-  second.on("origin", () => late.push("origin")).on("replica", () => late.push("replica")).on("denied", () => late.push("denied"));
+  secondListeners.on("origin", () => late.push("origin")).on("replica", () => late.push("replica")).on("denied", () => late.push("denied"));
   const stopped = second.stop();
   const finish = await answerStop();
   push(roleChanged(3, "origin"));
-  push({ events: [{ id: 4, time: "2026-11-15T09:02:00Z", type: "denied", message: deniedMessage, name: "app/main.db", path: "/var/lib/app/main.db" }], next: 4 });
+  push({ events: [{ id: 4, time: "2026-11-15T09:02:00Z", type: "denied", message: deniedMessage, name: "app/main.db", path: "/var/lib/app/main.db" }], next_event_id: 4 });
   await new Promise((resolve) => setTimeout(resolve, 200));
   finish();
   await stopped;
@@ -442,22 +576,22 @@ for (const failedRoleReads of [0, 1]) {
     let roleReads = 0;
     let freshPages = 0;
     daemon.route("GET /v1/events/list", async (request) => {
-      const after = Number(request.query.get("after") ?? 0);
+      const after = Number(request.query.get("after_event_id") ?? 0);
       if (!request.query.get("wait_millis")) {
         logEndReads += 1;
-        if (logEndReads === 1) return [200, { events: [], next: 7 }];
+        if (logEndReads === 1) return [200, { events: [], next_event_id: 7 }];
         reads.push("log end");
-        return [200, { events: [], next: 20 }];
+        return [200, { events: [], next_event_id: 20 }];
       }
       if (after === 7) return [410, { code: ErrorCode.cursorExpired, message: "events after 7 are no longer kept" }];
       if (after === 20 && freshPages++ === 0) {
         reads.push("after 20");
-        return [200, { events: [{ id: 21, time: "2026-11-15T09:01:00Z", type: "role_changed", message: "replica", name: "app/main.db", role: "replica" }], next: 21 }];
+        return [200, { events: [{ id: 21, time: "2026-11-15T09:01:00Z", type: "role_changed", message: "replica", name: "app/main.db", role: "replica" }], next_event_id: 21 }];
       }
       await new Promise((resolve) => setTimeout(resolve, 50));
-      return [200, { events: [], next: after }];
+      return [200, { events: [], next_event_id: after }];
     });
-    daemon.route("GET /v1/databases/status", (request) => {
+    daemon.route("GET /v1/databases/get", (request) => {
       assert.equal(request.query.get("name"), "app/main.db");
       if (roleReads++ < failedRoleReads) {
         reads.push("role failed");
@@ -480,13 +614,14 @@ for (const failedRoleReads of [0, 1]) {
     const litebackup = new Litebackup({ socketPath: daemon.socketPath });
     t.after(() => litebackup.close());
 
-    const failover = await litebackup.failovers.start("/var/lib/app/main.db");
+    const listeners = new FailoverListeners();
+    const failover = await litebackup.failovers.start("/var/lib/app/main.db", listeners.options);
     const heard: string[] = [];
     let resolveBecameReplica: (() => void) | undefined;
     const becameReplica = new Promise<void>((resolve) => (resolveBecameReplica = resolve));
-    failover.on("error", (error) => heard.push((error as LitebackupError).code));
-    failover.on("origin", () => heard.push("origin"));
-    failover.on("replica", () => {
+    listeners.on("error", (error) => heard.push((error as LitebackupError).code));
+    listeners.on("origin", () => heard.push("origin"));
+    listeners.on("replica", () => {
       heard.push("replica");
       // The first is the role the start answered; the second comes from the fresh cursor.
       if (heard.filter((heardEvent) => heardEvent === "replica").length === 2) resolveBecameReplica?.();
@@ -523,18 +658,19 @@ async function awaitReported(reported: unknown[], count: number): Promise<void> 
 test("failover listeners hear the role the start answered once", async (t) => {
   const daemon = await FakeDaemon.start(t);
   daemon.route("GET /v1/events/list", async (request) => {
-    const after = Number(request.query.get("after") ?? 0);
-    if (!request.query.get("wait_millis")) return [200, { events: [], next: 7 }];
+    const after = Number(request.query.get("after_event_id") ?? 0);
+    if (!request.query.get("wait_millis")) return [200, { events: [], next_event_id: 7 }];
     await new Promise((resolve) => setTimeout(resolve, 50));
-    return [200, { events: [], next: after }];
+    return [200, { events: [], next_event_id: after }];
   });
   daemon.route("POST /v1/failovers/start", (request) => failoverStarted(request.body!.path, "origin"));
   daemon.route("POST /v1/backup-rules/stop", () => [200, {}]);
   const litebackup = new Litebackup({ socketPath: daemon.socketPath });
   t.after(() => litebackup.close());
-  const failover = await litebackup.failovers.start("/var/lib/app/main.db");
+  const listeners = new FailoverListeners();
+  const failover = await litebackup.failovers.start("/var/lib/app/main.db", listeners.options);
   const heard: string[] = [];
-  failover.on("origin", () => heard.push("origin")).on("replica", () => heard.push("replica")).on("unknown", () => heard.push("unknown"));
+  listeners.on("origin", () => heard.push("origin")).on("replica", () => heard.push("replica")).on("unknown", () => heard.push("unknown"));
   await new Promise((resolve) => setTimeout(resolve, 200));
   assert.deepEqual(heard, ["origin"]);
   await failover.stop();
@@ -543,53 +679,19 @@ test("failover listeners hear the role the start answered once", async (t) => {
   assert.deepEqual(heard, ["origin"]);
 });
 
-/** A fixture in testdata/contract/failover: the daemon's answer to a failover start and to role reads, and the role the start reports. */
-interface FailoverStartFixture {
-  start: { path: string } & Record<string, unknown>;
-  role_read: Record<string, unknown>;
-  role: string;
-}
-
-const failoverFixtures = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "testdata", "contract", "failover");
-
-for (const name of readdirSync(failoverFixtures).filter((file) => file.endsWith(".json")).map((file) => file.slice(0, -5)).sort()) {
-  test(`a failover start reports its database's status role (${name})`, async (t) => {
-    const fixture = JSON.parse(readFileSync(join(failoverFixtures, `${name}.json`), "utf8")) as FailoverStartFixture;
-    const daemon = await FakeDaemon.start(t);
-    daemon.route("GET /v1/events/list", async (request) => {
-      const after = Number(request.query.get("after") ?? 0);
-      if (!request.query.get("wait_millis")) return [200, { events: [], next: 7 }];
-      await new Promise((resolve) => setTimeout(resolve, 50));
-      return [200, { events: [], next: after }];
-    });
-    daemon.route("POST /v1/failovers/start", () => [200, fixture.start]);
-    daemon.route("GET /v1/databases/status", () => [200, fixture.role_read]);
-    daemon.route("POST /v1/backup-rules/stop", () => [200, {}]);
-    const litebackup = new Litebackup({ socketPath: daemon.socketPath });
-    t.after(() => litebackup.close());
-    const failover = await litebackup.failovers.start(fixture.start.path);
-    assert.equal(failover.role, fixture.role);
-    const heard: string[] = [];
-    failover.on("origin", () => heard.push("origin")).on("replica", () => heard.push("replica")).on("unknown", () => heard.push("unknown"));
-    await new Promise((resolve) => setTimeout(resolve, 200));
-    assert.deepEqual(heard, [fixture.role]);
-    await failover.stop();
-  });
-}
-
 for (const deniedStatus of [false, true]) {
   test(`a failover whose daemon stops is unknown at once, and reads its role when the daemon returns (refused status ${deniedStatus})`, { timeout: 10_000 }, async (t) => {
     const daemon = await FakeDaemon.start(t);
     let returned = false;
     const logEndCursors: string[] = [];
     daemon.route("GET /v1/events/list", async (request) => {
-      const after = request.query.get("after") ?? "";
+      const after = request.query.get("after_event_id") ?? "";
       if (!request.query.get("wait_millis")) {
-        if (!returned) return [200, { events: [], next: 7 }];
+        if (!returned) return [200, { events: [], next_event_id: 7 }];
         // The look past the log end after the role read finds nothing new.
-        if (after !== "-1") return [200, { events: [], next: Number(after) }];
+        if (after !== "-1") return [200, { events: [], next_event_id: Number(after) }];
         logEndCursors.push(after);
-        return [200, { events: [], next: 9 }];
+        return [200, { events: [], next_event_id: 9 }];
       }
       if (returned && after === "7") {
         return [
@@ -599,26 +701,27 @@ for (const deniedStatus of [false, true]) {
               { id: 8, time: "2026-11-15T09:01:00Z", type: "role_changed", message: "replica", name: "app/main.db", role: "replica" },
               { id: 9, time: "2026-11-15T09:02:00Z", type: "denied", message: deniedMessage, name: "app/main.db", path: "/var/lib/app/main.db" },
             ],
-            next: 9,
+            next_event_id: 9,
           },
         ];
       }
       await new Promise((resolve) => setTimeout(resolve, 50));
-      return [200, { events: [], next: Number(after) }];
+      return [200, { events: [], next_event_id: Number(after) }];
     });
     // A refused file reads as conflicted, which makes the role unknown though the row says origin.
-    daemon.route("GET /v1/databases/status", () => [200, databaseStatus("app/main.db", "origin", deniedStatus ? "conflicted" : "syncing", 3, 3)]);
+    daemon.route("GET /v1/databases/get", () => [200, databaseStatus("app/main.db", "origin", deniedStatus ? "conflicted" : "syncing", 3, 3)]);
     daemon.route("POST /v1/failovers/start", (request) => failoverStarted(request.body!.path, "origin"));
     daemon.route("POST /v1/backup-rules/stop", () => [200, {}]);
     const litebackup = new Litebackup({ socketPath: daemon.socketPath });
     t.after(() => litebackup.close());
-    const failover = await litebackup.failovers.start("/var/lib/app/main.db");
+    const listeners = new FailoverListeners();
+    const failover = await litebackup.failovers.start("/var/lib/app/main.db", listeners.options);
     const roles: string[] = [];
     const errors: string[] = [];
     const denials: string[] = [];
-    failover.on("origin", () => roles.push("origin")).on("replica", () => roles.push("replica")).on("unknown", () => roles.push("unknown"));
-    failover.on("denied", (message) => denials.push(message));
-    failover.on("error", (error) => errors.push((error as LitebackupError).code));
+    listeners.on("origin", () => roles.push("origin")).on("replica", () => roles.push("replica")).on("unknown", () => roles.push("unknown"));
+    listeners.on("denied", (message) => denials.push(message));
+    listeners.on("error", (error) => errors.push((error as LitebackupError).code));
     await awaitReported(roles, 1);
     assert.equal(failover.isOrigin, true);
 
@@ -657,7 +760,7 @@ for (const failing of ["answered errors", "no answer"]) {
     const hang: (() => void)[] = [];
     t.after(() => hang.forEach((release) => release()));
     daemon.route("GET /v1/events/list", async (request) => {
-      if (!request.query.get("wait_millis")) return [200, { events: [], next: 7 }];
+      if (!request.query.get("wait_millis")) return [200, { events: [], next_event_id: 7 }];
       if (failing === "no answer") await new Promise<void>((resolve) => hang.push(resolve));
       return [503, { code: specErrorCodes.unavailable, message: "the daemon is busy" }];
     });
@@ -666,11 +769,12 @@ for (const failing of ["answered errors", "no answer"]) {
     const litebackup = new Litebackup({ socketPath: daemon.socketPath });
     t.after(() => litebackup.close());
     const started = Date.now();
-    const failover = await litebackup.failovers.start("/var/lib/app/main.db");
+    const listeners = new FailoverListeners();
+    const failover = await litebackup.failovers.start("/var/lib/app/main.db", listeners.options);
     const roles: string[] = [];
     const errors: string[] = [];
-    failover.on("origin", () => roles.push("origin")).on("unknown", () => roles.push("unknown"));
-    failover.on("error", (error) => errors.push((error as LitebackupError).code));
+    listeners.on("origin", () => roles.push("origin")).on("unknown", () => roles.push("unknown"));
+    listeners.on("error", (error) => errors.push((error as LitebackupError).code));
     await awaitReported(roles, 2);
     const elapsed = Date.now() - started;
     assert.deepEqual(roles, ["origin", "unknown"]);
@@ -692,22 +796,22 @@ test("a failover reads its role again when the log shows a role change after the
       { id: 10, time: "2026-11-15T09:01:00Z", type: "role_changed", message: "origin", name: "app/main.db", role: "origin" },
       { id: 11, time: "2026-11-15T09:02:00Z", type: "role_changed", message: "replica", name: "app/main.db", role: "replica" },
     ],
-    next: 11,
+    next_event_id: 11,
   };
   daemon.route("GET /v1/events/list", async (request) => {
-    const after = request.query.get("after") ?? "";
+    const after = request.query.get("after_event_id") ?? "";
     if (!request.query.get("wait_millis")) {
-      if (!returned) return [200, { events: [], next: 7 }];
+      if (!returned) return [200, { events: [], next_event_id: 7 }];
       // The role changes land after the first log end read.
-      if (after === "-1") return [200, { events: [], next: logEndReads++ === 0 ? 9 : 11 }];
+      if (after === "-1") return [200, { events: [], next_event_id: logEndReads++ === 0 ? 9 : 11 }];
       if (after === "9") return [200, racedChanges];
-      return [200, { events: [], next: Number(after) }];
+      return [200, { events: [], next_event_id: Number(after) }];
     }
     if (returned && after === "7") return [200, racedChanges];
     await new Promise((resolve) => setTimeout(resolve, 50));
-    return [200, { events: [], next: Number(after) }];
+    return [200, { events: [], next_event_id: Number(after) }];
   });
-  daemon.route("GET /v1/databases/status", () => {
+  daemon.route("GET /v1/databases/get", () => {
     roleReads += 1;
     return [200, databaseStatus("app/main.db", "replica", "waiting", 3, 3)];
   });
@@ -715,9 +819,10 @@ test("a failover reads its role again when the log shows a role change after the
   daemon.route("POST /v1/backup-rules/stop", () => [200, {}]);
   const litebackup = new Litebackup({ socketPath: daemon.socketPath });
   t.after(() => litebackup.close());
-  const failover = await litebackup.failovers.start("/var/lib/app/main.db");
+  const listeners = new FailoverListeners();
+  const failover = await litebackup.failovers.start("/var/lib/app/main.db", listeners.options);
   const roles: string[] = [];
-  failover.on("origin", () => roles.push("origin")).on("replica", () => roles.push("replica")).on("unknown", () => roles.push("unknown"));
+  listeners.on("origin", () => roles.push("origin")).on("replica", () => roles.push("replica")).on("unknown", () => roles.push("unknown"));
   await awaitReported(roles, 1);
   await daemon.stop();
   await awaitReported(roles, 2);
@@ -738,23 +843,23 @@ test("a failover reads its role again when the log shows a refusal after the rol
   let logEndReads = 0;
   const racedDenial = {
     events: [{ id: 10, time: "2026-11-15T09:02:00Z", type: "denied", message: deniedMessage, name: "app/main.db", path: "/var/lib/app/main.db" }],
-    next: 10,
+    next_event_id: 10,
   };
   daemon.route("GET /v1/events/list", async (request) => {
-    const after = request.query.get("after") ?? "";
+    const after = request.query.get("after_event_id") ?? "";
     if (!request.query.get("wait_millis")) {
-      if (!returned) return [200, { events: [], next: 7 }];
+      if (!returned) return [200, { events: [], next_event_id: 7 }];
       // The refusal lands after the first log end read.
-      if (after === "-1") return [200, { events: [], next: logEndReads++ === 0 ? 9 : 10 }];
+      if (after === "-1") return [200, { events: [], next_event_id: logEndReads++ === 0 ? 9 : 10 }];
       if (after === "9") return [200, racedDenial];
-      return [200, { events: [], next: Number(after) }];
+      return [200, { events: [], next_event_id: Number(after) }];
     }
     if (returned && after === "7") return [200, racedDenial];
     await new Promise((resolve) => setTimeout(resolve, 50));
-    return [200, { events: [], next: Number(after) }];
+    return [200, { events: [], next_event_id: Number(after) }];
   });
   // A refused file reads as conflicted from the second role read on.
-  daemon.route("GET /v1/databases/status", () => {
+  daemon.route("GET /v1/databases/get", () => {
     roleReads += 1;
     return [200, databaseStatus("app/main.db", "origin", roleReads > 1 ? "conflicted" : "syncing", 3, 3)];
   });
@@ -762,11 +867,12 @@ test("a failover reads its role again when the log shows a refusal after the rol
   daemon.route("POST /v1/backup-rules/stop", () => [200, {}]);
   const litebackup = new Litebackup({ socketPath: daemon.socketPath });
   t.after(() => litebackup.close());
-  const failover = await litebackup.failovers.start("/var/lib/app/main.db");
+  const listeners = new FailoverListeners();
+  const failover = await litebackup.failovers.start("/var/lib/app/main.db", listeners.options);
   const roles: string[] = [];
   const denials: string[] = [];
-  failover.on("origin", () => roles.push("origin")).on("replica", () => roles.push("replica")).on("unknown", () => roles.push("unknown"));
-  failover.on("denied", (message) => denials.push(message));
+  listeners.on("origin", () => roles.push("origin")).on("replica", () => roles.push("replica")).on("unknown", () => roles.push("unknown"));
+  listeners.on("denied", (message) => denials.push(message));
   await awaitReported(roles, 1);
   await daemon.stop();
   await awaitReported(roles, 2);
@@ -789,7 +895,7 @@ test("a failover reads its role again when the log shows a refusal after the rol
  * ownChangeInScan is set, and its change to replica at 2601, which exists only after the last look past the
  * role read stopped at 2600.
  */
-function fixedLogEndEvents(after: number, ownChangeInScan: boolean, newest: number): { events: Record<string, unknown>[]; next: number } {
+function fixedLogEndEvents(after: number, ownChangeInScan: boolean, newest: number): { events: Record<string, unknown>[]; next_event_id: number } {
   const events: Record<string, unknown>[] = [];
   for (let id = after + 1; id <= Math.min(after + 1000, newest); id++) {
     const event: Record<string, unknown> = { id, time: "2026-11-15T09:01:00Z", type: "role_changed", message: "origin", name: "other.db", role: "origin" };
@@ -797,7 +903,7 @@ function fixedLogEndEvents(after: number, ownChangeInScan: boolean, newest: numb
     if (id === 2601) Object.assign(event, { name: "app/main.db", role: "replica", message: "replica" });
     events.push(event);
   }
-  return { events, next: (events.at(-1)?.id as number | undefined) ?? after };
+  return { events, next_event_id: (events.at(-1)?.id as number | undefined) ?? after };
 }
 
 for (const scanCondition of ["unrelated events", "role change on a later page", "expired cursor"]) {
@@ -812,7 +918,7 @@ for (const scanCondition of ["unrelated events", "role change on a later page", 
     // The newest event: 2601 once the follower read its last role and the log end after it.
     let newest = 2600;
     daemon.route("GET /v1/events/list", async (request) => {
-      const after = Number(request.query.get("after") ?? 0);
+      const after = Number(request.query.get("after_event_id") ?? 0);
       if (request.query.get("wait_millis")) {
         if (after === 7) return [410, { code: ErrorCode.cursorExpired, message: "events after 7 are no longer kept" }];
         const page = fixedLogEndEvents(after, ownChangeInScan, newest);
@@ -823,12 +929,12 @@ for (const scanCondition of ["unrelated events", "role change on a later page", 
         const end = logEnds.shift() ?? newest;
         // This database becomes a replica after the look stopped.
         if (end === newest && roleReads === wantRoleReads) newest = 2601;
-        return [200, { events: [], next: end }];
+        return [200, { events: [], next_event_id: end }];
       }
       if (scanCondition === "expired cursor" && scans++ === 0) return [410, { code: ErrorCode.cursorExpired, message: "pruned" }];
       return [200, fixedLogEndEvents(after, ownChangeInScan, newest)];
     });
-    daemon.route("GET /v1/databases/status", () => {
+    daemon.route("GET /v1/databases/get", () => {
       roleReads += 1;
       return [200, databaseStatus("app/main.db", "origin", "syncing", 3, 3)];
     });
@@ -836,9 +942,10 @@ for (const scanCondition of ["unrelated events", "role change on a later page", 
     daemon.route("POST /v1/backup-rules/stop", () => [200, {}]);
     const litebackup = new Litebackup({ socketPath: daemon.socketPath });
     t.after(() => litebackup.close());
-    const failover = await litebackup.failovers.start("/var/lib/app/main.db");
+    const listeners = new FailoverListeners();
+    const failover = await litebackup.failovers.start("/var/lib/app/main.db", listeners.options);
     const roles: string[] = [];
-    failover.on("origin", () => roles.push("origin")).on("replica", () => roles.push("replica"));
+    listeners.on("origin", () => roles.push("origin")).on("replica", () => roles.push("replica"));
     await awaitReported(roles, 3);
     await new Promise((resolve) => setTimeout(resolve, 200));
     // The change to replica after the fixed log end reaches the listeners through the long-poll.
@@ -851,12 +958,12 @@ for (const scanCondition of ["unrelated events", "role change on a later page", 
 test("concurrent first calls share a connection and failed connections can retry", async (t) => {
   const daemon = await FakeDaemon.start(t);
   let status = 503;
-  daemon.route("GET /v1/status/show", () => [status, {}]);
+  daemon.route("GET /v1/status/get", () => [status, {}]);
   const client = new Litebackup({ socketPath: daemon.socketPath });
   await assert.rejects(client.connect(), LitebackupError);
   status = 200;
   await Promise.all([client.connect(), client.connect()]);
-  assert.equal(daemon.received("/v1/status/show").length, 2);
+  assert.equal(daemon.received("/v1/status/get").length, 2);
   await assert.rejects(client.backups.once("main.db"), { code: "invalid_argument" });
   client.close();
   await assert.rejects(client.connect(), { code: "closed" });
@@ -864,7 +971,7 @@ test("concurrent first calls share a connection and failed connections can retry
 
 test("a caller's signal and close() end a wait on a daemon that never answers the connect probe", { timeout: 10_000 }, async (t) => {
   const daemon = await FakeDaemon.start(t);
-  daemon.route("GET /v1/status/show", () => new Promise(() => {}));
+  daemon.route("GET /v1/status/get", () => new Promise(() => {}));
   const unhandled: unknown[] = [];
   const onUnhandled = (reason: unknown) => unhandled.push(reason);
   process.on("unhandledRejection", onUnhandled);
@@ -884,8 +991,8 @@ test("a caller's signal and close() end a wait on a daemon that never answers th
   await waiting;
   await new Promise((resolve) => setTimeout(resolve, 20));
   assert.deepEqual(unhandled, []);
-  assert.equal(daemon.received("/v1/status/show").length, 1);
-  assert.equal(daemon.received("/v1/databases/status").length, 0);
+  assert.equal(daemon.received("/v1/status/get").length, 1);
+  assert.equal(daemon.received("/v1/databases/get").length, 0);
 });
 
 test("resolves the service socket where litebackup install service ran", async (t) => {
@@ -894,7 +1001,7 @@ test("resolves the service socket where litebackup install service ran", async (
   const configurationPath = join(directory, "client.json");
   const environment = { XDG_RUNTIME_DIR: join(directory, "home"), HOME: join(directory, "user") };
   assert.equal(sessionSocket(undefined, environment, configurationPath).socketPath, join(directory, "home", "litebackup", "default", "client.sock"));
-  await writeFile(configurationPath, JSON.stringify({ format: "1.12.0", user: "app", uid: userInfo().uid, state_directory: "/var/lib/litebackup-client", runtime_directory: join(directory, "run") }));
+  await writeFile(configurationPath, JSON.stringify({ format: 1, user: "app", uid: userInfo().uid, state_directory: "/var/lib/litebackup-client", runtime_directory: join(directory, "run") }));
   assert.equal(sessionSocket("reports", environment, configurationPath).socketPath, join(directory, "run", "reports", "client.sock"));
   assert.throws(() => sessionSocket("Bad Name", environment, configurationPath));
 });
@@ -904,13 +1011,21 @@ test("resolves a user service socket from its service file, whatever the environ
   t.after(() => rm(directory, { recursive: true, force: true }));
   const serviceFile = join(directory, ".config", "litebackup", "service.json");
   await mkdir(dirname(serviceFile), { recursive: true });
-  await writeFile(serviceFile, JSON.stringify({ format: "1.12.0", session: "default", state_directory: "/var/lib/app/state/litebackup", runtime_directory: "/run/user/1000/litebackup" }));
+  await writeFile(serviceFile, JSON.stringify({ format: 1, session: "default", state_directory: "/var/lib/app/state/litebackup", runtime_directory: "/run/user/1000/litebackup" }));
   const environment = { HOME: directory };
   const configurationPath = join(directory, "client.json");
   assert.equal(sessionSocket(undefined, environment, configurationPath).socketPath, "/run/user/1000/litebackup/default/client.sock");
   for (const name of ["..", ".", ".hidden"]) {
     assert.throws(() => sessionSocket(name, environment, configurationPath));
   }
+});
+
+test("refuses a relative HOME, and without XDG_RUNTIME_DIR a relative TMPDIR, as the litebackup command does", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "litebackup-sdk-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const configurationPath = join(directory, "client.json");
+  assert.throws(() => sessionSocket(undefined, { HOME: "user", XDG_RUNTIME_DIR: directory }, configurationPath), /set HOME to an absolute directory/);
+  assert.throws(() => sessionSocket(undefined, { HOME: directory, TMPDIR: "tmp" }, configurationPath), /set XDG_RUNTIME_DIR or TMPDIR/);
 });
 
 test("refuses a service file of another format before choosing a socket", async (t) => {
@@ -921,12 +1036,22 @@ test("refuses a service file of another format before choosing a socket", async 
   await mkdir(dirname(serviceFile), { recursive: true });
   const environment = { HOME: directory, XDG_RUNTIME_DIR: directory };
   for (const path of [configurationPath, serviceFile]) {
-    for (const content of ['{"runtime_directory":"/run/litebackup"}', '{"format":"1.10.0","uid":0,"runtime_directory":"/run/litebackup"}', '{"format":"1.12.0"}', "null", "not JSON"]) {
+    for (const content of ['{"runtime_directory":"/run/litebackup"}', '{"format":"1.10.0","uid":0,"runtime_directory":"/run/litebackup"}', '{"format":"1.12.0","runtime_directory":"/run/litebackup"}', '{"format":1.5,"runtime_directory":"/run/litebackup"}', '{"format":1}', "null", "not JSON"]) {
       await writeFile(path, content);
       assert.throws(() => sessionSocket(undefined, environment, configurationPath), (error: unknown) => {
-        return error instanceof LitebackupError && error.code === "invalid_argument" && error.message.includes("start a fresh installation of 1.12.0");
+        return error instanceof LitebackupError && error.code === "invalid_argument" && error.message.includes("start a fresh installation of Litebackup 2.0.0");
       });
     }
+    // A newer format is refused as newer whatever shape its other fields take.
+    for (const content of ['{"format":2,"uid":0,"runtime_directory":"/run/litebackup"}', '{"format":2,"runtime_directory":{"default":"/run/litebackup"}}', '{"format":2,"runtime_directories":["/run/litebackup"]}']) {
+      await writeFile(path, content);
+      assert.throws(() => sessionSocket(undefined, environment, configurationPath), (error: unknown) => {
+        return error instanceof LitebackupError && error.code === "invalid_argument" && error.message.includes("upgrade the SDK");
+      });
+    }
+    // A field a later release adds at this format is ignored.
+    await writeFile(path, '{"format":1,"uid":0,"runtime_directory":"/run/litebackup","future":true}');
+    sessionSocket(undefined, environment, configurationPath);
     await rm(path);
   }
 });
@@ -956,24 +1081,24 @@ test("names the install command when no binary is found, and finds a user instal
 
 test("prefix replicas register a directory, preserve an empty prefix, and stop by prefix and directory", async (t) => {
   const daemon = await FakeDaemon.start(t);
-  daemon.route("POST /v1/replicas/start", (request) => [200, { prefix_replica: { id: "p1", prefix: request.body!.prefix, directory: request.body!.directory, write_protection: "lock", database_count: 0 } }]);
+  daemon.route("POST /v1/replicas/start", (request) => [200, { prefix_replica: { id: "p1", name_prefix: request.body!.name_prefix, directory: request.body!.directory, write_protection: "lock", database_count: 0 } }]);
   daemon.route("POST /v1/replicas/stop", () => [200, {}]);
   const client = new Litebackup({ socketPath: daemon.socketPath });
   await client.connect();
-  const prefix = await client.replicas.startPrefix("tenants", { directory: "replicas", writeProtection: "lock" });
+  const prefix = await client.replicas.startPrefix("tenants", "replicas", { writeProtection: "lock" });
   assert.equal(prefix.id, "p1");
   assert.equal(prefix.writeProtection, "lock");
-  assert.deepEqual(daemon.received("/v1/replicas/start")[0]!.body, { prefix: "tenants", directory: join(process.cwd(), "replicas"), write_protection: "lock" });
+  assert.deepEqual(daemon.received("/v1/replicas/start")[0]!.body, { name_prefix: "tenants", directory: join(process.cwd(), "replicas"), write_protection: "lock" });
   await client.replicas.stopPrefix("tenants", "replicas");
-  assert.deepEqual(daemon.received("/v1/replicas/stop")[0]!.body, { prefix: "tenants", directory: join(process.cwd(), "replicas") });
-  await client.replicas.startPrefix("", { directory: "all" });
-  assert.equal(daemon.received("/v1/replicas/start")[1]!.body!.prefix, "");
-  await assert.rejects(client.replicas.startPrefix("tenants", { directory: "" }), (error: unknown) => error instanceof LitebackupError && error.code === "invalid_argument");
+  assert.deepEqual(daemon.received("/v1/replicas/stop")[0]!.body, { name_prefix: "tenants", directory: join(process.cwd(), "replicas") });
+  await client.replicas.startPrefix("", "all");
+  assert.equal(daemon.received("/v1/replicas/start")[1]!.body!.name_prefix, "");
+  await assert.rejects(client.replicas.startPrefix("tenants", ""), (error: unknown) => error instanceof LitebackupError && error.code === "invalid_argument");
   await assert.rejects(client.replicas.stopPrefix("tenants", ""), LitebackupError);
   daemon.route("POST /v1/replicas/start", () => [200, {}]);
-  await assert.rejects(client.replicas.startPrefix("tenants", { directory: "replicas" }), (error: unknown) => error instanceof LitebackupError && error.code === "invalid_response");
+  await assert.rejects(client.replicas.startPrefix("tenants", "replicas"), (error: unknown) => error instanceof LitebackupError && error.code === "invalid_response");
   daemon.route("POST /v1/replicas/start", () => [403, { code: "forbidden", message: "namespace not allowed" }]);
-  await assert.rejects(client.replicas.startPrefix("tenants", { directory: "replicas" }), (error: unknown) => error instanceof LitebackupError && error.code === "forbidden");
+  await assert.rejects(client.replicas.startPrefix("tenants", "replicas"), (error: unknown) => error instanceof LitebackupError && error.code === "forbidden");
 });
 
 test("foreground backup rejects cancellation before launch", async () => {
@@ -1007,17 +1132,6 @@ test("credentials other than an API key or a join token are rejected without ech
     }
   }
 });
-
-/** A litebackup stand-in that appends its command and the LITEBACKUP_API_KEY it got ("unset" without one) to a file. */
-async function credentialStandIn(t: { after: (fn: () => Promise<void>) => void }): Promise<{ binaryPath: string; calls: () => Promise<string[]>; environment: NodeJS.ProcessEnv }> {
-  const directory = await mkdtemp(join(tmpdir(), "lb-credential-"));
-  t.after(() => rm(directory, { recursive: true, force: true }));
-  const binaryPath = join(directory, "litebackup");
-  const callsFile = join(directory, "calls");
-  await writeFile(binaryPath, `#!/bin/sh\nprintf '%s %s\\n' "$1" "\${LITEBACKUP_API_KEY-unset}" >> '${callsFile}'\n`, { mode: 0o755 });
-  const calls = async () => existsSync(callsFile) ? (await readFile(callsFile, "utf8")).replace(/\n$/, "").split("\n") : [];
-  return { binaryPath, calls, environment: { PATH: process.env.PATH, HOME: directory, XDG_RUNTIME_DIR: directory } };
-}
 
 test("launch gets the apiKey option over LITEBACKUP_API_KEY, the variable without it, and nothing when neither is set", async (t) => {
   const joinToken = "litebackup_join_019f6391-ab47-7a60-980f-7027b891bdc7_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef@backups.example.com";
@@ -1154,7 +1268,7 @@ test("a failed foreground backup reports its first diagnostic after long output"
     { mode: 0o755 },
   );
   await assert.rejects(foregroundBackup(join(directory, "main.db"), {}, { PATH: process.env.PATH }, "unit", noisy),
-    (e: unknown) => e instanceof LitebackupError && e.code === "backup_failed" && e.message.includes("broken.db: not a database"));
+    (e: unknown) => e instanceof LitebackupError && e.code === ErrorCode.backupFailed && e.message.includes("broken.db: not a database"));
 });
 
 test("a failed foreground backup lists every file diagnostic, however much output lies between", async (t) => {
@@ -1335,4 +1449,202 @@ test("a binary that is there but cannot run names why, at launch and in its mess
     `starting ${loaderMissing} failed: it cannot run because its interpreter or dynamic loader is not on this machine`);
   const absent = join(directory, "absent");
   assert.equal(startFailureMessage(absent, missing), `starting ${absent} failed: spawn ENOENT`);
+});
+
+test("sync with durability bucket reads status until the bucket holds the synced version, and never sends the durability", { timeout: 10_000 }, async (t) => {
+  const daemon = await FakeDaemon.start(t);
+  daemon.route("POST /v1/databases/sync", () => [200, databaseStatus("app.db", "origin", "synced", 5, 3)]);
+  let reads = 0;
+  daemon.route("GET /v1/databases/get", () => [200, databaseStatus("app.db", "origin", "synced", 6, ++reads < 2 ? 4 : 5)]);
+  const client = new Litebackup({ socketPath: daemon.socketPath });
+  const status = await client.databases.sync("app.db", { durability: "bucket" });
+  assert.equal(status.syncedBucket.version, 5);
+  assert.equal(reads, 2);
+  assert.deepEqual(daemon.received("/v1/databases/sync").map((request) => request.body), [{ name: "app.db" }]);
+
+  // A bucket that never catches up ends in a timeout, and none is no durability a sync can wait for.
+  daemon.route("GET /v1/databases/get", () => [200, databaseStatus("app.db", "origin", "synced", 5, 3)]);
+  const started = Date.now();
+  await assert.rejects(client.databases.sync("app.db", { durability: "bucket", timeout: "300ms" }), { code: ErrorCode.timeout });
+  assert.ok(Date.now() - started < 2_000);
+  await assert.rejects(client.databases.sync("app.db", { durability: "none" }), { code: ErrorCode.invalidArgument });
+  const controller = new AbortController();
+  setTimeout(() => controller.abort(), 100);
+  await assert.rejects(client.databases.sync("app.db", { durability: "bucket", signal: controller.signal }), { code: ErrorCode.cancelled });
+});
+
+test("tryAcquire answers null when another machine holds the lock, and requireExisting sends existing", async (t) => {
+  const daemon = await FakeDaemon.start(t);
+  daemon.route("POST /v1/databases/acquire", (request) =>
+    request.body!.name === "held.db"
+      ? [409, { code: ErrorCode.lockUnavailable, message: "web-2 holds the write lock" }]
+      : [200, { database: databaseStatus(String(request.body!.name), "origin", "syncing", 1, 1), decision: "local" }],
+  );
+  const client = new Litebackup({ socketPath: daemon.socketPath });
+  assert.equal(await client.databases.tryAcquire("held.db"), null);
+  await assert.rejects(client.databases.acquire("held.db"), { code: ErrorCode.lockUnavailable });
+  assert.equal((await client.databases.tryAcquire("free.db", { requireExisting: true }))?.decision, "local");
+  assert.deepEqual(daemon.received("/v1/databases/acquire").at(-1)!.body, { name: "free.db", existing: true, umask: process.umask() });
+  daemon.route("POST /v1/databases/acquire", () => [404, { code: ErrorCode.notFound, message: "no such database" }]);
+  await assert.rejects(client.databases.tryAcquire("gone.db", { requireExisting: true }), { code: ErrorCode.notFound });
+});
+
+test("events.watch yields only the asked types and name, and its cursor passes the skipped events", { timeout: 10_000 }, async (t) => {
+  const daemon = await FakeDaemon.start(t);
+  const event = (id: number, type: string, name: string) => ({ id, time: "2026-11-15T09:30:00Z", type, message: "", name });
+  daemon.route("GET /v1/events/list", async (request) => {
+    const after = Number(request.query.get("after_event_id"));
+    if (after === 0) return [200, { events: [event(1, "synced", "app.db"), event(2, "role_changed", "other.db"), event(3, "role_changed", "app.db")], next_event_id: 3 }];
+    if (after === 3) return [200, { events: [event(4, "synced", "app.db"), event(5, "denied", "app.db")], next_event_id: 5 }];
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    return [200, { events: [], next_event_id: after }];
+  });
+  const client = new Litebackup({ socketPath: daemon.socketPath });
+  const heard: [number, string][] = [];
+  for await (const watched of client.events.watch({ types: ["role_changed", "denied"], name: "app.db" })) {
+    heard.push([watched.id, watched.type]);
+    assert.ok(watched.time instanceof Date);
+    if (heard.length === 2) break;
+  }
+  assert.deepEqual(heard, [[3, "role_changed"], [5, "denied"]]);
+  assert.deepEqual(daemon.received("/v1/events/list").map((request) => request.query.get("after_event_id")), [null, "3"]);
+});
+
+test("writerReady subtracts its round trip and is unavailable, not thrown, when the daemon is gone", { timeout: 10_000 }, async (t) => {
+  const daemon = await FakeDaemon.start(t);
+  daemon.route("GET /v1/databases/check-writer-readiness", async () => {
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    return [200, { name: "app.db", ready: true, reason: null, lease_remaining_millis: 5050 }];
+  });
+  const client = new Litebackup({ socketPath: daemon.socketPath });
+  const short = await client.databases.writerReady("app.db");
+  assert.deepEqual([short.ready, short.reason, short.error], [false, "lease_short", null]);
+  assert.ok(short.leaseRemainingMillis !== null && short.leaseRemainingMillis <= 4950, `lease ${short.leaseRemainingMillis}`);
+  const ready = await client.databases.writerReady("app.db", { minimumLease: 1000 });
+  assert.equal(ready.ready, true);
+  assert.equal(daemon.received("/v1/databases/check-writer-readiness").at(-1)!.query.get("minimum_lease_millis"), "1000");
+  const late = await client.databases.writerReady("app.db", { timeout: 20 });
+  assert.deepEqual([late.ready, late.reason, late.leaseRemainingMillis, late.error?.code], [false, "unavailable", null, ErrorCode.timeout]);
+
+  await daemon.stop();
+  const gone = await client.databases.writerReady("app.db");
+  assert.deepEqual([gone.ready, gone.reason, gone.error?.code], [false, "unavailable", ErrorCode.connectionFailed]);
+  // The caller's own cancellation is unavailable too.
+  const cancelled = await client.databases.writerReady("app.db", { signal: AbortSignal.abort() });
+  assert.equal(cancelled.reason, "unavailable");
+  await assert.rejects(client.databases.writerReady("app.db", { minimumLease: -1 }), { code: ErrorCode.invalidArgument });
+});
+
+test("writerReady never starts the daemon: with none running it is unavailable, and a later call still launches", async (t) => {
+  const standIn = await credentialStandIn(t);
+  const client = new Litebackup({ binaryPath: standIn.binaryPath, session: "unit", environment: standIn.environment });
+  t.after(() => client.close());
+  const readiness = await client.databases.writerReady("app.db");
+  assert.deepEqual([readiness.ready, readiness.reason, readiness.error?.code], [false, "unavailable", ErrorCode.connectionFailed]);
+  assert.deepEqual(await standIn.calls(), []);
+  // The stand-in launches nothing that listens, so the connect fails after it ran.
+  await assert.rejects(client.databases.get("app.db"));
+  assert.deepEqual(await standIn.calls(), ["launch unset"]);
+});
+
+test("writerReady raises only invalid_argument, not_found, and closed", async (t) => {
+  const daemon = await FakeDaemon.start(t);
+  let answer: [number, unknown] = [404, { code: ErrorCode.notFound, message: "app.db is not tracked" }];
+  daemon.route("GET /v1/databases/check-writer-readiness", () => answer);
+  const client = new Litebackup({ socketPath: daemon.socketPath });
+  await assert.rejects(client.databases.writerReady("app.db"), { code: ErrorCode.notFound });
+  answer = [400, { code: ErrorCode.invalidArgument, message: "bad minimum_lease_millis" }];
+  await assert.rejects(client.databases.writerReady("app.db"), { code: ErrorCode.invalidArgument });
+  answer = [200, "not a readiness"];
+  const undecodable = await client.databases.writerReady("app.db");
+  assert.deepEqual([undecodable.reason, undecodable.error?.code], ["unavailable", ErrorCode.invalidResponse]);
+  client.close();
+  await assert.rejects(client.databases.writerReady("app.db"), { code: ErrorCode.closed });
+});
+
+test("events.page returns a plain page and refuses after with cursor", async (t) => {
+  const daemon = await FakeDaemon.start(t);
+  daemon.route("GET /v1/events/list", () => [200, { events: [], next_event_id: 41 }]);
+  const client = new Litebackup({ socketPath: daemon.socketPath });
+  t.after(() => client.close());
+  // A page that holds no events still has a next cursor: the position it read up to.
+  assert.deepEqual(await client.events.page({ after: -1 }), { items: [], nextCursor: "41" });
+  await assert.rejects(client.events.page({ after: 5, cursor: "5" }), { code: ErrorCode.invalidArgument });
+  await assert.rejects(client.events.page({ after: 0, cursor: "5" }), { code: ErrorCode.invalidArgument });
+  for (const cursor of ["WzVd", "05", "-1", "+5", "9223372036854775808"]) {
+    await assert.rejects(client.events.page({ cursor }), { code: ErrorCode.invalidArgument }, cursor);
+  }
+  await assert.rejects(readAll(client.events.watch({ types: [] })), { code: ErrorCode.invalidArgument });
+  assert.equal(daemon.received("/v1/events/list").length, 1);
+});
+
+test("events.page refuses an event ID or position above Number.MAX_SAFE_INTEGER as invalid_response, and such an after as invalid_argument", async (t) => {
+  const daemon = await FakeDaemon.start(t);
+  const event = (id: unknown) => ({ id, time: "2026-11-15T09:30:00Z", type: "synced", message: "", name: "app.db", role: null, path: null });
+  let answer: unknown = { events: [event(exactInteger("9007199254740993"))], next_event_id: 5 };
+  daemon.route("GET /v1/events/list", () => [200, answer]);
+  const client = new Litebackup({ socketPath: daemon.socketPath });
+  t.after(() => client.close());
+  await assert.rejects(client.events.page(), { code: ErrorCode.invalidResponse });
+  answer = { events: [], next_event_id: exactInteger("9007199254740993") };
+  await assert.rejects(client.events.page({ after: -1 }), { code: ErrorCode.invalidResponse });
+  // The largest cursor is sent exactly as given; the daemon's answer at that position is past what a number holds.
+  answer = { events: [], next_event_id: exactInteger("9223372036854775807") };
+  await assert.rejects(client.events.page({ cursor: "9223372036854775807" }), { code: ErrorCode.invalidResponse });
+  assert.equal(daemon.received("/v1/events/list").at(-1)!.query.get("after_event_id"), "9223372036854775807");
+  answer = { events: [event(Number.MAX_SAFE_INTEGER)], next_event_id: Number.MAX_SAFE_INTEGER };
+  const largest = await client.events.page({ after: Number.MAX_SAFE_INTEGER - 1 });
+  assert.deepEqual([largest.items[0]!.id, largest.nextCursor], [Number.MAX_SAFE_INTEGER, String(Number.MAX_SAFE_INTEGER)]);
+  const sent = daemon.received("/v1/events/list").length;
+  await assert.rejects(client.events.page({ after: Number.MAX_SAFE_INTEGER + 1 }), { code: ErrorCode.invalidArgument });
+  await assert.rejects(readAll(client.events.watch({ after: Number.MAX_SAFE_INTEGER + 1 })), { code: ErrorCode.invalidArgument });
+  assert.equal(daemon.received("/v1/events/list").length, sent);
+});
+
+test("events.watch reports an event ID above Number.MAX_SAFE_INTEGER as invalid_response and never yields it rounded", { timeout: 10_000 }, async (t) => {
+  const daemon = await FakeDaemon.start(t);
+  const event = (id: unknown) => ({ id, time: "2026-11-15T09:30:00Z", type: "synced", message: "", name: "app.db", role: null, path: null });
+  let longPolls = 0;
+  daemon.route("GET /v1/events/list", () => {
+    longPolls += 1;
+    if (longPolls === 1) return [200, { events: [event(exactInteger("9007199254740993"))], next_event_id: exactInteger("9007199254740993") }];
+    return [200, { events: [event(7)], next_event_id: 7 }];
+  });
+  const client = new Litebackup({ socketPath: daemon.socketPath });
+  t.after(() => client.close());
+  const errors: string[] = [];
+  const heard: number[] = [];
+  for await (const watched of client.events.watch({ onError: (error) => errors.push(error.code) })) {
+    heard.push(watched.id);
+    break;
+  }
+  assert.deepEqual(errors, [ErrorCode.invalidResponse]);
+  assert.deepEqual(heard, [7]);
+  // The failed long-poll moved nothing: the retry reads on from the same position.
+  assert.deepEqual(daemon.received("/v1/events/list").map((request) => request.query.get("after_event_id")), [null, null]);
+});
+
+test("list iterators stop when the daemon repeats a cursor", async (t) => {
+  const daemon = await FakeDaemon.start(t);
+  daemon.route("GET /v1/databases/list", () => [200, { databases: [databaseStatus("app.db", "origin", "synced", 1, 1)], next_cursor: "same" }]);
+  daemon.route("GET /v1/backup-rules/list", () => [200, { rules: [{ id: "rule" }], next_cursor: "same" }]);
+  daemon.route("GET /v1/replicas/list", () => [200, { prefixes: [], replicas: [], next_cursor: "same" }]);
+  const client = new Litebackup({ socketPath: daemon.socketPath });
+  t.after(() => client.close());
+  const names: string[] = [];
+  for await (const database of client.databases.list()) names.push(database.name);
+  assert.deepEqual(names, ["app.db", "app.db"]);
+  const rules: string[] = [];
+  for await (const rule of client.backups.list()) rules.push(rule.id);
+  assert.deepEqual(rules, ["rule", "rule"]);
+  await client.replicas.list();
+  for (const path of ["/v1/databases/list", "/v1/backup-rules/list", "/v1/replicas/list"]) {
+    assert.deepEqual(daemon.received(path).map((request) => request.query.get("cursor")), [null, "same"], path);
+  }
+});
+
+test("backups.once refuses durability none before it runs anything", async () => {
+  const client = new Litebackup({ binaryPath: "/nonexistent/litebackup", session: "unit" });
+  await assert.rejects(client.backups.once("app.db", { durability: "none" }), { code: ErrorCode.invalidArgument });
+  client.close();
 });

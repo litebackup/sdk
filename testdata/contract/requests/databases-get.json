@@ -6,7 +6,7 @@
   },
   "request": {
     "method": "GET",
-    "path": "/v1/databases/status",
+    "path": "/v1/databases/get",
     "query": {
       "name": "tenants/a b&c.sqlite"
     }
@@ -24,7 +24,7 @@
       "state_digest": "1234567890abcdef",
       "time": "2026-11-15T09:31:00Z"
     },
-    "synced_cloud": {
+    "synced_bucket": {
       "version": 2,
       "archived": "2026-11-15T09:30:00Z"
     },

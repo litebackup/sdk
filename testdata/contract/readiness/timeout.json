@@ -1,0 +1,32 @@
+{
+  "description": "A daemon that does not answer within the timeout is unavailable, with the client-side timeout (status 0) attached; nothing is raised.",
+  "operation": "databases.writer_ready",
+  "args": {
+    "name": "main.sqlite",
+    "timeout": "100ms"
+  },
+  "request": {
+    "method": "GET",
+    "path": "/v1/databases/check-writer-readiness",
+    "query": {
+      "name": "main.sqlite"
+    }
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "name": "main.sqlite",
+      "ready": true,
+      "reason": null,
+      "lease_remaining_millis": 20000
+    },
+    "delay": "2s"
+  },
+  "expect": {
+    "ready": false,
+    "reason": "unavailable",
+    "lease_remaining": null,
+    "error": true,
+    "error_code": "timeout"
+  }
+}

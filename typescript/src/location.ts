@@ -1,7 +1,7 @@
 import { isAbsolute, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { LitebackupError } from "./types.js";
+import { LitebackupError } from "./errors.js";
 
 /** A local path: a string, relative or absolute, or a file: URL. */
 export type PathSource = string | URL;

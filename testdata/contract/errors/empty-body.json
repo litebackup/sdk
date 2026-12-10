@@ -1,6 +1,6 @@
 {
   "description": "An empty body has an empty message.",
-  "operation": "rules.list",
+  "operation": "backups.list",
   "response": {
     "status": 500,
     "content_type": "text/plain",

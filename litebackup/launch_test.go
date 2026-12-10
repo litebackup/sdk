@@ -12,10 +12,23 @@ import (
 	"time"
 )
 
-// TestCancelledConnectStopsLaunch checks that Connect returns
-// cancelled soon after its context ends while litebackup launch stalls, even
-// when a process the launch started keeps its output open.
-func TestCancelledConnectStopsLaunch(t *testing.T) {
+// firstCall connects without starting the daemon, then makes the first call,
+// which starts it, and returns that call's error.
+func firstCall(ctx context.Context, t *testing.T, args *ConnectArgs) error {
+	t.Helper()
+	client, err := Connect(ctx, args)
+	if err != nil {
+		return err
+	}
+	defer client.Close()
+	_, err = client.Session.Summary(ctx)
+	return err
+}
+
+// TestCancelledCallStopsLaunch checks that the call that starts the daemon
+// returns cancelled soon after its context ends while litebackup launch
+// stalls, even when a process the launch started keeps its output open.
+func TestCancelledCallStopsLaunch(t *testing.T) {
 	directory := t.TempDir()
 	binary := filepath.Join(directory, "litebackup")
 	// The shell's child sleep keeps the output pipe open after the shell is killed.
@@ -26,12 +39,12 @@ func TestCancelledConnectStopsLaunch(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 	defer cancel()
 	started := time.Now()
-	_, err := Connect(ctx, &ConnectArgs{Session: "stalled", BinaryPath: binary})
+	err := firstCall(ctx, t, &ConnectArgs{Session: "stalled", BinaryPath: binary})
 	if !IsCode(err, CodeCancelled) {
-		t.Fatalf("Connect returned %v, want cancelled", err)
+		t.Fatalf("the first call returned %v, want cancelled", err)
 	}
 	if elapsed := time.Since(started); elapsed > 5*time.Second {
-		t.Fatalf("Connect waited %s after its context ended", elapsed)
+		t.Fatalf("the first call waited %s after its context ended", elapsed)
 	}
 }
 
@@ -65,13 +78,14 @@ func standInCalls(t *testing.T, calls string) []string {
 	return strings.Split(strings.TrimSuffix(string(content), "\n"), "\n")
 }
 
-// TestConnectPassesTheCredential checks what litebackup launch receives:
+// TestLaunchPassesTheCredential checks what litebackup launch receives on
+// the first call:
 // ConnectArgs.APIKey, a join token or an API key, over LITEBACKUP_API_KEY;
 // the variable when APIKey is empty; and no credential when neither is set,
 // so the daemon uses the key it saved. The daemon replaces a saved key only
 // when the credential it receives differs, which the client's own tests
 // check.
-func TestConnectPassesTheCredential(t *testing.T) {
+func TestLaunchPassesTheCredential(t *testing.T) {
 	const (
 		joinToken = "litebackup_join_019f6391-ab47-7a60-980f-7027b891bdc7_01234" +
 			"56789abcdef0123456789abcdef0123456789abcdef0123456789abcde" +
@@ -93,12 +107,13 @@ func TestConnectPassesTheCredential(t *testing.T) {
 	for _, connect := range connects {
 		binary, calls := credentialStandIn(t)
 		t.Setenv(APIKeyEnvironment, connect.environment)
-		_, err := Connect(
+		err := firstCall(
 			t.Context(),
+			t,
 			&ConnectArgs{Session: "unit", BinaryPath: binary, APIKey: connect.apiKeyArgument},
 		)
 		if err == nil {
-			t.Fatal("Connect succeeded without a daemon")
+			t.Fatal("the first call succeeded without a daemon")
 		}
 		launched := standInCalls(t, calls)
 		if len(launched) != 1 || launched[0] != connect.launched {
@@ -110,9 +125,9 @@ func TestConnectPassesTheCredential(t *testing.T) {
 	if err := os.Unsetenv(APIKeyEnvironment); err != nil {
 		t.Fatal(err)
 	}
-	_, err := Connect(t.Context(), &ConnectArgs{Session: "unit", BinaryPath: binary})
+	err := firstCall(t.Context(), t, &ConnectArgs{Session: "unit", BinaryPath: binary})
 	if err == nil {
-		t.Fatal("Connect succeeded without a daemon")
+		t.Fatal("the first call succeeded without a daemon")
 	}
 	if launched := standInCalls(t, calls); len(launched) != 1 || launched[0] != "launch unset" {
 		t.Fatalf("launch ran with %q, want no credential", launched)
@@ -147,7 +162,7 @@ func TestConnectDeniesInviteCredentials(t *testing.T) {
 			"6789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
 	)
 	t.Setenv(BinaryPathEnvironment, binary)
-	err = Backup(t.Context(), "/var/lib/app/main.sqlite", nil)
+	err = backupWithBinary(t.Context(), &backupWithBinaryArgs{path: "/var/lib/app/main.sqlite"})
 	if !IsCode(err, CodeInvalidArgument) {
 		t.Fatalf("a key without a host for a foreground backup: %v, want invalid_argument", err)
 	}
@@ -165,7 +180,8 @@ func TestBackupPassesTheCredential(t *testing.T) {
 	binary, calls := credentialStandIn(t)
 	t.Setenv(APIKeyEnvironment, apiKey)
 	t.Setenv(BinaryPathEnvironment, binary)
-	if err := Backup(t.Context(), "/var/lib/app/main.sqlite", nil); err != nil {
+	fromEnvironment := &backupWithBinaryArgs{path: "/var/lib/app/main.sqlite"}
+	if err := backupWithBinary(t.Context(), fromEnvironment); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv(APIKeyEnvironment, "")
@@ -185,6 +201,79 @@ func TestBackupPassesTheCredential(t *testing.T) {
 	expected := []string{"backup " + apiKey, "backup " + joinToken}
 	if strings.Join(launched, "\n") != strings.Join(expected, "\n") {
 		t.Fatalf("backup ran with %q, want %q", launched, expected)
+	}
+}
+
+// TestBackupOnceStartsNoDaemon checks that Backups.Once on a fresh client,
+// from Connect or Default, runs litebackup backup and never launch, so a
+// scheduled job on a fresh worker leaves no daemon behind.
+func TestBackupOnceStartsNoDaemon(t *testing.T) {
+	const apiKey = "litebackup_key_019f6391-ab47-7a60-980f-7027b891bdc7_012345" +
+		"6789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" +
+		"@backups.example.com"
+	binary, calls := credentialStandIn(t)
+	t.Setenv(APIKeyEnvironment, apiKey)
+	t.Setenv(BinaryPathEnvironment, binary)
+	t.Setenv(SessionEnvironment, "unit")
+	client, err := Connect(t.Context(), &ConnectArgs{Session: "unit", BinaryPath: binary})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	if err := client.Backups.Once(t.Context(), "/var/lib/app/main.sqlite", nil); err != nil {
+		t.Fatal(err)
+	}
+	defaultClient.mutex.Lock()
+	previous := defaultClient.client
+	defaultClient.client = nil
+	defaultClient.mutex.Unlock()
+	t.Cleanup(func() {
+		defaultClient.mutex.Lock()
+		defaultClient.client = previous
+		defaultClient.mutex.Unlock()
+	})
+	shared, err := Default(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer shared.Close()
+	if err := shared.Backups.Once(t.Context(), "/var/lib/app/main.sqlite", nil); err != nil {
+		t.Fatal(err)
+	}
+	ran := standInCalls(t, calls)
+	expected := []string{"backup " + apiKey, "backup " + apiKey}
+	if strings.Join(ran, "\n") != strings.Join(expected, "\n") {
+		t.Fatalf("litebackup ran with %q, want two backups and no launch", ran)
+	}
+	if socketListening(client.SocketPath()) {
+		t.Fatalf("a daemon listens on %s", client.SocketPath())
+	}
+}
+
+// TestWriterReadyStartsNoDaemon checks that WriterReady on a fresh client
+// never runs litebackup launch: with no daemon it answers unavailable with
+// connection_failed attached, and a later call still starts the daemon.
+func TestWriterReadyStartsNoDaemon(t *testing.T) {
+	binary, calls := credentialStandIn(t)
+	client, err := Connect(t.Context(), &ConnectArgs{Session: "unit", BinaryPath: binary})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	readiness, err := client.Databases.WriterReady(t.Context(), "main.sqlite", nil)
+	if err != nil {
+		t.Fatalf("WriterReady error = %v, want nil", err)
+	}
+	if readiness.Ready || readiness.Reason != ReasonUnavailable ||
+		!IsCode(readiness.Err, CodeConnectionFailed) {
+		t.Fatalf("WriterReady = %+v, want unavailable with connection_failed", readiness)
+	}
+	if ran := standInCalls(t, calls); len(ran) != 0 {
+		t.Fatalf("WriterReady ran litebackup %q, want nothing", ran)
+	}
+	_, _ = client.Session.Summary(t.Context())
+	if ran := standInCalls(t, calls); len(ran) == 0 || !strings.HasPrefix(ran[0], "launch") {
+		t.Fatalf("the next call ran litebackup %q, want a launch", ran)
 	}
 }
 

@@ -21,28 +21,16 @@ import logging
 import os
 import threading
 import time
-from collections.abc import AsyncIterator, Callable, Iterator
+from collections.abc import AsyncIterator, Callable, Iterable, Iterator
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass
 from types import TracebackType
 from typing import TYPE_CHECKING, Any, Final, Generic, Literal, Protocol, TypeVar, cast
 
-from ._generated import models
-from ._wire import (
-    DURABILITY_CLOUD,
-    DURABILITY_SERVER,
-    JOURNAL_MODE_ROLLBACK,
-    ROLE_ORIGIN,
-    STATE_CONFLICTED,
-    STATE_OFFLOADED,
-    STATE_OFFLOADING,
-    Durability,
-    Duration,
-    PathSource,
-    absolute_path,
-    seconds,
-)
-from .errors import LEASE_CLEANUP_CLOSE, LEASE_CLEANUP_RELEASE, ErrorCode, LeaseCleanupError, LitebackupError, invalid_argument
+from . import models
+from ._wire import JOURNAL_MODE_ROLLBACK, Duration, PathSource, absolute_path, durability_choice, seconds
+from .enums import DatabaseState, Durability, ErrorCode, LeaseCleanupStep, Role
+from .errors import LeaseCleanup, LitebackupError, invalid_argument
 
 if TYPE_CHECKING:
     from .client import AsyncLitebackup, Litebackup
@@ -57,8 +45,6 @@ DEFAULT_OFFLOAD_IDLE_CLOSE = 120.0
 """Seconds a database whose backup rule offloads (maximum_local_databases) stays open unused before the pool
 closes it, so the rule can offload it, unless idle_close says otherwise. It is well inside the client's
 10-minute idle window."""
-CLOUD_DURABILITY_POLL_SECONDS = 1.0
-"""How often a lease with cloud durability asks whether the bucket holds its version yet."""
 POOL_CHECK_SECONDS = 15.0
 """How often a pool looks for idle databases; tests shorten it."""
 IdleStep = Literal["release", "close"]
@@ -105,7 +91,7 @@ class _PoolSettings:
     """None never releases an unused lease."""
     cleanup_seconds: float
     machine_label: str | None
-    on_release_error: Callable[[LeaseCleanupError], None] | None
+    on_release_error: Callable[[LitebackupError], None] | None
 
 
 def _pool_settings(
@@ -114,7 +100,7 @@ def _pool_settings(
     idle_release: Duration | None,
     cleanup_timeout: Duration | None,
     machine_label: str | None,
-    on_release_error: Callable[[LeaseCleanupError], None] | None,
+    on_release_error: Callable[[LitebackupError], None] | None,
 ) -> _PoolSettings:
     if adapter is None:
         raise invalid_argument("a pool needs an adapter")
@@ -139,32 +125,30 @@ class _LeaseSettings:
     durability: Durability | None
     offload: bool
     lock_timeout: float | None
-    acquire_timeout: float | None
+    timeout: float | None
     maintenance: bool
 
     @property
     def release_durability(self) -> Durability:
-        return self.durability or DURABILITY_SERVER
+        return self.durability or Durability.SERVER
 
 
 def _lease_settings(
     path: PathSource | None,
     require_existing: bool,
-    durability: str | None,
+    durability: Durability | str | None,
     offload: bool,
     lock_timeout: Duration | None,
-    acquire_timeout: Duration | None,
+    timeout: Duration | None,
     maintenance: bool,
 ) -> _LeaseSettings:
-    if durability not in (None, DURABILITY_SERVER, DURABILITY_CLOUD):
-        raise invalid_argument("a lease's durability must be server or cloud")
     return _LeaseSettings(
         path=path,
         require_existing=require_existing,
-        durability=cast("Durability | None", durability),
+        durability=durability_choice(durability, "a lease's durability"),
         offload=offload,
         lock_timeout=seconds(lock_timeout, "the lock timeout"),
-        acquire_timeout=seconds(acquire_timeout, "the acquire timeout"),
+        timeout=seconds(timeout, "the acquire timeout"),
         maintenance=maintenance,
     )
 
@@ -227,37 +211,35 @@ def _raise_together(failures: list[BaseException], message: str) -> None:
         raise BaseExceptionGroup(f"{message} failed in {len(failures)} ways", failures)
 
 
-def _close_failed(entry: _PoolEntry[Any], error: BaseException) -> LeaseCleanupError:
-    failure = LeaseCleanupError(
-        LEASE_CLEANUP_CLOSE,
-        entry.name,
+def _lease_cleanup_failed(message: str, cleanup: LeaseCleanup) -> LitebackupError:
+    return LitebackupError(ErrorCode.LEASE_CLEANUP_FAILED, message, lease_cleanup=cleanup)
+
+
+def _close_failed(entry: _PoolEntry[Any], error: BaseException) -> LitebackupError:
+    failure = _lease_cleanup_failed(
         f"closing {entry.name} failed, so it was not released and stays acquired by this machine: {error}. "
         f"Close every connection to {entry.path}, then call pool.release({entry.name!r}) again",
-        {"step": LEASE_CLEANUP_CLOSE, "name": entry.name, "path": entry.path, "acquired": True},
+        LeaseCleanup(step=LeaseCleanupStep.CLOSE, name=entry.name, path=entry.path, acquired=True),
     )
     failure.__cause__ = error
     return failure
 
 
-def _release_failed(entry: _PoolEntry[Any], durability: str, error: BaseException) -> LeaseCleanupError:
-    failure = LeaseCleanupError(
-        LEASE_CLEANUP_RELEASE,
-        entry.name,
+def _release_failed(entry: _PoolEntry[Any], durability: Durability, error: BaseException) -> LitebackupError:
+    failure = _lease_cleanup_failed(
         f"releasing {entry.name} failed: {error}. Its file at {entry.path} is intact and this machine may still hold "
         f"its write lock; call pool.release({entry.name!r}) again",
-        {"step": LEASE_CLEANUP_RELEASE, "name": entry.name, "path": entry.path, "durability": durability},
+        LeaseCleanup(step=LeaseCleanupStep.RELEASE, name=entry.name, path=entry.path, durability=durability),
     )
     failure.__cause__ = error
     return failure
 
 
-def _use_close_failed(entry: _PoolEntry[Any], error: BaseException) -> LeaseCleanupError:
-    failure = LeaseCleanupError(
-        LEASE_CLEANUP_CLOSE,
-        entry.name,
+def _use_close_failed(entry: _PoolEntry[Any], error: BaseException) -> LitebackupError:
+    failure = _lease_cleanup_failed(
         f"closing {entry.name} after its last use failed, so it stays open and its rule cannot offload it: {error}. "
         "The pool tries again at its next idle check",
-        {"step": LEASE_CLEANUP_CLOSE, "name": entry.name, "path": entry.path, "acquired": False},
+        LeaseCleanup(step=LeaseCleanupStep.CLOSE, name=entry.name, path=entry.path, acquired=False),
     )
     failure.__cause__ = error
     return failure
@@ -272,7 +254,7 @@ def _lease_lost(name: str) -> LitebackupError:
 
 def _lock_lost(status: models.DatabaseStatus | None) -> bool:
     """Whether a leased database's status shows its lock was lost; None is a database the daemon no longer tracks."""
-    return status is None or not status.acquired or status.state == STATE_CONFLICTED
+    return status is None or not status.acquired or status.state == DatabaseState.CONFLICTED
 
 
 def _not_rule_database(name: str) -> LitebackupError:
@@ -282,7 +264,7 @@ def _not_rule_database(name: str) -> LitebackupError:
 
 
 def _is_rule_database(status: models.DatabaseStatus) -> bool:
-    return status.role == ROLE_ORIGIN and not status.acquired and not status.failover and bool(status.backup_rule_id)
+    return status.role == Role.ORIGIN and not status.acquired and not status.failover and bool(status.backup_rule_id)
 
 
 def _pool_closed() -> LitebackupError:
@@ -367,7 +349,7 @@ class _PoolCore(Generic[DB]):
         with self._mutex:
             return self._rules.get(rule_id)
 
-    def _cache_rules(self, rules: list[models.BackupRule], rule_id: str) -> models.BackupRule | None:
+    def _cache_rules(self, rules: Iterable[models.BackupRule], rule_id: str) -> models.BackupRule | None:
         with self._mutex:
             for listed in rules:
                 self._rules[listed.id] = listed
@@ -397,7 +379,7 @@ class _PoolCore(Generic[DB]):
     def _release_durability_and_offload(self, entry: _PoolEntry[DB]) -> tuple[Durability, bool]:
         lease_settings = entry.lease_settings
         if lease_settings is None:
-            return DURABILITY_SERVER, False
+            return Durability.SERVER, False
         return lease_settings.release_durability, lease_settings.offload and not entry.last_call_failed
 
     def _idle_step(self, entry: _PoolEntry[DB], now: float) -> IdleStep | None:
@@ -488,7 +470,7 @@ class Pool(_PoolCore[DB]):
 
     def _close_after_last_use(self, entry: _PoolEntry[DB]) -> None:
         """Closes a database its rule offloads while nothing has it open, once no use block is active."""
-        failure: LeaseCleanupError | None = None
+        failure: LitebackupError | None = None
         with cast(threading.Lock, entry.turn):
             if not self._last_use_ended(entry):
                 return
@@ -509,7 +491,7 @@ class Pool(_PoolCore[DB]):
             status = self._client.databases.get(entry.name)
             if not _is_rule_database(status):
                 raise _not_rule_database(entry.name)
-            if status.state in (STATE_OFFLOADED, STATE_OFFLOADING):
+            if status.state in (DatabaseState.OFFLOADED, DatabaseState.OFFLOADING):
                 self._client.databases.acquire(entry.name)
             try:
                 db = self._adapter.open(status.path)
@@ -523,10 +505,10 @@ class Pool(_PoolCore[DB]):
             return
 
     def _database_rule(self, rule_id: str) -> models.BackupRule | None:
-        """The backup rule with rule_id, from the pool's cache or rules.list."""
+        """The backup rule with rule_id, from the pool's cache or backups.list."""
         rule = self._cached_rule(rule_id)
         if rule is None:
-            rule = self._cache_rules(self._client.rules.list(), rule_id)
+            rule = self._cache_rules(self._client.backups.list(), rule_id)
         return rule
 
     @contextmanager
@@ -539,7 +521,7 @@ class Pool(_PoolCore[DB]):
         durability: Durability | None = None,
         offload: bool = False,
         lock_timeout: Duration | None = None,
-        acquire_timeout: Duration | None = None,
+        timeout: Duration | None = None,
         maintenance: bool = False,
     ) -> Iterator[DB]:
         """Yields the open handle of a database that moves between machines, exclusively.
@@ -548,11 +530,11 @@ class Pool(_PoolCore[DB]):
         pool keeps the lock. The first lease acquires the write lock, creating an
         empty file and its directory at ``path`` when nothing is there, and opens it;
         later leases reuse the lock and the handle. ``require_existing`` creates nothing
-        and acquires with ``existing``, so a database neither the server nor this
+        and acquires with ``require_existing``, so a database neither the server nor this
         machine has fails with not_found.
         ``lock_timeout`` is how long that acquire waits while another machine holds the
         write lock; without it the lease fails at once with lock_unavailable.
-        ``acquire_timeout`` bounds downloading the head; ``maintenance`` checkpoints on
+        ``timeout`` bounds downloading the head; ``maintenance`` checkpoints on
         release and VACUUMs past the freelist threshold.
 
         A later lease first asks the daemon whether this machine still holds the lock:
@@ -561,7 +543,7 @@ class Pool(_PoolCore[DB]):
         is active shows at the next lease.
 
         With ``durability``, a block that ends normally syncs and returns only once the
-        server, or the bucket with ``"cloud"``, holds what it committed; without it,
+        server, or the bucket with ``"bucket"``, holds what it committed; without it,
         the block's writes sync in the background. The release that ends the lease
         waits for the same durability, the server when None, and with ``offload``
         removes the local file, unless the last call failed: its block raised or its
@@ -571,7 +553,7 @@ class Pool(_PoolCore[DB]):
         ``close``; the app coordinates handovers between machines. The adapters never
         commit for the block: commit what it should keep.
         """
-        lease_settings = _lease_settings(path, require_existing, durability, offload, lock_timeout, acquire_timeout, maintenance)
+        lease_settings = _lease_settings(path, require_existing, durability, offload, lock_timeout, timeout, maintenance)
         entry = self._join(name)
         try:
             with cast(threading.Lock, entry.turn):
@@ -623,9 +605,9 @@ class Pool(_PoolCore[DB]):
             path=lease_settings.path,
             maintenance=lease_settings.maintenance,
             machine_label=self._settings.machine_label,
-            timeout=lease_settings.acquire_timeout,
+            timeout=lease_settings.timeout,
             lock_timeout=lease_settings.lock_timeout,
-            existing=lease_settings.require_existing,
+            require_existing=lease_settings.require_existing,
         )
         path = self._acquired_path(acquired, lease_settings, entry.name)
         try:
@@ -635,26 +617,20 @@ class Pool(_PoolCore[DB]):
             entry.path, entry.leased, entry.last_call_failed = path, True, True
             try:
                 self._release_lease(entry)
-            except LeaseCleanupError as release_error:
+            except LitebackupError as release_error:
                 _raise_together([error, release_error], f"leasing {entry.name}")
             raise
         entry.db, entry.path, entry.opened, entry.leased = db, path, True, True
 
     def _wait_durable(self, name: str, durability: Durability) -> None:
-        """Syncs now and returns once the server, or the bucket with cloud, holds the version the sync reached."""
-        status = self._client.databases.sync(name)
-        if durability != DURABILITY_CLOUD:
-            return
-        target = status.synced_server.version
-        while status.synced_cloud.version < target:
-            time.sleep(CLOUD_DURABILITY_POLL_SECONDS)
-            status = self._client.databases.get(name)
+        """Syncs now and returns once the server, or the bucket with bucket durability, holds the version the sync reached."""
+        self._client.databases.sync(name, durability=durability)
 
     def release(self, name: str) -> None:
         """Ends the lease of a database once an active lease block returns: closes the handle, then releases
         the write lock once the final version reaches the lease's durability.
 
-        Raises LeaseCleanupError when closing or releasing fails, and invalid_argument for a
+        Raises lease_cleanup_failed, with ``error.lease_cleanup``, when closing or releasing fails, and invalid_argument for a
         database the pool does not lease.
         """
         with self._mutex:
@@ -702,8 +678,8 @@ class Pool(_PoolCore[DB]):
         """Refuses new calls, waits for every active use and lease block, then releases every leased database
         and closes every open one.
 
-        A failure raises alone, several as an ExceptionGroup; a LeaseCleanupError names
-        a database that stays acquired. A second close returns at once.
+        A failure raises alone, several as an ExceptionGroup; a lease_cleanup_failed error's
+        ``lease_cleanup`` names a database that stays acquired. A second close returns at once.
         """
         if not self._start_closing():
             return
@@ -718,7 +694,7 @@ class Pool(_PoolCore[DB]):
                 if entry.leased:
                     try:
                         self._release_lease(entry)
-                    except LeaseCleanupError as error:
+                    except LitebackupError as error:
                         failures.append(error)
                 elif entry.opened:
                     try:
@@ -739,7 +715,7 @@ class Pool(_PoolCore[DB]):
                 if failure is not None:
                     self._report_release_error(failure)
 
-    def _close_idle_entry(self, entry: _PoolEntry[DB], now: float) -> LeaseCleanupError | None:
+    def _close_idle_entry(self, entry: _PoolEntry[DB], now: float) -> LitebackupError | None:
         """Releases or closes one idle entry; returns a failed release to report once its turn is free."""
         turn = cast(threading.Lock, entry.turn)
         if not turn.acquire(blocking=False):
@@ -749,7 +725,7 @@ class Pool(_PoolCore[DB]):
             if idle_step == IDLE_RELEASE_STEP:
                 try:
                     self._release_lease(entry)
-                except LeaseCleanupError as error:
+                except LitebackupError as error:
                     return error
             elif idle_step == IDLE_CLOSE_STEP:
                 try:
@@ -764,12 +740,12 @@ class Pool(_PoolCore[DB]):
         finally:
             turn.release()
 
-    def _report_release_error(self, error: LeaseCleanupError) -> None:
+    def _report_release_error(self, error: LitebackupError) -> None:
         """Hands a failed background release to on_release_error on its own thread, which close() never waits
         for, so the callback may call the pool; logs it without a callback."""
         callback = self._settings.on_release_error
         if callback is None:
-            logger.warning("the pool could not release %s: %s", error.name, error)
+            logger.warning("the pool could not clean up a lease: %s", error)
             return
         threading.Thread(target=callback, args=(error,), name="litebackup-pool-release-error", daemon=True).start()
 
@@ -836,7 +812,7 @@ class AsyncPool(_PoolCore[DB]):
 
     async def _close_after_last_use(self, entry: _PoolEntry[DB]) -> None:
         """See Pool._close_after_last_use."""
-        failure: LeaseCleanupError | None = None
+        failure: LitebackupError | None = None
         async with cast(asyncio.Lock, entry.turn):
             if not self._last_use_ended(entry):
                 return
@@ -857,7 +833,7 @@ class AsyncPool(_PoolCore[DB]):
             status = await self._client.databases.get(entry.name)
             if not _is_rule_database(status):
                 raise _not_rule_database(entry.name)
-            if status.state in (STATE_OFFLOADED, STATE_OFFLOADING):
+            if status.state in (DatabaseState.OFFLOADED, DatabaseState.OFFLOADING):
                 await self._client.databases.acquire(entry.name)
             try:
                 db = await self._adapter.open(status.path)
@@ -874,7 +850,7 @@ class AsyncPool(_PoolCore[DB]):
         """See Pool._database_rule."""
         rule = self._cached_rule(rule_id)
         if rule is None:
-            rule = self._cache_rules(await self._client.rules.list(), rule_id)
+            rule = self._cache_rules([listed async for listed in self._client.backups.list()], rule_id)
         return rule
 
     @asynccontextmanager
@@ -887,12 +863,12 @@ class AsyncPool(_PoolCore[DB]):
         durability: Durability | None = None,
         offload: bool = False,
         lock_timeout: Duration | None = None,
-        acquire_timeout: Duration | None = None,
+        timeout: Duration | None = None,
         maintenance: bool = False,
     ) -> AsyncIterator[DB]:
         """See Pool.lease. A block that is cancelled, or that catches its cancellation and returns, keeps the
         lease without offload, and the cancellation propagates."""
-        lease_settings = _lease_settings(path, require_existing, durability, offload, lock_timeout, acquire_timeout, maintenance)
+        lease_settings = _lease_settings(path, require_existing, durability, offload, lock_timeout, timeout, maintenance)
         entry = self._join(name)
         try:
             self._start_idle_task()
@@ -949,9 +925,9 @@ class AsyncPool(_PoolCore[DB]):
             path=lease_settings.path,
             maintenance=lease_settings.maintenance,
             machine_label=self._settings.machine_label,
-            timeout=lease_settings.acquire_timeout,
+            timeout=lease_settings.timeout,
             lock_timeout=lease_settings.lock_timeout,
-            existing=lease_settings.require_existing,
+            require_existing=lease_settings.require_existing,
         )
         path = self._acquired_path(acquired, lease_settings, entry.name)
         try:
@@ -960,20 +936,14 @@ class AsyncPool(_PoolCore[DB]):
             entry.path, entry.leased, entry.last_call_failed = path, True, True
             try:
                 await self._release_lease(entry)
-            except LeaseCleanupError as release_error:
+            except LitebackupError as release_error:
                 _raise_together([error, release_error], f"leasing {entry.name}")
             raise
         entry.db, entry.path, entry.opened, entry.leased = db, path, True, True
 
     async def _wait_durable(self, name: str, durability: Durability) -> None:
         """See Pool._wait_durable."""
-        status = await self._client.databases.sync(name)
-        if durability != DURABILITY_CLOUD:
-            return
-        target = status.synced_server.version
-        while status.synced_cloud.version < target:
-            await asyncio.sleep(CLOUD_DURABILITY_POLL_SECONDS)
-            status = await self._client.databases.get(name)
+        await self._client.databases.sync(name, durability=durability)
 
     async def release(self, name: str) -> None:
         """See Pool.release."""
@@ -1042,7 +1012,7 @@ class AsyncPool(_PoolCore[DB]):
                 if entry.leased:
                     try:
                         await self._release_lease(entry)
-                    except LeaseCleanupError as error:
+                    except LitebackupError as error:
                         failures.append(error)
                 elif entry.opened:
                     try:
@@ -1070,7 +1040,7 @@ class AsyncPool(_PoolCore[DB]):
                 if failure is not None:
                     self._report_release_error(failure)
 
-    async def _close_idle_entry(self, entry: _PoolEntry[DB], now: float) -> LeaseCleanupError | None:
+    async def _close_idle_entry(self, entry: _PoolEntry[DB], now: float) -> LitebackupError | None:
         """See Pool._close_idle_entry."""
         turn = cast(asyncio.Lock, entry.turn)
         if turn.locked():
@@ -1080,7 +1050,7 @@ class AsyncPool(_PoolCore[DB]):
             if idle_step == IDLE_RELEASE_STEP:
                 try:
                     await self._release_lease(entry)
-                except LeaseCleanupError as error:
+                except LitebackupError as error:
                     return error
             elif idle_step == IDLE_CLOSE_STEP:
                 try:
@@ -1093,12 +1063,12 @@ class AsyncPool(_PoolCore[DB]):
                 self._remove_unused_entry(entry)
             return None
 
-    def _report_release_error(self, error: LeaseCleanupError) -> None:
+    def _report_release_error(self, error: LitebackupError) -> None:
         """Hands a failed background release to on_release_error in its own event loop callback, outside the
         idle task close() waits for; logs it without a callback."""
         callback = self._settings.on_release_error
         if callback is None:
-            logger.warning("the pool could not release %s: %s", error.name, error)
+            logger.warning("the pool could not clean up a lease: %s", error)
             return
         asyncio.get_running_loop().call_soon(callback, error)
 
@@ -1110,7 +1080,7 @@ def new_pool(
     idle_release: Duration | None,
     cleanup_timeout: Duration | None,
     machine_label: str | None,
-    on_release_error: Callable[[LeaseCleanupError], None] | None,
+    on_release_error: Callable[[LitebackupError], None] | None,
 ) -> Pool[DB]:
     settings = _pool_settings(adapter, idle_close, idle_release, cleanup_timeout, machine_label, on_release_error)
     return Pool(client, adapter, settings)
@@ -1123,7 +1093,7 @@ def new_async_pool(
     idle_release: Duration | None,
     cleanup_timeout: Duration | None,
     machine_label: str | None,
-    on_release_error: Callable[[LeaseCleanupError], None] | None,
+    on_release_error: Callable[[LitebackupError], None] | None,
 ) -> AsyncPool[DB]:
     settings = _pool_settings(adapter, idle_close, idle_release, cleanup_timeout, machine_label, on_release_error)
     return AsyncPool(client, adapter, settings)

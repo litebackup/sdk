@@ -40,12 +40,12 @@ final class SessionHooksTest extends BundleTestCase
                 'database' => [
                     'name' => 'app/main.sqlite', 'path' => $this->databasePath(), 'role' => 'origin',
                     'state' => 'syncing', 'acquired' => true, 'failover' => false, 'local_changed' => false,
-                    'synced_server' => ['version' => 0, 'state_digest' => '0000000000000000'], 'synced_cloud' => ['version' => 0],
+                    'synced_server' => ['version' => 0, 'state_digest' => '0000000000000000'], 'synced_bucket' => ['version' => 0],
                     'journal_mode' => 'wal', 'page_count' => 0, 'sync_count' => 1, 'hint_misses' => 0,
                 ],
                 'decision' => 'created',
             ], 200, ['uses' => 0]),
-            FakeDaemon::json(['path' => '/v1/session/shutdown'], ['released_count' => 1, 'failures' => $drainFailures], 200, ['uses' => 0]),
+            FakeDaemon::json(['path' => '/v1/sessions/shutdown'], ['released_count' => 1, 'failures' => $drainFailures], 200, ['uses' => 0]),
         ]);
     }
 
@@ -65,8 +65,8 @@ final class SessionHooksTest extends BundleTestCase
         self::assertSame(Command::SUCCESS, $second->getStatusCode(), $second->getDisplay());
         self::assertSame(
             [
-                '/v1/databases/acquire', '/v1/databases/acquire', '/v1/session/shutdown',
-                '/v1/databases/acquire', '/v1/databases/acquire', '/v1/session/shutdown',
+                '/v1/databases/acquire', '/v1/databases/acquire', '/v1/sessions/shutdown',
+                '/v1/databases/acquire', '/v1/databases/acquire', '/v1/sessions/shutdown',
             ],
             array_column($daemon->requests(), 'path'),
         );
@@ -95,7 +95,7 @@ final class SessionHooksTest extends BundleTestCase
         $events->dispatch(new ConsoleTerminateEvent($outer, $input, $output, 0), ConsoleEvents::TERMINATE);
 
         self::assertSame(['/v1/databases/acquire'], $afterInner);
-        self::assertSame(['/v1/databases/acquire', '/v1/session/shutdown'], array_column($daemon->requests(), 'path'));
+        self::assertSame(['/v1/databases/acquire', '/v1/sessions/shutdown'], array_column($daemon->requests(), 'path'));
     }
 
     public function testRequestsAcquireOnceAndNeverDrain(): void
@@ -135,6 +135,6 @@ final class SessionHooksTest extends BundleTestCase
 
         self::assertNotSame(Command::SUCCESS, $tester->getStatusCode());
         self::assertStringContainsString('drain incomplete: app/main.sqlite: unavailable: the server did not answer', $tester->getDisplay());
-        self::assertSame(['/v1/session/shutdown'], array_column($daemon->requests(), 'path'));
+        self::assertSame(['/v1/sessions/shutdown'], array_column($daemon->requests(), 'path'));
     }
 }

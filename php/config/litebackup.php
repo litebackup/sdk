@@ -26,7 +26,7 @@ return [
     // queue:work, finishes: sync and release every database it holds and
     // stop its daemon, which other processes may share. Never after an HTTP
     // request: run PHP-FPM under litebackup run, which drains when it stops.
-    // Leave it off under litebackup run --drain-durability cloud, whose
+    // Leave it off under litebackup run --drain-durability bucket, whose
     // drain then waits for the bucket.
     'drain_on_shutdown' => false,
 

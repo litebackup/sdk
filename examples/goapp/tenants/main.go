@@ -20,7 +20,7 @@ import (
 
 	_ "modernc.org/sqlite"
 
-	"github.com/litebackup/sdk/litebackup"
+	"github.com/litebackup/sdk/v2/litebackup"
 )
 
 const tenantDirectory = "/var/lib/app/tenants"
@@ -52,7 +52,7 @@ func createTenant(ctx context.Context, id string) error {
 func waitUntilTracked(ctx context.Context, client *litebackup.Client, name string) error {
 	deadline := time.Now().Add(2 * time.Minute)
 	for {
-		_, err := client.Database(ctx, name)
+		_, err := client.Databases.Get(ctx, name)
 		if !litebackup.IsCode(err, litebackup.CodeNotFound) || time.Now().After(deadline) {
 			return err
 		}
@@ -75,9 +75,10 @@ func main() {
 	// Idempotent: call it on every start. Add MaximumLocalDatabases only when
 	// the disk cannot hold every tenant; offloaded tenants download again on
 	// their next use.
-	if _, err := client.StartBackup(ctx, tenantDirectory+"/*.sqlite", &litebackup.StartBackupArgs{
+	_, err = client.Backups.Start(ctx, tenantDirectory+"/*.sqlite", &litebackup.StartBackupArgs{
 		Prefix: "tenants/",
-	}); err != nil {
+	})
+	if err != nil {
 		log.Fatal(err)
 	}
 	if err := createTenant(ctx, tenantID); err != nil {

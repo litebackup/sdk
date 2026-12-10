@@ -50,15 +50,15 @@ final class ReadmeTest extends DaemonTestCase
         return [
             FakeDaemon::json(['path' => '/v1/backup-rules/start'], [
                 'id' => 'rule-1', 'path' => $this->workingDirectory . '/data/app.sqlite', 'name' => 'app.sqlite',
-                'prefix' => '', 'watch' => 'inotify', 'maximum_local_databases' => 0,
+                'name_prefix' => '', 'watch' => 'inotify', 'maximum_local_databases' => 0,
                 'offload_durability' => 'server', 'offload_rollback_journal' => false, 'failover' => false,
             ], 200, ['uses' => 0]),
             FakeDaemon::json(['path' => '/v1/databases/acquire'], [
                 'database' => $database + ['acquired' => true], 'decision' => 'created',
             ], 200, ['uses' => 0, 'create_file' => $path]),
-            FakeDaemon::json(['path' => '/v1/databases/status'], $database + ['acquired' => true], 200, ['uses' => 0]),
+            FakeDaemon::json(['path' => '/v1/databases/get'], $database + ['acquired' => true], 200, ['uses' => 0]),
             FakeDaemon::json(['path' => '/v1/databases/sync'], $database + [
-                'synced_server' => ['version' => 1], 'synced_cloud' => ['version' => 1],
+                'synced_server' => ['version' => 1], 'synced_bucket' => ['version' => 1],
             ], 200, ['uses' => 0]),
             FakeDaemon::json(['path' => '/v1/databases/release'], ['database' => $database], 200, ['uses' => 0]),
         ];

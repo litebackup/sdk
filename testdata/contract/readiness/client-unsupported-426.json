@@ -1,0 +1,28 @@
+{
+  "description": "The server's client_unsupported, relayed by the daemon with 426, is unavailable with the error attached; nothing is raised.",
+  "operation": "databases.writer_ready",
+  "args": {
+    "name": "main.sqlite"
+  },
+  "request": {
+    "method": "GET",
+    "path": "/v1/databases/check-writer-readiness",
+    "query": {
+      "name": "main.sqlite"
+    }
+  },
+  "response": {
+    "status": 426,
+    "body": {
+      "code": "client_unsupported",
+      "message": "the server needs litebackup 2.1.0 or newer on this machine"
+    }
+  },
+  "expect": {
+    "ready": false,
+    "reason": "unavailable",
+    "lease_remaining": null,
+    "error": true,
+    "error_code": "client_unsupported"
+  }
+}

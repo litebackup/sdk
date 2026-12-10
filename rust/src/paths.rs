@@ -16,12 +16,15 @@ pub(crate) fn user_id() -> u32 {
     rustix::process::getuid().as_raw()
 }
 
-/// The only format of a service install this SDK reads.
-const SERVICE_FORMAT: &str = "1.12.0";
+/// The newest format of a service install this SDK reads; Litebackup 2.0.0
+/// wrote the first, 1. It is the service records' own number, not the
+/// daemon's state format, and rises only when these records change.
+const SERVICE_FORMAT: u64 = 1;
 
 /// The runtime directory and user ID a service configuration file names, or
-/// `None` when there is none. A file of any other format is refused, so a
-/// caller never reaches another socket.
+/// `None` when there is none. A file of a format before Litebackup 2.0.0's
+/// or newer than this SDK reads is refused, so a caller never reaches
+/// another socket.
 fn runtime_directory(path: &Path) -> Result<Option<(PathBuf, Option<u32>)>> {
     let text = match std::fs::read_to_string(path) {
         Ok(text) => text,
@@ -33,14 +36,28 @@ fn runtime_directory(path: &Path) -> Result<Option<(PathBuf, Option<u32>)>> {
         }
     };
     let configuration: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
-    let field = |name| configuration.get(name).and_then(serde_json::Value::as_str);
-    let (Some(SERVICE_FORMAT), Some(directory)) =
-        (field("format"), field("runtime_directory").filter(|directory| !directory.is_empty()))
-    else {
+    let not_service = || {
+        Error::invalid_argument(format!(
+            "{} is not a Litebackup 2.0.0 service configuration; start a fresh installation of Litebackup 2.0.0",
+            path.display()
+        ))
+    };
+    // The format is checked first: a newer one may change every other field.
+    let Some(service_format @ 1..) = configuration.get("format").and_then(serde_json::Value::as_u64) else {
+        return Err(not_service());
+    };
+    if service_format > SERVICE_FORMAT {
         return Err(Error::invalid_argument(format!(
-            "{} is not a {SERVICE_FORMAT} service configuration; start a fresh installation of {SERVICE_FORMAT}",
+            "{} has service format {service_format}, newer than this SDK reads ({SERVICE_FORMAT}); upgrade the SDK",
             path.display()
         )));
+    }
+    let Some(directory) = configuration
+        .get("runtime_directory")
+        .and_then(serde_json::Value::as_str)
+        .filter(|directory| !directory.is_empty())
+    else {
+        return Err(not_service());
     };
     let uid = configuration.get("uid").and_then(serde_json::Value::as_u64).and_then(|uid| u32::try_from(uid).ok());
     Ok(Some((PathBuf::from(directory), uid)))
@@ -88,13 +105,29 @@ pub(crate) fn session_socket_with(
         return Ok((name.clone(), socket(&directory)));
     }
     let home = environment.home();
+    // A relative HOME is refused, as the litebackup command refuses it.
+    if !home.is_absolute() {
+        let relative = home.display().to_string();
+        return Err(Error::invalid_argument(format!(
+            "no home directory to keep Litebackup's files in (HOME is {relative:?}); set HOME to an absolute directory"
+        )));
+    }
     if let Some((directory, _)) = runtime_directory(&home.join(".config/litebackup/service.json"))? {
         return Ok((name.clone(), socket(&directory)));
     }
-    let runtime_root = if let Some(runtime) = environment.non_empty("XDG_RUNTIME_DIR") {
+    // A relative XDG_RUNTIME_DIR is ignored, as the litebackup command does.
+    let runtime_root = if let Some(runtime) =
+        environment.non_empty("XDG_RUNTIME_DIR").filter(|runtime| Path::new(runtime).is_absolute())
+    {
         PathBuf::from(runtime)
     } else {
         let temporary = environment.non_empty("TMPDIR").map_or_else(std::env::temp_dir, PathBuf::from);
+        if !temporary.is_absolute() {
+            let relative = temporary.display().to_string();
+            return Err(Error::invalid_argument(format!(
+                "no temporary directory for the client socket (TMPDIR is {relative:?}); set XDG_RUNTIME_DIR or TMPDIR to an absolute directory"
+            )));
+        }
         let root = temporary.join(format!("litebackup-{uid}"));
         private_runtime_directory(&root, uid)?;
         root
@@ -153,11 +186,10 @@ mod tests {
     fn service_files_hold_the_session_socket() {
         let (directory, system, service) = service_files();
         let environment = Environment::from_variables([("HOME", directory.path())]);
-        std::fs::write(&service, r#"{"format":"1.12.0","runtime_directory":"/var/run/litebackup-user"}"#)
-            .expect("write");
+        std::fs::write(&service, r#"{"format":1,"runtime_directory":"/var/run/litebackup-user"}"#).expect("write");
         let resolved = session_socket_with(Some("web"), &environment, &system).expect("user service");
         assert_eq!(resolved.1, PathBuf::from("/var/run/litebackup-user/web/client.sock"));
-        let content = format!(r#"{{"format":"1.12.0","uid":{},"runtime_directory":"/run/litebackup"}}"#, user_id());
+        let content = format!(r#"{{"format":1,"uid":{},"runtime_directory":"/run/litebackup"}}"#, user_id());
         std::fs::write(&system, content).expect("write");
         let resolved = session_socket_with(Some("web"), &environment, &system).expect("system service");
         assert_eq!(resolved.1, PathBuf::from("/run/litebackup/web/client.sock"));
@@ -172,14 +204,28 @@ mod tests {
             for content in [
                 r#"{"runtime_directory":"/run/litebackup"}"#,
                 r#"{"format":"1.10.0","uid":0,"runtime_directory":"/run/litebackup"}"#,
-                r#"{"format":"1.12.0"}"#,
+                r#"{"format":"1.12.0","runtime_directory":"/run/litebackup"}"#,
+                r#"{"format":1.5,"runtime_directory":"/run/litebackup"}"#,
+                r#"{"format":1}"#,
                 "not JSON",
             ] {
                 std::fs::write(path, content).expect("write");
                 let error = session_socket_with(None, &environment, &system).expect_err(content);
-                assert_eq!(error.code(), "invalid_argument");
-                assert!(error.message().contains("start a fresh installation of 1.12.0"), "{error}");
+                assert_eq!(error.code().as_str(), "invalid_argument");
+                assert!(error.message().contains("start a fresh installation of Litebackup 2.0.0"), "{error}");
             }
+            for content in [
+                r#"{"format":2,"uid":0,"runtime_directory":"/run/litebackup"}"#,
+                r#"{"format":2,"runtime_directory":{"default":"/run/litebackup"}}"#,
+                r#"{"format":2,"runtime_directories":["/run/litebackup"]}"#,
+            ] {
+                std::fs::write(path, content).expect("write");
+                let error = session_socket_with(None, &environment, &system).expect_err(content);
+                assert!(error.message().contains("upgrade the SDK"), "{error}");
+            }
+            std::fs::write(path, r#"{"format":1,"uid":0,"runtime_directory":"/run/litebackup","future":true}"#)
+                .expect("write");
+            session_socket_with(None, &environment, &system).expect("an optional field is ignored");
             std::fs::remove_file(path).expect("remove");
         }
     }
@@ -189,5 +235,19 @@ mod tests {
         let environment = Environment::from_variables([("XDG_RUNTIME_DIR", "/run/user/7"), ("HOME", "/nonexistent")]);
         let resolved = session_socket_with(Some("work"), &environment, Path::new("/nonexistent/client.json"));
         assert_eq!(resolved.ok(), Some(("work".to_owned(), PathBuf::from("/run/user/7/litebackup/work/client.sock"))));
+    }
+
+    #[test]
+    fn a_relative_home_or_temporary_directory_is_denied() {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let system = directory.path().join("client.json");
+        let relative_home =
+            Environment::from_variables([("HOME", Path::new("user")), ("XDG_RUNTIME_DIR", directory.path())]);
+        let error = session_socket_with(None, &relative_home, &system).expect_err("a relative HOME");
+        assert!(error.message().contains("set HOME to an absolute directory"), "{error}");
+        let relative_temporary =
+            Environment::from_variables([("HOME", directory.path()), ("TMPDIR", Path::new("tmp"))]);
+        let error = session_socket_with(None, &relative_temporary, &system).expect_err("a relative TMPDIR");
+        assert!(error.message().contains("set XDG_RUNTIME_DIR or TMPDIR"), "{error}");
     }
 }

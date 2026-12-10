@@ -1,0 +1,28 @@
+{
+  "description": "A 503 unavailable answer, as from a paused daemon, is unavailable with the error attached; nothing is raised.",
+  "operation": "databases.writer_ready",
+  "args": {
+    "name": "main.sqlite"
+  },
+  "request": {
+    "method": "GET",
+    "path": "/v1/databases/check-writer-readiness",
+    "query": {
+      "name": "main.sqlite"
+    }
+  },
+  "response": {
+    "status": 503,
+    "body": {
+      "code": "unavailable",
+      "message": "the client is paused until it reaches its server"
+    }
+  },
+  "expect": {
+    "ready": false,
+    "reason": "unavailable",
+    "lease_remaining": null,
+    "error": true,
+    "error_code": "unavailable"
+  }
+}

@@ -18,7 +18,7 @@
         "state_digest": "0000000000000003",
         "time": null
       },
-      "synced_cloud": {
+      "synced_bucket": {
         "version": 3,
         "archived": null
       },
@@ -68,7 +68,7 @@
       "state_digest": "0000000000000003",
       "time": null
     },
-    "synced_cloud": {
+    "synced_bucket": {
       "version": 3,
       "archived": null
     },

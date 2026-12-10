@@ -17,7 +17,7 @@ module Litebackup
           authority_end = rest.index(%r{[/?#]}, 2) || rest.length
           authority = rest[2...authority_end]
           unless ["", "localhost"].include?(authority)
-            raise Litebackup.invalid_argument(
+            raise Internal.invalid_argument(
               "SQLite opens only local files, and #{uri.inspect} names host #{authority.inspect}"
             )
           end
@@ -30,7 +30,7 @@ module Litebackup
             decode(text.to_s)
           end
         end
-        raise Litebackup.invalid_argument(NO_FILE) if pairs.include?(%w[mode memory]) || pairs.include?(%w[vfs memdb])
+        raise Internal.invalid_argument(NO_FILE) if pairs.include?(%w[mode memory]) || pairs.include?(%w[vfs memdb])
 
         plain_file(decode(encoded_path.to_s), base)
       end
@@ -42,9 +42,9 @@ module Litebackup
 
       # The absolute file a plain SQLite filename opens; "" and ":memory:" open none.
       def plain_file(filename, base = Dir.pwd)
-        raise Litebackup.invalid_argument(NO_FILE) if ["", ":memory:"].include?(filename)
+        raise Internal.invalid_argument(NO_FILE) if ["", ":memory:"].include?(filename)
 
-        Wire.absolute_path(filename.start_with?("/") ? filename : File.join(base, filename))
+        Internal::Wire.absolute_path(filename.start_with?("/") ? filename : File.join(base, filename))
       end
 
       # The file of a SQLite filename or file: URI.
@@ -60,21 +60,22 @@ module Litebackup
 
           file = seq_name_file[2]
           unless file.is_a?(String) && !file.empty?
-            raise Litebackup.invalid_argument(
+            raise Internal.invalid_argument(
               "the database #{schema.inspect} is in memory or temporary and has no file to back up"
             )
           end
 
           return file
         end
-        raise Litebackup.invalid_argument("no attached database named #{schema.inspect}")
+        raise Internal.invalid_argument("no attached database named #{schema.inspect}")
       end
 
       # Raises not_found unless something is at path: a pool's adapter opens existing databases only.
       def require_existing_file(path)
         return if File.exist?(path)
 
-        raise Error.new(ErrorCode::NOT_FOUND, "#{path} does not exist; the adapter opens existing databases only")
+        raise Internal.error(ErrorCode::NOT_FOUND,
+                             "#{path} does not exist; the adapter opens existing databases only")
       end
     end
   end

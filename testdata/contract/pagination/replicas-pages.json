@@ -18,7 +18,7 @@
           "prefixes": [
             {
               "id": "01a1-prefix",
-              "prefix": "tenants",
+              "name_prefix": "tenants",
               "directory": "/var/lib/app/replicas",
               "write_protection": "lock",
               "database_count": 1
@@ -37,7 +37,7 @@
                 "version": 3,
                 "state_digest": "1234567890abcdef"
               },
-              "synced_cloud": {
+              "synced_bucket": {
                 "version": 2
               },
               "journal_mode": "wal",
@@ -76,7 +76,7 @@
                 "version": 3,
                 "state_digest": "1234567890abcdef"
               },
-              "synced_cloud": {
+              "synced_bucket": {
                 "version": 2
               },
               "journal_mode": "wal",

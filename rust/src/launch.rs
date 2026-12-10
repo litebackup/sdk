@@ -27,7 +27,7 @@ async fn socket_listening(socket_path: &Path) -> bool {
 /// JSON: `drain_required` when the launch refused a new credential for a
 /// client that has write locks, and `launch_failed` otherwise, with the whole
 /// output when the command reported no error as JSON.
-pub(crate) fn launch_denial(output: &str) -> (&'static str, String) {
+pub(crate) fn launch_denial(output: &str) -> (ErrorCode, String) {
     let mut denial = None;
     for line in output.lines() {
         let Ok(serde_json::Value::Object(diagnostic)) = serde_json::from_str::<serde_json::Value>(line) else {
@@ -43,11 +43,14 @@ pub(crate) fn launch_denial(output: &str) -> (&'static str, String) {
         ) else {
             continue;
         };
-        let denial_code =
-            if code == ErrorCode::DRAIN_REQUIRED { ErrorCode::DRAIN_REQUIRED } else { ErrorCode::LAUNCH_FAILED };
+        let denial_code = if ErrorCode::from(code) == ErrorCode::DrainRequired {
+            ErrorCode::DrainRequired
+        } else {
+            ErrorCode::LaunchFailed
+        };
         denial = Some((denial_code, message.to_owned()));
     }
-    denial.unwrap_or_else(|| (ErrorCode::LAUNCH_FAILED, output.trim().to_owned()))
+    denial.unwrap_or_else(|| (ErrorCode::LaunchFailed, output.trim().to_owned()))
 }
 
 fn launch_failed(output: &str, cause: &str) -> Error {
@@ -111,7 +114,7 @@ mod tests {
     fn the_last_reported_error_is_the_denial() {
         let output = "{\"event\":\"warning\",\"code\":\"x\",\"message\":\"a warning\"}\n\
                       {\"code\":\"drain_required\",\"message\":\"drain first\"}\n";
-        assert_eq!(launch_denial(output), (ErrorCode::DRAIN_REQUIRED, "drain first".to_owned()));
-        assert_eq!(launch_denial("  plain text\n"), (ErrorCode::LAUNCH_FAILED, "plain text".to_owned()));
+        assert_eq!(launch_denial(output), (ErrorCode::DrainRequired, "drain first".to_owned()));
+        assert_eq!(launch_denial("  plain text\n"), (ErrorCode::LaunchFailed, "plain text".to_owned()));
     }
 }

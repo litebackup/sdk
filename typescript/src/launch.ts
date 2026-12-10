@@ -5,7 +5,8 @@ import { createConnection } from "node:net";
 import { homedir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 
-import { ErrorCode, LitebackupError } from "./types.js";
+import { ErrorCode } from "./closed-sets.js";
+import { LitebackupError } from "./errors.js";
 
 /** Overrides the litebackup binary the SDK starts. */
 export const binaryPathEnvironment = "LITEBACKUP_PATH";

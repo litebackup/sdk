@@ -34,6 +34,19 @@ pub struct Answer {
     pub hang_up: bool,
     /// Extra response headers.
     pub headers: Vec<(String, String)>,
+    /// The Litebackup-Client-Version this answer carries.
+    pub client_version: AnswerVersion,
+}
+
+/// The Litebackup-Client-Version one answer carries.
+#[derive(Clone, Debug)]
+pub enum AnswerVersion {
+    /// The daemon's own version.
+    Daemon,
+    /// This version instead of the daemon's.
+    Reported(String),
+    /// No version header at all.
+    Omitted,
 }
 
 impl Answer {
@@ -54,6 +67,7 @@ impl Answer {
             delay: Duration::ZERO,
             hang_up: false,
             headers: Vec::new(),
+            client_version: AnswerVersion::Daemon,
         }
     }
 
@@ -86,6 +100,14 @@ impl Answer {
         self
     }
 
+    /// Answers with this Litebackup-Client-Version, or without one for
+    /// none, instead of the daemon's.
+    pub fn client_version(mut self, version: Option<&str>) -> Self {
+        self.client_version =
+            version.map_or(AnswerVersion::Omitted, |version| AnswerVersion::Reported(version.to_owned()));
+        self
+    }
+
     pub fn hang_up(mut self) -> Self {
         self.hang_up = true;
         self
@@ -110,7 +132,7 @@ pub struct Received {
 impl Received {
     /// Whether this is the connect probe every client sends first.
     pub fn probe(&self) -> bool {
-        self.path == "/v1/status/show"
+        self.path == "/v1/status/get"
             && self.query.len() == 1
             && self.query.get("limit").map(String::as_str) == Some("1")
     }
@@ -243,7 +265,7 @@ async fn answer(state: Arc<Mutex<DaemonState>>, connection: usize, request: Requ
         state.received.push(received.clone());
         let client_version = state.client_version.clone();
         let scripted = if received.probe() {
-            Some(Answer::json("/v1/status/show", &serde_json::json!({"session": "default", "databases": []})))
+            Some(Answer::json("/v1/status/get", &serde_json::json!({"session": "default", "databases": []})))
         } else {
             state
                 .answers
@@ -277,7 +299,12 @@ async fn answer(state: Arc<Mutex<DaemonState>>, connection: usize, request: Requ
     for (name, value) in &scripted.headers {
         response = response.header(name, value);
     }
-    if let Some(version) = client_version {
+    let version = match scripted.client_version.clone() {
+        AnswerVersion::Daemon => client_version,
+        AnswerVersion::Reported(version) => Some(version),
+        AnswerVersion::Omitted => None,
+    };
+    if let Some(version) = version {
         response = response.header("litebackup-client-version", version);
     }
     Ok(response.body(Full::new(Bytes::from(scripted.body))).expect("a response"))

@@ -38,7 +38,7 @@ from pathlib import Path
 
 PROJECT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT / "src"))
-from litebackup.release import SignatureError, find_release  # noqa: E402
+from litebackup._release import SignatureError, find_release  # noqa: E402
 
 PLATFORMS = PROJECT.parent / "testdata" / "contract" / "binary" / "platforms.json"
 ELF_MACHINES = {"x86_64": 62, "aarch64": 183}

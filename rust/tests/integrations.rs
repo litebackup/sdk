@@ -13,7 +13,7 @@ use std::time::Duration;
 use litebackup::integrations::rusqlite::RusqliteAdapter;
 use litebackup::integrations::sqlx::SqlxAdapter;
 use litebackup::startup::{self, DatabaseBackup, StartupOptions, register_backups};
-use litebackup::{Adapter, BackupOptions, ErrorCode, LeaseOptions, PoolOptions};
+use litebackup::{Adapter, ErrorCode, LeaseOptions, PoolOptions, StartBackupOptions};
 use serde_json::json;
 use support::{Answer, FakeDaemon, client_to};
 
@@ -155,7 +155,7 @@ async fn pools_lease_through_both_adapters() {
 }
 
 fn saved_rule(path: &Path) -> serde_json::Value {
-    json!({"id": "01a1-rule", "path": path, "name": "main.sqlite", "prefix": "", "watch": "inotify",
+    json!({"id": "01a1-rule", "path": path, "name": "main.sqlite", "name_prefix": "", "watch": "inotify",
            "maximum_local_databases": 0, "offload_durability": "server", "offload_rollback_journal": false,
            "failover": false})
 }
@@ -166,7 +166,7 @@ async fn startup_creates_a_missing_database_and_starts_its_backup() {
     let path = directory.path().join("main.sqlite");
     let daemon = FakeDaemon::start(vec![Answer::json("/v1/backup-rules/start", &saved_rule(&path))]);
     let client = client_to(&daemon).await;
-    let backup = DatabaseBackup::new(&path).options(BackupOptions::default().name("main.sqlite"));
+    let backup = DatabaseBackup::new(&path).options(StartBackupOptions::default().name("main.sqlite"));
     let rules = register_backups(&client, &[backup]).await.unwrap();
     assert_eq!(rules.len(), 1);
     assert_eq!(rules[0].id, "01a1-rule");
@@ -184,15 +184,15 @@ async fn startup_denies_memory_databases_missing_directories_and_changed_rules()
     let daemon = FakeDaemon::start(vec![Answer::status("/v1/backup-rules/start", 409, &exists)]);
     let client = client_to(&daemon).await;
     let memory = register_backups(&client, &[DatabaseBackup::new(":memory:")]).await.expect_err("a memory database");
-    assert_eq!(memory.code(), ErrorCode::INVALID_ARGUMENT);
+    assert_eq!(memory.code(), &ErrorCode::InvalidArgument);
     let nowhere = directory.path().join("missing/main.sqlite");
     let missing = register_backups(&client, &[DatabaseBackup::new(&nowhere)]).await.expect_err("no directory");
-    assert_eq!(missing.code(), ErrorCode::INVALID_ARGUMENT);
+    assert_eq!(missing.code(), &ErrorCode::InvalidArgument);
     assert!(daemon.requests().is_empty());
     let changed = register_backups(&client, &[DatabaseBackup::new(&path)]).await.expect_err("changed settings");
-    assert_eq!((changed.code(), changed.status()), (ErrorCode::RULE_EXISTS, 409));
+    assert_eq!((changed.code(), changed.status()), (&ErrorCode::RuleExists, 409));
     assert!(changed.message().contains(&path.display().to_string()), "{changed}");
-    assert_eq!(changed.attributes()["rule"]["id"], "01a1-rule");
+    assert_eq!(changed.rule().map(|rule| rule.id.as_str()), Some("01a1-rule"));
 }
 
 #[tokio::test]
@@ -208,7 +208,7 @@ async fn start_acquires_before_it_registers_backups() {
     ]);
     let client = client_to(&daemon).await;
     let options = StartupOptions::default()
-        .backups([DatabaseBackup::new(&backed_up).options(BackupOptions::default().name("main.sqlite"))])
+        .backups([DatabaseBackup::new(&backed_up).options(StartBackupOptions::default().name("main.sqlite"))])
         .acquire([("jobs.sqlite", &acquired)]);
     let rules = startup::start(&client, &options).await.unwrap();
     assert_eq!(rules.len(), 1);
@@ -224,7 +224,7 @@ async fn start_denies_a_path_both_acquired_and_backed_up() {
     let client = client_to(&daemon).await;
     let options = StartupOptions::default().backups([DatabaseBackup::new(&path)]).acquire([("main.sqlite", &path)]);
     let error = startup::start(&client, &options).await.expect_err("a path both acquired and backed up");
-    assert_eq!(error.code(), ErrorCode::INVALID_ARGUMENT);
+    assert_eq!(error.code(), &ErrorCode::InvalidArgument);
     assert!(daemon.requests().is_empty(), "{:?}", daemon.requests());
 }
 
@@ -239,7 +239,7 @@ async fn start_denies_a_database_it_did_not_acquire() {
         .backups([DatabaseBackup::new(directory.path().join("other.sqlite"))])
         .acquire([("main.sqlite", &path), ("jobs.sqlite", &directory.path().join("jobs.sqlite"))]);
     let error = startup::start(&client, &options).await.expect_err("a database start did not acquire");
-    assert_eq!(error.code(), ErrorCode::INVALID_ARGUMENT);
+    assert_eq!(error.code(), &ErrorCode::InvalidArgument);
     assert!(error.message().contains("main.sqlite"), "{error}");
     let paths: Vec<String> = daemon.requests().into_iter().map(|request| request.path).collect();
     assert_eq!(paths, ["/v1/databases/acquire"]);

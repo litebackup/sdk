@@ -4,12 +4,10 @@
 # lane on the PHP versions its php-versions file lists.
 #
 # Usage: tests/frameworks/test-framework FRAMEWORK
-set -o errexit
-set -o nounset
-set -o pipefail
+set -o errexit -o nounset -o pipefail
 
 FRAMEWORK="${1:?name a lane, such as laravel-12}"
-FRAMEWORK_DIRECTORY="$(cd "$(dirname "${0}")/${FRAMEWORK}" && pwd)"
+FRAMEWORK_DIRECTORY="$(cd "$(dirname "$0")/${FRAMEWORK}" && pwd)"
 cd "${FRAMEWORK_DIRECTORY}"
 echo "lane ${FRAMEWORK}"
 composer install --no-interaction --no-progress --quiet

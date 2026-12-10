@@ -5,7 +5,7 @@
  */
 import type { DatabaseSync } from "node:sqlite";
 
-import { LitebackupError } from "./types.js";
+import { LitebackupError } from "./errors.js";
 
 /** Options for databasePath. */
 export interface DatabasePathOptions {

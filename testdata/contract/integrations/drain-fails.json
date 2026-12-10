@@ -8,7 +8,7 @@
     {
       "request": {
         "method": "POST",
-        "path": "/v1/session/shutdown",
+        "path": "/v1/sessions/shutdown",
         "query": {},
         "body": {}
       },

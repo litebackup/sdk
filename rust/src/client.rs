@@ -11,7 +11,7 @@ use crate::credential::{API_KEY_ENVIRONMENT, credential_type};
 use crate::environment::Environment;
 use crate::error::{Error, ErrorCode, Result};
 use crate::failover::Failovers;
-use crate::groups::{Backups, Databases, Events, Replicas, Rules, Session};
+use crate::groups::{Backups, Databases, Events, Replicas, Session};
 use crate::launch::launch_daemon;
 use crate::paths::session_socket;
 use crate::transport::{Answer, Transport, TransportFailure};
@@ -108,6 +108,7 @@ impl ClientBuilder {
     /// could not be started, and `connection_failed` when nothing answers.
     #[cfg_attr(feature = "tracing", tracing::instrument(name = "litebackup.connect", skip_all))]
     pub async fn connect(self) -> Result<Client> {
+        tokio::runtime::Handle::try_current().map_err(|_| Error::no_runtime())?;
         let environment = self.environment.unwrap_or_else(Environment::current);
         // Child commands get the option itself when there is one, so an
         // empty option clears an inherited LITEBACKUP_API_KEY.
@@ -153,17 +154,17 @@ impl ClientBuilder {
             shared: Arc::new(ClientShared {
                 transport: Transport::new(&settings.socket_path),
                 settings,
-                client_version: Mutex::new(String::new()),
+                daemon_version: Mutex::new(String::new()),
                 lifetime: CancellationToken::new(),
                 owner_pid: std::process::id(),
             }),
         };
-        let probe = Call::get("/v1/status/show", vec![("limit", "1".to_owned())]);
+        let probe = Call::get("/v1/status/get", vec![("limit", "1".to_owned())]);
         let answer = client.exchange(&probe).await?;
+        wire::check_daemon_version(&answer.daemon_version, client.session_name(), false)?;
         if answer.status != 200 {
             return Err(wire::response_error(answer.status, answer.request_id.as_deref(), &answer.body));
         }
-        wire::check_daemon_version(&client.client_version(), client.session_name())?;
         Ok(client)
     }
 }
@@ -190,7 +191,7 @@ pub(crate) struct Settings {
 /// let client = litebackup::Client::builder().connect().await?;
 /// client
 ///     .backups()
-///     .start("/var/lib/app/main.sqlite", litebackup::BackupOptions::default())
+///     .start("/var/lib/app/main.sqlite", litebackup::StartBackupOptions::default())
 ///     .await?;
 /// client.close();
 /// # Ok(())
@@ -209,7 +210,7 @@ pub struct Client {
 struct ClientShared {
     settings: Settings,
     transport: Transport,
-    client_version: Mutex<String>,
+    daemon_version: Mutex<String>,
     /// Cancelled by close, which ends calls in flight.
     lifetime: CancellationToken,
     owner_pid: u32,
@@ -247,8 +248,8 @@ impl Client {
 
     /// The daemon's version, from its last answer.
     #[must_use]
-    pub fn client_version(&self) -> String {
-        self.shared.client_version.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    pub fn daemon_version(&self) -> String {
+        self.shared.daemon_version.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
 
     /// Whether [`close`](Self::close) ran.
@@ -271,12 +272,6 @@ impl Client {
     #[must_use]
     pub fn backups(&self) -> Backups<'_> {
         Backups::new(self)
-    }
-
-    /// The backup and failover rules on this machine.
-    #[must_use]
-    pub fn rules(&self) -> Rules<'_> {
-        Rules::new(self)
     }
 
     /// Databases: status, versions, restores, acquires, and pools.
@@ -318,8 +313,10 @@ impl Client {
         &self.shared.lifetime
     }
 
-    /// Fails with `closed` after close and `invalid_argument` in a forked child.
+    /// Fails with `closed` after close, and with `invalid_argument` in a forked
+    /// child or outside a tokio runtime.
     pub(crate) fn check_open(&self) -> Result<()> {
+        tokio::runtime::Handle::try_current().map_err(|_| Error::no_runtime())?;
         if self.is_closed() {
             return Err(Error::closed());
         }
@@ -333,9 +330,22 @@ impl Client {
         Ok(())
     }
 
-    /// Sends a call and decodes its answer.
+    /// Waits, ending with `closed` once the client closes.
+    pub(crate) async fn sleep(&self, duration: std::time::Duration) -> Result<()> {
+        self.check_open()?;
+        tokio::select! {
+            () = self.shared.lifetime.cancelled() => Err(Error::closed()),
+            () = tokio::time::sleep(duration) => Ok(()),
+        }
+    }
+
+    /// Sends a call and decodes its answer. Every answer's daemon version is
+    /// checked first, so a daemon replaced by an older one after connecting
+    /// is refused before its answer is decoded or reported as a success; the
+    /// request was already sent, so the older daemon may have acted on it.
     pub(crate) async fn call<T: DeserializeOwned>(&self, call: Call) -> Result<T> {
         let answer = self.exchange(&call).await?;
+        wire::check_daemon_version(&answer.daemon_version, self.session_name(), true)?;
         if answer.status != 200 {
             return Err(wire::response_error(answer.status, answer.request_id.as_deref(), &answer.body));
         }
@@ -353,7 +363,7 @@ impl Client {
             let answer = match call.deadline() {
                 Some(deadline) => tokio::time::timeout(deadline, request).await.map_err(|_| {
                     Error::new(
-                        ErrorCode::TIMEOUT,
+                        ErrorCode::Timeout,
                         "the daemon did not answer within the call's timeout; it may still finish the operation",
                     )
                 })?,
@@ -361,10 +371,10 @@ impl Client {
             };
             answer.map_err(|failure| match failure {
                 TransportFailure::Connection { message, source } => {
-                    Error::new(ErrorCode::CONNECTION_FAILED, message).with_source(source)
+                    Error::new(ErrorCode::ConnectionFailed, message).with_source(source)
                 }
                 TransportFailure::TooLarge => {
-                    Error::new(ErrorCode::INVALID_RESPONSE, "the daemon's answer is too large")
+                    Error::new(ErrorCode::InvalidResponse, "the daemon's answer is too large")
                 }
             })
         };
@@ -373,7 +383,7 @@ impl Client {
             () = self.shared.lifetime.cancelled() => return Err(Error::closed()),
             answer = within_deadline => answer?,
         };
-        self.shared.client_version.lock().unwrap_or_else(PoisonError::into_inner).clone_from(&answer.client_version);
+        self.shared.daemon_version.lock().unwrap_or_else(PoisonError::into_inner).clone_from(&answer.daemon_version);
         Ok(answer)
     }
 }

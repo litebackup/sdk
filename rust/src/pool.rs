@@ -7,14 +7,15 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
-use serde_json::{Map, Value};
 use tokio::sync::{Mutex as TurnLock, Notify};
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use crate::adapter::{Adapter, CloseError};
+use crate::cancellation::Cancellation;
 use crate::client::Client;
-use crate::error::{BoxError, Error, ErrorCode, LeaseCleanupError, LeaseCleanupStep, Result};
+use crate::error::{BoxError, Error, ErrorCode, LeaseCleanup, LeaseCleanupStep, Result};
+use crate::groups::SyncOptions;
 use crate::models::{BackupRule, DatabaseState, Durability, Role};
 use crate::options::option_setters;
 use crate::{AcquireOptions, ReleaseOptions, wire};
@@ -30,9 +31,6 @@ pub const DEFAULT_IDLE_RELEASE: Duration = Duration::from_secs(60);
 /// stays open unused before the pool closes it, so the rule can offload it,
 /// unless [`PoolOptions::idle_close`] sets it.
 pub const DEFAULT_OFFLOAD_IDLE_CLOSE: Duration = Duration::from_secs(120);
-/// How often a lease with cloud durability asks whether the bucket holds its
-/// version yet.
-const CLOUD_DURABILITY_POLL: Duration = Duration::from_secs(1);
 /// How often a pool looks for idle databases.
 const POOL_CHECK_INTERVAL: Duration = Duration::from_secs(15);
 /// The journal mode the daemon reports for a rollback-journal database.
@@ -98,11 +96,11 @@ pub struct LeaseOptions {
     /// unset.
     pub path: Option<PathBuf>,
     /// Skips creating `path` and acquires with
-    /// [`existing`](crate::AcquireOptions::existing), so a database neither
+    /// [`require_existing`](crate::AcquireOptions::require_existing), so a database neither
     /// the server nor this machine has fails with `not_found`.
     pub require_existing: bool,
     /// Makes the call return only once the server, or the bucket with
-    /// [`Durability::CLOUD`], holds the version its work committed, without
+    /// [`Durability::Bucket`], holds the version its work committed, without
     /// releasing. The release that ends the lease waits for the same
     /// durability, the server when unset.
     pub durability: Option<Durability>,
@@ -113,7 +111,7 @@ pub struct LeaseOptions {
     /// lock; unset fails at once with `lock_unavailable`.
     pub lock_timeout: Option<Duration>,
     /// Bounds downloading the head.
-    pub acquire_timeout: Option<Duration>,
+    pub timeout: Option<Duration>,
     /// Checkpoints on release and VACUUMs past the freelist threshold.
     pub maintenance: bool,
     /// Cancels the call's waits: cancelled before the lease starts, it sends
@@ -121,7 +119,7 @@ pub struct LeaseOptions {
     /// `cancelled` even when the work succeeded, and keeps the lease without
     /// offload. Dropping the lease's future cancels it the same way, without
     /// the error.
-    pub cancellation: Option<CancellationToken>,
+    pub cancellation: Option<Cancellation>,
 }
 
 option_setters!(LeaseOptions {
@@ -130,9 +128,9 @@ option_setters!(LeaseOptions {
     durability: Durability => Some(durability),
     offload: bool => offload,
     lock_timeout: Duration => Some(lock_timeout),
-    acquire_timeout: Duration => Some(acquire_timeout),
+    timeout: Duration => Some(timeout),
     maintenance: bool => maintenance,
-    cancellation: CancellationToken => Some(cancellation),
+    cancellation: Cancellation => Some(cancellation),
 });
 
 /// Why a [`Pool::lease`] failed.
@@ -161,7 +159,7 @@ impl<E> LeaseError<E> {
     /// The Litebackup error's code, or `None` for the work's or the
     /// adapter's own error.
     #[must_use]
-    pub fn code(&self) -> Option<&str> {
+    pub fn code(&self) -> Option<&ErrorCode> {
         match self {
             Self::Litebackup(error) => Some(error.code()),
             Self::Work(_) | Self::Open { .. } => None,
@@ -200,7 +198,8 @@ impl<E: std::error::Error + 'static> std::error::Error for LeaseError<E> {
 
 /// The failures of [`Pool::close`], each a `lease_cleanup_failed` [`Error`]
 /// whose [`lease_cleanup`](Error::lease_cleanup) names a database that
-/// stays as it was.
+/// stays as it was, or one `closed` error when the runtime shut down before
+/// the cleanup finished.
 #[derive(Debug)]
 #[non_exhaustive]
 pub struct PoolCloseError {
@@ -363,6 +362,9 @@ struct PoolShared<A: Adapter> {
     calls_ended: Notify,
     /// Stops the idle checks.
     stop: CancellationToken,
+    /// The runtime the pool was made on, which runs its idle checks, and its
+    /// other tasks when a call is polled outside a tokio runtime.
+    runtime: tokio::runtime::Handle,
     owner_pid: u32,
 }
 
@@ -420,7 +422,7 @@ impl<A: Adapter> Drop for PoolCall<A> {
 /// Waits for an open the pool started, unless the token is cancelled first;
 /// a cancelled wait leaves the open for cleanup.
 async fn finish_open_unless_cancelled<C: Send + 'static>(
-    token: Option<&CancellationToken>,
+    token: Option<&Cancellation>,
     state: &mut EntryState<C>,
 ) -> Result<Result<(), BoxError>> {
     match token {
@@ -454,16 +456,31 @@ async fn finish_open<C: Send + 'static>(state: &mut EntryState<C>) -> Result<(),
     }
 }
 
+/// The result of a cleanup task: a panic in it resumes in the caller, and a
+/// task the runtime cancelled as it shut down is `closed`, with the cleanup
+/// unfinished.
+fn cleanup_result<T>(joined: Result<T, tokio::task::JoinError>) -> Result<T> {
+    match joined {
+        Ok(value) => Ok(value),
+        Err(failure) if failure.is_panic() => std::panic::resume_unwind(failure.into_panic()),
+        Err(_) => Err(Error::new(
+            ErrorCode::Closed,
+            "the runtime running the pool's cleanup shut down before it finished; \
+             a database it did not release stays acquired by this machine",
+        )),
+    }
+}
+
 /// Locks a std mutex; a panic while it was held leaves only bookkeeping.
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Checks a durability a lease waits for: server or cloud.
+/// Checks a durability a lease waits for: server or bucket.
 fn checked_lease_durability(durability: Option<&Durability>) -> Result<()> {
     match durability {
-        Some(durability) if *durability != Durability::SERVER && *durability != Durability::CLOUD => {
-            Err(Error::invalid_argument("a lease's durability must be server or cloud"))
+        Some(durability) if *durability != Durability::Server && *durability != Durability::Bucket => {
+            Err(Error::invalid_argument("a lease's durability must be server or bucket"))
         }
         _ => Ok(()),
     }
@@ -472,16 +489,16 @@ fn checked_lease_durability(durability: Option<&Durability>) -> Result<()> {
 /// The error of a call that found no connection after opening one, which
 /// opening rules out.
 fn missing_connection(name: &str) -> Error {
-    Error::new(ErrorCode::INVALID_RESPONSE, format!("{name} has no open connection after it was opened"))
+    Error::new(ErrorCode::InvalidResponse, format!("{name} has no open connection after it was opened"))
 }
 
 fn cancelled(message: &str) -> Error {
-    Error::new(ErrorCode::CANCELLED, message)
+    Error::new(ErrorCode::Cancelled, message)
 }
 
 /// Waits for a call unless the token is cancelled first.
 async fn unless_cancelled<T>(
-    token: Option<&CancellationToken>,
+    token: Option<&Cancellation>,
     message: &str,
     call: impl Future<Output = Result<T>>,
 ) -> Result<T> {
@@ -500,8 +517,7 @@ impl<A: Adapter> Pool<A> {
         if options.cleanup_timeout.is_some_and(|timeout| timeout.is_zero()) {
             return Err(Error::invalid_argument("a pool's cleanup timeout must be positive"));
         }
-        let runtime = tokio::runtime::Handle::try_current()
-            .map_err(|_| Error::invalid_argument("a pool runs on a tokio runtime; make it inside one"))?;
+        let runtime = tokio::runtime::Handle::try_current().map_err(|_| Error::no_runtime())?;
         let settings = PoolSettings {
             idle_close: options.idle_close.filter(|idle_close| !idle_close.is_zero()),
             idle_release: match options.idle_release {
@@ -522,6 +538,7 @@ impl<A: Adapter> Pool<A> {
             running: AtomicUsize::new(0),
             calls_ended: Notify::new(),
             stop: CancellationToken::new(),
+            runtime: runtime.clone(),
             owner_pid: std::process::id(),
         });
         runtime.spawn(check_idle_databases(Arc::downgrade(&shared), shared.stop.clone()));
@@ -556,7 +573,7 @@ impl<A: Adapter> Pool<A> {
         let pool = &self.shared;
         checked_lease_durability(options.durability.as_ref())?;
         let token = options.cancellation.as_ref();
-        if token.is_some_and(CancellationToken::is_cancelled) {
+        if token.is_some_and(Cancellation::is_cancelled) {
             return Err(cancelled("the lease was cancelled before it started").into());
         }
         let call = pool.join(name)?;
@@ -584,7 +601,7 @@ impl<A: Adapter> Pool<A> {
         } else {
             pool.acquire_lease(&call.entry.name, &mut state, &options).await?;
         }
-        if token.is_some_and(CancellationToken::is_cancelled) {
+        if token.is_some_and(Cancellation::is_cancelled) {
             return Err(cancelled("the lease was cancelled before its work started").into());
         }
         let Some(connection) = state.connection.as_mut() else {
@@ -593,7 +610,7 @@ impl<A: Adapter> Pool<A> {
         let worked = work(connection).await;
         let value = match worked {
             Err(error) => return Err(LeaseError::Work(error)),
-            Ok(_) if token.is_some_and(CancellationToken::is_cancelled) => {
+            Ok(_) if token.is_some_and(Cancellation::is_cancelled) => {
                 return Err(cancelled("the lease was cancelled while its work ran").into());
             }
             Ok(value) => value,
@@ -657,14 +674,16 @@ impl<A: Adapter> Pool<A> {
 
     /// Ends the lease of a database: closes its connection and releases its
     /// write lock once the final version reaches the lease's durability,
-    /// after a running call returns. The cleanup runs to its end even when
-    /// this future is dropped.
+    /// after a running call returns. The cleanup runs in a task on the
+    /// caller's runtime, to its end even when this future is dropped, unless
+    /// the runtime shuts down first.
     ///
     /// # Errors
     ///
     /// `lease_cleanup_failed` when closing or releasing failed, with
-    /// [`Error::lease_cleanup`] naming the step, and `invalid_argument` for
-    /// a database the pool does not lease.
+    /// [`Error::lease_cleanup`] naming the step, `invalid_argument` for a
+    /// database the pool does not lease, and `closed` when the runtime shut
+    /// down before the cleanup finished.
     #[cfg_attr(feature = "tracing", tracing::instrument(name = "litebackup.release", skip_all, fields(database = name)))]
     pub async fn release(&self, name: &str) -> Result<()> {
         self.shared.deny_forked_child()?;
@@ -672,24 +691,27 @@ impl<A: Adapter> Pool<A> {
             return Err(Error::invalid_argument(format!("{name} is not leased in this pool")));
         };
         let pool = Arc::clone(&self.shared);
-        let cleanup = tokio::spawn(async move {
+        let cleanup = self.shared.task_runtime().spawn(async move {
             let mut state = entry.turn.lock().await;
             if !state.leased {
                 return Err(Error::invalid_argument(format!("{} is not leased in this pool", entry.name)));
             }
             pool.release_lease(&entry, &mut state, true).await
         });
-        cleanup.await.unwrap_or_else(|failure| std::panic::resume_unwind(failure.into_panic()))
+        cleanup_result(cleanup.await)?
     }
 
     /// Refuses new calls, waits for running ones, then releases every leased
-    /// database and closes every open one. The cleanup runs to its end even
-    /// when this future is dropped. A second close does nothing. Never call
+    /// database and closes every open one. The cleanup runs in a task on the
+    /// caller's runtime, to its end even when this future is dropped, unless
+    /// the runtime shuts down first. A second close does nothing. Never call
     /// it from inside a call, which it would wait for.
     ///
     /// # Errors
     ///
-    /// [`PoolCloseError`] with each database that stays as it was.
+    /// [`PoolCloseError`] with each database that stays as it was, or with
+    /// one `closed` error when the runtime shut down before the cleanup
+    /// finished.
     #[cfg_attr(feature = "tracing", tracing::instrument(name = "litebackup.pool_close", skip_all))]
     pub async fn close(&self) -> Result<(), PoolCloseError> {
         if let Err(error) = self.shared.deny_forked_child() {
@@ -704,8 +726,8 @@ impl<A: Adapter> Pool<A> {
         }
         self.shared.stop.cancel();
         let pool = Arc::clone(&self.shared);
-        let cleanup = tokio::spawn(async move { pool.close_entries().await });
-        let errors = cleanup.await.unwrap_or_else(|failure| std::panic::resume_unwind(failure.into_panic()));
+        let cleanup = self.shared.task_runtime().spawn(async move { pool.close_entries().await });
+        let errors = cleanup_result(cleanup.await).unwrap_or_else(|error| vec![error]);
         if errors.is_empty() { Ok(()) } else { Err(PoolCloseError { errors }) }
     }
 }
@@ -713,6 +735,13 @@ impl<A: Adapter> Pool<A> {
 impl<A: Adapter> PoolShared<A> {
     fn entries_lock(&self) -> MutexGuard<'_, PoolEntries<A::Connection>> {
         lock(&self.entries)
+    }
+
+    /// The runtime a call's own task runs on: the caller's, so a pool made on
+    /// a current-thread runtime that is no longer driven does not leave the
+    /// task waiting, or the pool's own runtime for a call polled outside one.
+    fn task_runtime(&self) -> tokio::runtime::Handle {
+        tokio::runtime::Handle::try_current().unwrap_or_else(|_| self.runtime.clone())
     }
 
     /// Fails with `invalid_argument` in a forked child, before anything
@@ -735,7 +764,7 @@ impl<A: Adapter> PoolShared<A> {
         self.deny_forked_child()?;
         let mut entries = self.entries_lock();
         if entries.closed {
-            return Err(Error::new(ErrorCode::CLOSED, "the pool is closed"));
+            return Err(Error::new(ErrorCode::Closed, "the pool is closed"));
         }
         let entry = Arc::clone(entries.named.entry(name.to_owned()).or_insert_with(|| {
             Arc::new(Entry {
@@ -775,9 +804,9 @@ impl<A: Adapter> PoolShared<A> {
             path: path.map(Path::to_path_buf),
             maintenance: options.maintenance,
             machine_label: self.settings.machine_label.clone(),
-            timeout: options.acquire_timeout,
+            timeout: options.timeout,
             lock_timeout: options.lock_timeout,
-            existing: options.require_existing,
+            require_existing: options.require_existing,
             ..AcquireOptions::default()
         };
         let acquired = unless_cancelled(
@@ -818,7 +847,7 @@ impl<A: Adapter> PoolShared<A> {
         if state.pending_open.is_none() {
             let adapter = Arc::clone(&self.adapter);
             let path = state.path.clone();
-            state.pending_open = Some(tokio::spawn(async move { adapter.open(&path).await }));
+            state.pending_open = Some(self.task_runtime().spawn(async move { adapter.open(&path).await }));
         }
     }
 
@@ -844,14 +873,14 @@ impl<A: Adapter> PoolShared<A> {
         &self,
         name: &str,
         state: &mut EntryState<A::Connection>,
-        token: Option<&CancellationToken>,
+        token: Option<&Cancellation>,
     ) -> Result<(), LeaseError<E>> {
         let message = "the lease was cancelled while it read the database's status";
         let status = unless_cancelled(token, message, self.client.databases().get(name)).await?;
-        if !status.acquired || status.state == DatabaseState::CONFLICTED {
+        if !status.acquired || status.state == DatabaseState::Conflicted {
             self.drop_lost_lease(state).await;
             return Err(Error::new(
-                ErrorCode::LOCK_LOST,
+                ErrorCode::LockLost,
                 format!(
                     "this machine lost the write lock of {name}, so its copy is {}; the next lease acquires it again",
                     status.state
@@ -887,23 +916,11 @@ impl<A: Adapter> PoolShared<A> {
     }
 
     /// Syncs the database now and returns once the server, or the bucket
-    /// with cloud durability, holds the version the sync reached.
-    async fn wait_durable(&self, name: &str, durability: &Durability, token: Option<&CancellationToken>) -> Result<()> {
+    /// with bucket durability, holds the version the sync reached.
+    async fn wait_durable(&self, name: &str, durability: &Durability, token: Option<&Cancellation>) -> Result<()> {
         let message = "the lease was cancelled while it waited for its durability";
-        let databases = self.client.databases();
-        let mut status = unless_cancelled(token, message, databases.sync(name)).await?;
-        if *durability != Durability::CLOUD {
-            return Ok(());
-        }
-        let target = status.synced_server.version;
-        while status.synced_cloud.version < target {
-            unless_cancelled(token, message, async {
-                tokio::time::sleep(CLOUD_DURABILITY_POLL).await;
-                Ok(())
-            })
-            .await?;
-            status = unless_cancelled(token, message, self.client.databases().get(name)).await?;
-        }
+        let options = SyncOptions::default().durability(durability.clone());
+        unless_cancelled(token, message, self.client.databases().sync(name, options)).await?;
         Ok(())
     }
 
@@ -959,7 +976,7 @@ impl<A: Adapter> PoolShared<A> {
                 BoxError::from("an earlier close could not tell whether the file is still open"),
             ));
         }
-        let durability = state.durability.clone().unwrap_or(Durability::SERVER);
+        let durability = state.durability.clone().unwrap_or(Durability::Server);
         let remaining = deadline.saturating_duration_since(Instant::now());
         let timeout = rounded_millis(remaining);
         let options = ReleaseOptions {
@@ -987,14 +1004,14 @@ impl<A: Adapter> PoolShared<A> {
             attempt += 1;
             let status = self.client.databases().get(name).await?;
             let rule_id = status.backup_rule_id.clone().filter(|rule_id| !rule_id.is_empty());
-            let Some(rule_id) = rule_id.filter(|_| status.role == Role::ORIGIN && !status.acquired && !status.failover)
+            let Some(rule_id) = rule_id.filter(|_| status.role == Role::Origin && !status.acquired && !status.failover)
             else {
                 return Err(Error::invalid_argument(format!(
                     "{name} is not a backup rule's database on this machine; lease a database that moves between machines"
                 ))
                 .into());
             };
-            if status.state == DatabaseState::OFFLOADED || status.state == DatabaseState::OFFLOADING {
+            if status.state == DatabaseState::Offloaded || status.state == DatabaseState::Offloading {
                 self.client.databases().acquire(name, AcquireOptions::default()).await?;
             }
             let path = PathBuf::from(&status.path);
@@ -1021,7 +1038,7 @@ impl<A: Adapter> PoolShared<A> {
         if let Some(rule) = lock(&self.rules).get(rule_id) {
             return Ok(Some(rule.clone()));
         }
-        let rules = self.client.rules().list().await?;
+        let rules = crate::page::read_listing(self.client.backups().list()).await?;
         let mut known = lock(&self.rules);
         for rule in rules {
             known.insert(rule.id.clone(), rule);
@@ -1149,7 +1166,7 @@ async fn release_dropped<A: Adapter>(
         return;
     }
     let options = ReleaseOptions {
-        durability: Some(state.durability.clone().unwrap_or(Durability::SERVER)),
+        durability: Some(state.durability.clone().unwrap_or(Durability::Server)),
         offload: false,
         timeout: Some(rounded_millis(deadline.saturating_duration_since(Instant::now()))),
     };
@@ -1223,12 +1240,14 @@ fn close_failure(name: &str, path: &Path, acquired: bool, cause: BoxError) -> Er
     } else {
         format!("closing {name} failed; the pool tries again: {cause}")
     };
-    let mut attributes = Map::new();
-    attributes.insert("step".to_owned(), Value::from(LeaseCleanupStep::Close.as_str()));
-    attributes.insert("name".to_owned(), Value::from(name));
-    attributes.insert("path".to_owned(), Value::from(path.to_string_lossy().into_owned()));
-    attributes.insert("acquired".to_owned(), Value::Bool(acquired));
-    cleanup_error(message, attributes, LeaseCleanupStep::Close, name, path).with_source(cause)
+    let cleanup = LeaseCleanup {
+        step: LeaseCleanupStep::Close,
+        name: name.to_owned(),
+        path: path.to_path_buf(),
+        acquired: Some(acquired),
+        durability: None,
+    };
+    Error::new(ErrorCode::LeaseCleanupFailed, message).with_lease_cleanup(cleanup).with_source(cause)
 }
 
 /// A `lease_cleanup_failed` error for a failed release.
@@ -1238,24 +1257,14 @@ fn release_failure(name: &str, path: &Path, durability: &Durability, cause: Erro
          call release again",
         path.display()
     );
-    let mut attributes = Map::new();
-    attributes.insert("step".to_owned(), Value::from(LeaseCleanupStep::Release.as_str()));
-    attributes.insert("name".to_owned(), Value::from(name));
-    attributes.insert("path".to_owned(), Value::from(path.to_string_lossy().into_owned()));
-    attributes.insert("durability".to_owned(), Value::from(durability.as_str()));
-    cleanup_error(message, attributes, LeaseCleanupStep::Release, name, path).with_source(cause)
-}
-
-fn cleanup_error(
-    message: String,
-    attributes: Map<String, Value>,
-    step: LeaseCleanupStep,
-    name: &str,
-    path: &Path,
-) -> Error {
-    Error::new(ErrorCode::LEASE_CLEANUP_FAILED, message)
-        .with_attributes(attributes)
-        .with_lease_cleanup(LeaseCleanupError { step, name: name.to_owned(), path: path.to_path_buf() })
+    let cleanup = LeaseCleanup {
+        step: LeaseCleanupStep::Release,
+        name: name.to_owned(),
+        path: path.to_path_buf(),
+        acquired: None,
+        durability: Some(durability.clone()),
+    };
+    Error::new(ErrorCode::LeaseCleanupFailed, message).with_lease_cleanup(cleanup).with_source(cause)
 }
 
 /// A duration rounded to whole milliseconds, at least one: what close left of

@@ -1,7 +1,7 @@
 PATH
   remote: .
   specs:
-    litebackup (1.22.0)
+    litebackup (2.0.0)
 
 GEM
   remote: https://rubygems.org/
@@ -264,6 +264,7 @@ DEPENDENCIES
   prism (= 2.1.0)
   rails (= 8.1.4.1)
   rake (= 13.4.2)
+  rbs (= 4.1.3)
   rubocop (= 1.92.3)
   sqlite3 (= 2.10.2)
 

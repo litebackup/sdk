@@ -1,0 +1,10 @@
+{
+  "description": "A cursor with a sign is no cursor a page returned, and sends nothing.",
+  "operation": "events.page",
+  "args": {
+    "cursor": "+5"
+  },
+  "error": {
+    "code": "invalid_argument"
+  }
+}

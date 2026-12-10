@@ -1,5 +1,18 @@
+/// The fields whose 2.0 result shape reads null as a value instead of
+/// keeping it: a boolean the daemon may leave out reads as `false`, and the
+/// machine label as none, which encodes as the empty string.
+fn shaped_fields() -> [(&'static str, &'static str, serde_json::Value); 4] {
+    [
+        ("database_status", "draining", serde_json::Value::Bool(false)),
+        ("database_status", "maintenance", serde_json::Value::Bool(false)),
+        ("database_status", "offload_on_release", serde_json::Value::Bool(false)),
+        ("writer", "writer_machine_label", serde_json::Value::String(String::new())),
+    ]
+}
+
 #[test]
 fn nullable_response_families_preserve_null_and_present() {
+    let shaped_fields = shaped_fields();
     let fixture: serde_json::Value =
         serde_json::from_str(include_str!("../../testdata/contract/responses/nullable-values.json")).unwrap();
     macro_rules! check_model {
@@ -9,8 +22,15 @@ fn nullable_response_families_preserve_null_and_present() {
                 let response: $model = serde_json::from_value(wire.clone()).unwrap();
                 let encoded = serde_json::to_value(response).unwrap();
                 for (field, absent_value) in fixture["null"][$name].as_object().unwrap() {
-                    if absent_value.is_null() {
-                        assert_eq!(&encoded[field], &wire[field], "{}.{}.{}", variant, $name, field);
+                    if !absent_value.is_null() {
+                        continue;
+                    }
+                    let shaped = shaped_fields.iter().find(|(model, name, _)| *model == $name && name == field);
+                    match shaped {
+                        Some((_, _, value)) if wire[field].is_null() => {
+                            assert_eq!(&encoded[field], value, "{}.{}.{}", variant, $name, field);
+                        }
+                        _ => assert_eq!(&encoded[field], &wire[field], "{}.{}.{}", variant, $name, field),
                     }
                 }
             }

@@ -18,7 +18,7 @@ pub(crate) struct BackupJob<'a> {
     pub(crate) source: &'a Path,
     pub(crate) session: Option<&'a str>,
     pub(crate) name: Option<&'a str>,
-    pub(crate) prefix: Option<&'a str>,
+    pub(crate) name_prefix: Option<&'a str>,
     pub(crate) durability: Option<&'a Durability>,
     pub(crate) timeout: Option<Duration>,
 }
@@ -28,7 +28,7 @@ pub(crate) fn backup_command(binary: &Path, job: &BackupJob<'_>) -> Result<Vec<S
     if job.source.as_os_str().is_empty() {
         return Err(Error::invalid_argument("backup needs a path"));
     }
-    if job.name.is_some() && job.prefix.is_some() {
+    if job.name.is_some() && job.name_prefix.is_some() {
         return Err(Error::invalid_argument("choose a name or a prefix"));
     }
     if let Some(name) = job.name
@@ -36,7 +36,7 @@ pub(crate) fn backup_command(binary: &Path, job: &BackupJob<'_>) -> Result<Vec<S
     {
         return Err(Error::invalid_argument("expected an exact name"));
     }
-    let durability = checked_durability(job.durability)?.unwrap_or(Durability::SERVER);
+    let durability = checked_durability(job.durability)?.unwrap_or(Durability::Server);
     let mut command = vec![
         binary.to_string_lossy().into_owned(),
         "backup".to_owned(),
@@ -55,20 +55,23 @@ pub(crate) fn backup_command(binary: &Path, job: &BackupJob<'_>) -> Result<Vec<S
     if let Some(name) = job.name {
         command.push(name.to_owned());
     }
-    if let Some(prefix) = job.prefix.filter(|prefix| !prefix.is_empty()) {
+    if let Some(prefix) = job.name_prefix.filter(|prefix| !prefix.is_empty()) {
         command.push(if prefix.ends_with('/') { prefix.to_owned() } else { format!("{prefix}/") });
     }
     Ok(command)
 }
 
-/// Checks a durability an offload or a backup waits for: server or cloud.
+/// Checks a durability a sync, an offload, a release, or a backup waits
+/// for: server or bucket.
 pub(crate) fn checked_durability(durability: Option<&Durability>) -> Result<Option<Durability>> {
     match durability {
         None => Ok(None),
-        Some(durability) if *durability == Durability::SERVER || *durability == Durability::CLOUD => {
+        Some(durability) if *durability == Durability::Server || *durability == Durability::Bucket => {
             Ok(Some(durability.clone()))
         }
-        Some(_) => Err(Error::invalid_argument("offload durability must be server or cloud")),
+        Some(durability) => {
+            Err(Error::invalid_argument(format!("the durability must be server or bucket, not {durability}")))
+        }
     }
 }
 
@@ -99,7 +102,7 @@ pub(crate) fn backup_failure(error_output: &str, exit: &str) -> Error {
     let Some((code, message)) = final_report else {
         let text = error_output.trim();
         let message = if text.is_empty() { format!("foreground backup failed with {exit}") } else { text.to_owned() };
-        return Error::new("backup_failed", message);
+        return Error::new(ErrorCode::BackupFailed, message);
     };
     let mut listed = vec![message.clone()];
     let mut full_message = message;
@@ -114,7 +117,7 @@ pub(crate) fn backup_failure(error_output: &str, exit: &str) -> Error {
 }
 
 pub(crate) fn timed_out_backup() -> Error {
-    Error::new(ErrorCode::TIMEOUT, "the foreground backup did not finish within its timeout")
+    Error::new(ErrorCode::Timeout, "the foreground backup did not finish within its timeout")
 }
 
 #[cfg(test)]
@@ -127,7 +130,7 @@ mod tests {
             source: Path::new("/data"),
             session: Some("work"),
             name: None,
-            prefix: Some("tenants"),
+            name_prefix: Some("tenants"),
             durability: None,
             timeout: Some(Duration::from_millis(1500)),
         };
@@ -140,7 +143,7 @@ mod tests {
     fn the_final_report_leads_its_file_diagnostics() {
         let output = "log line\n{\"code\":\"busy\",\"message\":\"a.sqlite is busy\"}\n{\"code\":\"busy\",\"message\":\"2 files failed\"}\n";
         let error = backup_failure(output, "exit status 1");
-        assert_eq!((error.code(), error.message()), ("busy", "2 files failed\na.sqlite is busy"));
+        assert_eq!((error.code().as_str(), error.message()), ("busy", "2 files failed\na.sqlite is busy"));
         assert_eq!(backup_failure("", "signal 9").message(), "foreground backup failed with signal 9");
     }
 }

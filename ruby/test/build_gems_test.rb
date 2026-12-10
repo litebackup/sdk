@@ -118,7 +118,7 @@ class BuildGemsTest < Minitest::Test
 
   def test_tampered_metadata_builds_nothing
     error = assert_raises(GemBuild::BuildError) do
-      build(Litebackup::Release::RELEASE_KEYS, File.join(METADATA, "package-metadata-tampered.json"),
+      build(Litebackup::Internal::Release::RELEASE_KEYS, File.join(METADATA, "package-metadata-tampered.json"),
             version: VERSION, package_version: VERSION)
     end
     assert_includes(error.message, "does not hold a verified release")

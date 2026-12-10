@@ -1,6 +1,6 @@
 {
   "description": "Listing rules reads every page, passing next_cursor as cursor until it is null.",
-  "operation": "rules.list",
+  "operation": "backups.list",
   "args": {},
   "item_key": "id",
   "exchanges": [
@@ -20,7 +20,7 @@
               "id": "01a1-rule",
               "path": "/var/lib/app/main.sqlite",
               "name": "main.sqlite",
-              "prefix": "",
+              "name_prefix": "",
               "watch": "inotify",
               "maximum_local_databases": 0,
               "offload_durability": "server",
@@ -49,7 +49,7 @@
               "id": "01a2-rule",
               "path": "/var/lib/app/second.sqlite",
               "name": "second.sqlite",
-              "prefix": "",
+              "name_prefix": "",
               "watch": "inotify",
               "maximum_local_databases": 0,
               "offload_durability": "server",

@@ -6,7 +6,8 @@ namespace Litebackup\Integrations;
 
 use Litebackup\Adapter;
 use Litebackup\ErrorCode;
-use Litebackup\LitebackupError;
+use Litebackup\Internal\Errors;
+use Litebackup\LitebackupException;
 use PDO;
 use PDOException;
 use WeakReference;
@@ -17,12 +18,14 @@ use WeakReference;
  *     $pool = $litebackup->databases->pool(Litebackup\Integrations\PdoSqlite::adapter());
  *
  * The adapter opens existing files read-write (SQLITE_OPEN_READWRITE) and never creates one; a
- * missing file throws LitebackupError with code not_found. Closing rolls
+ * missing file throws LitebackupException with code not_found. Closing rolls
  * back a transaction work left open, never commits it, and then checks that
  * nothing else holds the connection: PDO has no close(), so a PDOStatement or
  * a variable that still holds it keeps the file open, and the close fails,
  * so the pool does not release the lease. Commit what work should keep, and
  * let its statements go when it returns.
+ *
+ * @implements Adapter<PDO>
  */
 final class PdoSqlite implements Adapter
 {
@@ -39,7 +42,7 @@ final class PdoSqlite implements Adapter
     public static function adapter(array $options = []): self
     {
         if (($options[PDO::ATTR_PERSISTENT] ?? false) !== false) {
-            throw LitebackupError::invalidArgument(
+            throw Errors::invalidArgument(
                 'a pool cannot use persistent PDO connections: closing one leaves the file open, so it is never released',
             );
         }
@@ -56,12 +59,12 @@ final class PdoSqlite implements Adapter
     {
         $listing = $connection->query('PRAGMA database_list');
         if ($listing === false) {
-            throw LitebackupError::invalidArgument('PRAGMA database_list failed on this connection');
+            throw Errors::invalidArgument('PRAGMA database_list failed on this connection');
         }
         return SqliteFile::fileFromDatabaseList($listing->fetchAll(PDO::FETCH_ASSOC), $schema);
     }
 
-    public function open(string $path): object
+    public function open(string $path): PDO
     {
         SqliteFile::requireExistingFile($path);
         $options = [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION] + $this->options;
@@ -86,8 +89,9 @@ final class PdoSqlite implements Adapter
 
     public function close(object $handle): void
     {
+        // @phpstan-ignore instanceof.alwaysTrue (a caller without PHPStan can pass another object)
         if (!$handle instanceof PDO) {
-            throw LitebackupError::invalidArgument('the PDO adapter closes PDO connections, got ' . get_debug_type($handle));
+            throw Errors::invalidArgument('the PDO adapter closes PDO connections, got ' . get_debug_type($handle));
         }
         $path = self::databasePath($handle);
         // inTransaction() misses a transaction work began with a raw BEGIN,
@@ -104,8 +108,8 @@ final class PdoSqlite implements Adapter
         $connection = WeakReference::create($handle);
         unset($handle);
         if ($connection->get() !== null) {
-            throw new LitebackupError(
-                ErrorCode::STILL_OPEN,
+            throw Errors::fromCode(
+                ErrorCode::StillOpen,
                 'the PDO connection to ' . $path . ' is still held, by a statement or a variable, so the file '
                 . 'stays open; let every PDOStatement and copy of the connection go before the pool closes it',
             );

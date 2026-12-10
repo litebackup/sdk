@@ -8,7 +8,7 @@ use Litebackup\Tests\Support\ContractFixtures;
 use Litebackup\Tests\Support\DaemonTestCase;
 use Litebackup\Tests\Support\FakeDaemon;
 
-/** A 1.21 daemon leaves out the fields 1.22 added; both read as null. */
+/** Answers without the nullable fields paused and full_scans read both as null. */
 final class OlderDaemonContractTest extends DaemonTestCase
 {
     public function testOlderDaemonFillsAbsentFields(): void
@@ -16,9 +16,9 @@ final class OlderDaemonContractTest extends DaemonTestCase
         /** @var array{status: array<string, mixed>, database_status: array<string, mixed>, expected: array{paused: null, full_scans: null}} $fixture */
         $fixture = ContractFixtures::read('responses', 'older-daemon');
         $daemon = $this->startDaemon([
-            FakeDaemon::json(['path' => '/v1/status/show'], $fixture['status']),
-            FakeDaemon::json(['path' => '/v1/databases/status'], $fixture['database_status']),
-        ], ['client_version' => '1.21.3']);
+            FakeDaemon::json(['path' => '/v1/status/get'], $fixture['status']),
+            FakeDaemon::json(['path' => '/v1/databases/get'], $fixture['database_status']),
+        ], ['client_version' => '2.0.0']);
         $client = $this->clientTo($daemon);
         $status = $client->session->status();
         self::assertSame($fixture['expected']['paused'], $status->paused);

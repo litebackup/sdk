@@ -1,6 +1,6 @@
 {
   "description": "JSON that is not an object is text.",
-  "operation": "rules.list",
+  "operation": "backups.list",
   "response": {
     "status": 500,
     "content_type": "application/json",

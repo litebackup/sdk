@@ -1,5 +1,5 @@
 {
-  "description": "A next that does not move past after ends iteration.",
+  "description": "A next_cursor equal to the cursor just sent ends iteration.",
   "operation": "databases.versions",
   "args": {
     "name": "main.sqlite"
@@ -9,7 +9,7 @@
     {
       "request": {
         "method": "GET",
-        "path": "/v1/databases/versions",
+        "path": "/v1/databases/list-versions",
         "query": {
           "name": "main.sqlite"
         }
@@ -24,17 +24,17 @@
               "time": "2026-11-15T09:01:00Z"
             }
           ],
-          "next": 1
+          "next_cursor": "WyJhc2NlbmRpbmciLCIwMTk3YTAwMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwMDEiLDFd"
         }
       }
     },
     {
       "request": {
         "method": "GET",
-        "path": "/v1/databases/versions",
+        "path": "/v1/databases/list-versions",
         "query": {
           "name": "main.sqlite",
-          "after": "1"
+          "cursor": "WyJhc2NlbmRpbmciLCIwMTk3YTAwMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwMDEiLDFd"
         }
       },
       "response": {
@@ -47,7 +47,7 @@
               "time": "2026-11-15T09:02:00Z"
             }
           ],
-          "next": 1
+          "next_cursor": "WyJhc2NlbmRpbmciLCIwMTk3YTAwMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwMDEiLDFd"
         }
       }
     }

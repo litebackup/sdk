@@ -9,6 +9,17 @@ Run it on a dedicated Linux VM or host. The installer manages it as a systemd
 service and supplies its HTTPS address and web console. Start here, then
 [connect your app machines](litebackup-client.md).
 
+<!-- mdformat-toc start --slug=github --no-anchors --maxlevel=2 --minlevel=2 -->
+
+- [VMs and containers](#vms-and-containers)
+- [Choose a VM](#choose-a-vm)
+- [Install](#install)
+- [Proxies and port forwarding](#proxies-and-port-forwarding)
+- [Add a machine and verify a backup](#add-a-machine-and-verify-a-backup)
+- [Operate the server](#operate-the-server)
+
+<!-- mdformat-toc end -->
+
 ## VMs and containers
 
 A dedicated VM is the recommended server deployment. Your applications and
@@ -25,12 +36,12 @@ Use a fresh **Debian 13 or Ubuntu 26.04 LTS** VM with systemd, a public IP,
 and an SSD. The installer supports Linux amd64 and arm64. For a small deployment,
 start with **2 vCPUs and 2–4 GB RAM**, then adjust for your workload.
 
-| Provider | VM | Networking to configure |
-| --- | --- | --- |
-| [AWS](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/EC2_GetStarted.html) | EC2, Ubuntu or Debian, persistent EBS SSD | Public IP; security group permits TCP 443 and your SSH access |
-| [Google Cloud](https://cloud.google.com/compute/docs/instances/create-start-instance) | Compute Engine, Ubuntu or Debian, persistent SSD | External IP; VPC firewall permits TCP 443 and your SSH access |
-| [DigitalOcean](https://docs.digitalocean.com/products/droplets/how-to/create/) | Debian or Ubuntu Droplet with SSD storage | Public IP; Cloud Firewall permits TCP 443 and your SSH access |
-| [Hetzner](https://docs.hetzner.com/cloud/servers/getting-started/creating-a-server/) / Akamai Linode / other VPS | Linux VM with systemd and persistent SSD | Public IP; provider and host firewalls permit TCP 443 |
+| Provider                                                                                                         | VM                                               | Networking to configure                                       |
+| ---------------------------------------------------------------------------------------------------------------- | ------------------------------------------------ | ------------------------------------------------------------- |
+| [AWS](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/EC2_GetStarted.html)                                   | EC2, Ubuntu or Debian, persistent EBS SSD        | Public IP; security group permits TCP 443 and your SSH access |
+| [Google Cloud](https://cloud.google.com/compute/docs/instances/create-start-instance)                            | Compute Engine, Ubuntu or Debian, persistent SSD | External IP; VPC firewall permits TCP 443 and your SSH access |
+| [DigitalOcean](https://docs.digitalocean.com/products/droplets/how-to/create/)                                   | Debian or Ubuntu Droplet with SSD storage        | Public IP; Cloud Firewall permits TCP 443 and your SSH access |
+| [Hetzner](https://docs.hetzner.com/cloud/servers/getting-started/creating-a-server/) / Akamai Linode / other VPS | Linux VM with systemd and persistent SSD         | Public IP; provider and host firewalls permit TCP 443         |
 
 Put the server near your app machines for faster syncs. Check transfer costs
 if the server and bucket are in different regions or on different providers.
@@ -84,7 +95,8 @@ Use the instance HTTPS hostname supplied during setup. Preserve TLS SNI, and
 do not prepend a PROXY protocol header. Forward connections to this instance,
 not to independent Litebackup servers sharing one hostname.
 
-For example, HAProxy calls this [TLS passthrough](https://www.haproxy.com/documentation/haproxy-unified-gateway/usage/routes/tlsroute/).
+For example, HAProxy calls this [TLS
+passthrough](https://www.haproxy.com/documentation/haproxy-unified-gateway/usage/routes/tlsroute/).
 The proxy forwards traffic; it does not need the instance's certificate or key.
 
 To end TLS at your own proxy, run the server [behind your firewall](litebackup-behind-firewall.md),
@@ -108,7 +120,7 @@ The token includes both the secret and server address. Keep it out of git and
 job logs. Each machine needs its own join; SDKs and the CLI share that
 machine's [client session](litebackup-client.md).
 
-Confirm the database appears in the console. Check both the server and cloud
+Confirm the database appears in the console. Check both the server and bucket
 versions: registration alone does not mean an upload has completed. Run a
 [restore test](sqlite-restore.md) into a new file before relying on the backup.
 
@@ -140,6 +152,6 @@ Keep this listener private. Public client traffic uses HTTPS 443.
 scrape job, alert rules, and a Grafana dashboard.
 
 Update the server through its instance controls, then update each installed
-client with `litebackup install cli`, run as the user that installed it. Keep npm SDK and binary versions
-aligned when upgrading an app. See [troubleshooting](sqlite-backup-errors.md) for
+client with `litebackup install cli`, run as the user that installed it. Keep npm SDK and binary
+versions aligned when upgrading an app. See [troubleshooting](sqlite-backup-errors.md) for
 compatibility errors and [restore](sqlite-restore.md) for recovery after losing the VM.

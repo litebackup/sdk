@@ -6,7 +6,7 @@
 # Usage:
 #   scripts/test [--php VERSION] [--integration]   tests, PHPStan, and PHP-CS-Fixer
 #   scripts/test [--php VERSION] -- COMMAND...      a command in the package's directory
-#   scripts/test generate                           regenerate src/Generated
+#   scripts/test generate                           regenerate src/Internal/Generated
 #
 # --php picks one of PHP_VERSIONS; every one runs by default. --integration
 # also runs tests/Integration/IntegrationTest.php against LITEBACKUP_PATH, a static
@@ -17,116 +17,129 @@ set -o errexit
 set -o nounset
 set -o pipefail
 
-PHP_VERSIONS=(8.2.36 8.3.37 8.4.28 8.5.13)
-PACKAGE_DIRECTORY="$(cd "$(dirname "${0}")/.." && pwd)"
-SDK_DIRECTORY="$(dirname "${PACKAGE_DIRECTORY}")"
-source "${PACKAGE_DIRECTORY}/scripts/test-cpus"
-CACHE_ROOT="${HOME}/.cache/litebackup-php"
-PACKAGE_VERSION="$(sed --quiet "s/^    public const VERSION = '\(.*\)';$/\1/p" \
-    "${PACKAGE_DIRECTORY}/src/Version.php")"
-
-SELECTED_PHP_VERSIONS=("${PHP_VERSIONS[@]}")
-INTEGRATION=0
-COMMAND=()
-while [[ "${#}" -gt 0 ]]; do
-    case "${1}" in
-        --php)
-            if [[ "${#}" -lt 2 ]]; then
-                echo "--php needs a version: one of ${PHP_VERSIONS[*]}" >&2
-                exit 2
-            fi
-            SELECTED_PHP_VERSIONS=("${2}")
-            shift 2
-            ;;
-        --integration)
-            INTEGRATION=1
-            shift
-            ;;
-        generate)
-            SELECTED_PHP_VERSIONS=("${PHP_VERSIONS[0]}")
-            COMMAND=(php scripts/generate)
-            shift
-            ;;
-        --)
-            shift
-            COMMAND=("${@}")
-            break
-            ;;
-        *)
-            echo "unknown argument ${1}" >&2
-            exit 2
-            ;;
-    esac
-done
+readonly PHP_VERSIONS=(8.2.36 8.3.37 8.4.28 8.5.13)
+readonly CACHE_ROOT="${HOME}/.cache/litebackup-php"
 
 # build_test_image builds the test image of one PHP version and prints its tag.
 build_test_image() {
-    local tag="litebackup-php-test:${1}"
-    docker build --quiet \
-        "${TEST_BUILD_CPUS[@]}" \
-        --build-arg "PHP_IMAGE=php:${1}-cli" \
-        --tag "${tag}" \
-        --file "${PACKAGE_DIRECTORY}/tests/Dockerfile" \
-        "${PACKAGE_DIRECTORY}/tests" > /dev/null
-    echo "${tag}"
+  local tag="litebackup-php-test:$1"
+  docker build --quiet \
+    "${TEST_BUILD_CPUS[@]}" \
+    --build-arg "PHP_IMAGE=php:$1-cli" \
+    --tag "${tag}" \
+    --file "${PACKAGE_DIRECTORY}/tests/Dockerfile" \
+    "${PACKAGE_DIRECTORY}/tests" > /dev/null
+  echo "${tag}"
 }
 
 # supports_php reports whether the framework lane ${1} supports PHP ${2}: its
 # php-versions file lists the version's minor, such as 8.3.
 supports_php() {
-    local minor="${2%.*}"
-    grep --quiet --line-regexp --fixed-strings "${minor}" "${1}/php-versions"
+  local minor="${2%.*}"
+  grep --quiet --line-regexp --fixed-strings "${minor}" "$1/php-versions"
 }
 
-for PHP_VERSION in "${SELECTED_PHP_VERSIONS[@]}"; do
-    TEST_IMAGE="$(build_test_image "${PHP_VERSION}")"
-    PHP_CACHE="${CACHE_ROOT}/${PHP_VERSION}"
-    mkdir --parents "${PHP_CACHE}/home"
-    DOCKER_MOUNTS=(
-        --volume "${SDK_DIRECTORY}:${SDK_DIRECTORY}"
-        --volume "${PHP_CACHE}/home:/tmp/home"
-    )
-    DOCKER_ENVIRONMENT=(
-        --env HOME=/tmp/home
-        --env COMPOSER_HOME=/tmp/home/composer
-        --env "COMPOSER_ROOT_VERSION=${PACKAGE_VERSION}"
-    )
-    if [[ "${INTEGRATION}" = 1 ]]; then
-        if [[ -z "${LITEBACKUP_PATH:-}" ]]; then
-            echo "--integration needs LITEBACKUP_PATH, a static litebackup binary from scripts/build" >&2
-            exit 2
+main() {
+  local selected_php_versions integration test_command php_version test_image php_cache
+  local docker_mounts
+  local docker_environment install_step container_steps framework package_version
+
+  PACKAGE_DIRECTORY="$(cd "$(dirname "$0")/.." && pwd)"
+  readonly PACKAGE_DIRECTORY
+  SDK_DIRECTORY="$(dirname "${PACKAGE_DIRECTORY}")"
+  readonly SDK_DIRECTORY
+  source "${PACKAGE_DIRECTORY}/scripts/test-cpus"
+
+  package_version="$(sed --quiet "s/^    public const VERSION = '\(.*\)';$/\1/p" \
+    "${PACKAGE_DIRECTORY}/src/Version.php")"
+
+  selected_php_versions=("${PHP_VERSIONS[@]}")
+  integration=0
+  test_command=()
+  while [[ "$#" -gt 0 ]]; do
+    case "$1" in
+      --php)
+        if [[ "$#" -lt 2 ]]; then
+          echo "--php needs a version: one of ${PHP_VERSIONS[*]}" >&2
+          exit 2
         fi
-        DOCKER_MOUNTS+=(--volume "${LITEBACKUP_PATH}:${LITEBACKUP_PATH}:ro")
-        DOCKER_ENVIRONMENT+=(
-            --env "LITEBACKUP_PATH=${LITEBACKUP_PATH}"
-            --env LITEBACKUP_INTEGRATION=true
-        )
+        selected_php_versions=("$2")
+        shift 2
+        ;;
+      --integration)
+        integration=1
+        shift
+        ;;
+      generate)
+        selected_php_versions=("${PHP_VERSIONS[0]}")
+        test_command=(php scripts/generate)
+        shift
+        ;;
+      --)
+        shift
+        test_command=("$@")
+        break
+        ;;
+      *)
+        echo "unknown argument $1" >&2
+        exit 2
+        ;;
+    esac
+  done
+
+  for php_version in "${selected_php_versions[@]}"; do
+    test_image="$(build_test_image "${php_version}")"
+    php_cache="${CACHE_ROOT}/${php_version}"
+    mkdir --parents "${php_cache}/home"
+    docker_mounts=(
+      --volume "${SDK_DIRECTORY}:${SDK_DIRECTORY}"
+      --volume "${php_cache}/home:/tmp/home"
+    )
+    docker_environment=(
+      --env HOME=/tmp/home
+      --env COMPOSER_HOME=/tmp/home/composer
+      --env "COMPOSER_ROOT_VERSION=${package_version}"
+    )
+    if [[ "${integration}" = 1 ]]; then
+      if [[ -z "${LITEBACKUP_PATH:-}" ]]; then
+        echo "--integration needs LITEBACKUP_PATH," \
+          "a static litebackup binary from scripts/build" >&2
+        exit 2
+      fi
+      docker_mounts+=(--volume "${LITEBACKUP_PATH}:${LITEBACKUP_PATH}:ro")
+      docker_environment+=(
+        --env "LITEBACKUP_PATH=${LITEBACKUP_PATH}"
+        --env LITEBACKUP_INTEGRATION=true
+      )
     fi
-    INSTALL_STEP="composer install --no-interaction --no-progress --quiet"
-    if [[ "${#COMMAND[@]}" -gt 0 ]]; then
-        CONTAINER_STEPS="${INSTALL_STEP} && \"\${@}\""
+    install_step="composer install --no-interaction --no-progress --quiet"
+    if [[ "${#test_command[@]}" -gt 0 ]]; then
+      container_steps="${install_step} && \"\${@}\""
     else
-        CONTAINER_STEPS="${INSTALL_STEP} && vendor/bin/phpunit"
-        CONTAINER_STEPS+=" && vendor/bin/phpstan analyse --no-progress --memory-limit=1G"
-        CONTAINER_STEPS+=" && vendor/bin/php-cs-fixer check --diff --show-progress=none"
-        for FRAMEWORK in "${PACKAGE_DIRECTORY}"/tests/frameworks/*/; do
-            FRAMEWORK="${FRAMEWORK%/}"
-            if [[ -f "${FRAMEWORK}/php-versions" ]]; then
-                if supports_php "${FRAMEWORK}" "${PHP_VERSION}"; then
-                    CONTAINER_STEPS+=" && tests/frameworks/test-framework $(basename "${FRAMEWORK}")"
-                fi
-            fi
-        done
+      container_steps="${install_step} && vendor/bin/phpunit"
+      container_steps+=" && vendor/bin/phpstan analyse --no-progress --memory-limit=1G"
+      container_steps+=" && vendor/bin/php-cs-fixer check --diff --show-progress=none"
+      for framework in "${PACKAGE_DIRECTORY}"/tests/frameworks/*/; do
+        framework="${framework%/}"
+        if [[ -f "${framework}/php-versions" ]]; then
+          if supports_php "${framework}" "${php_version}"; then
+            container_steps+=" && tests/frameworks/test-framework $(basename "${framework}")"
+          fi
+        fi
+      done
     fi
-    echo "PHP ${PHP_VERSION}"
+    echo "PHP ${php_version}"
     docker run --rm \
-        "${TEST_DOCKER_CPUS[@]}" \
-        --user "$(id --user):$(id --group)" \
-        "${DOCKER_MOUNTS[@]}" \
-        "${DOCKER_ENVIRONMENT[@]}" \
-        --workdir "${PACKAGE_DIRECTORY}" \
-        "${TEST_IMAGE}" \
-        bash -c "${CONTAINER_STEPS}" \
-        litebackup-php-test \
-        "${COMMAND[@]}"
-done
+      "${TEST_DOCKER_CPUS[@]}" \
+      --user "$(id --user):$(id --group)" \
+      "${docker_mounts[@]}" \
+      "${docker_environment[@]}" \
+      --workdir "${PACKAGE_DIRECTORY}" \
+      "${test_image}" \
+      bash -c "${container_steps}" \
+      litebackup-php-test \
+      "${test_command[@]}"
+  done
+}
+
+main "$@"

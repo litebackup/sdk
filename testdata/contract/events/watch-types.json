@@ -1,0 +1,83 @@
+{
+  "description": "types and name keep only matching events, and the cursor still moves past the others.",
+  "operation": "events.watch",
+  "args": {
+    "types": [
+      "image_written"
+    ],
+    "name": "main.sqlite"
+  },
+  "item_key": "id",
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "path": "/v1/events/list",
+        "query": {
+          "wait_millis": "30000"
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "events": [
+            {
+              "id": 1,
+              "time": "2026-11-15T09:30:00Z",
+              "name": "main.sqlite",
+              "type": "image_written",
+              "message": "version 1"
+            },
+            {
+              "id": 2,
+              "time": "2026-11-15T09:30:00Z",
+              "name": "main.sqlite",
+              "type": "released",
+              "message": ""
+            },
+            {
+              "id": 3,
+              "time": "2026-11-15T09:30:00Z",
+              "name": "other.sqlite",
+              "type": "image_written",
+              "message": "version 3"
+            }
+          ],
+          "next_event_id": 3
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/v1/events/list",
+        "query": {
+          "after_event_id": "3",
+          "wait_millis": "30000"
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "events": [
+            {
+              "id": 4,
+              "time": "2026-11-15T09:30:00Z",
+              "name": "main.sqlite",
+              "type": "image_written",
+              "message": "version 4"
+            }
+          ],
+          "next_event_id": 4
+        }
+      }
+    }
+  ],
+  "expect": {
+    "items": [
+      1,
+      4
+    ]
+  },
+  "item_limit": 2
+}

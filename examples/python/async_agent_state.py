@@ -8,7 +8,7 @@ import sys
 
 import aiosqlite
 
-from litebackup import AsyncLitebackup, AsyncPool
+from litebackup import AsyncLitebackup, AsyncPool, Durability
 from litebackup.integrations.aiosqlite import adapter
 
 
@@ -16,7 +16,7 @@ async def save_agent_step(pool: AsyncPool[aiosqlite.Connection], agent_id: str, 
     async with pool.lease(
         f"agents/{agent_id}.sqlite",
         path=os.path.join(os.environ.get("AGENT_DIRECTORY", "/var/lib/app/agents"), f"{agent_id}.sqlite"),
-        durability="server",
+        durability=Durability.SERVER,
         lock_timeout=30,  # Waits while another machine's run still has the database.
     ) as db:
         await db.execute("CREATE TABLE IF NOT EXISTS steps (id INTEGER PRIMARY KEY, body TEXT NOT NULL)")

@@ -1,6 +1,6 @@
 {
-  "description": "A body that is not JSON becomes http_<status> with its text.",
-  "operation": "rules.list",
+  "description": "A body that is not JSON becomes http_<status> with its text, a code no SDK lists, which the code check matches by its string.",
+  "operation": "backups.list",
   "response": {
     "status": 502,
     "content_type": "text/html",
@@ -12,6 +12,21 @@
     "status": 502,
     "request_id": null,
     "field": null,
-    "attributes": {}
+    "attributes": {},
+    "code_known": false,
+    "code_checks": [
+      {
+        "code": "http_502",
+        "matches": true
+      },
+      {
+        "code": "http_500",
+        "matches": false
+      },
+      {
+        "code": "unavailable",
+        "matches": false
+      }
+    ]
   }
 }

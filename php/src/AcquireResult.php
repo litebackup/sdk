@@ -1,9 +1,15 @@
 <?php
 
-// Code generated from client-openapi.yaml by scripts/generate. DO NOT EDIT.
-
 declare(strict_types=1);
 
 namespace Litebackup;
 
-class_alias(Generated\AcquireResult::class, 'Litebackup\AcquireResult');
+/** What $litebackup->databases->acquire() did. */
+final readonly class AcquireResult
+{
+    public function __construct(
+        public DatabaseStatus $database,
+        /** what the acquire did to the local file */
+        public AcquireDecision $decision,
+    ) {}
+}

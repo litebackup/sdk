@@ -1,0 +1,34 @@
+{
+  "description": "An event whose ID is above 2^53 keeps its exact ID, and the page's cursor is its exact decimal.",
+  "operation": "events.page",
+  "args": {
+    "after": 9007199254740992
+  },
+  "request": {
+    "method": "GET",
+    "path": "/v1/events/list",
+    "query": {
+      "after_event_id": "9007199254740992"
+    }
+  },
+  "response": {
+    "events": [
+      {
+        "id": 9007199254740993,
+        "time": "2026-11-15T09:30:00Z",
+        "name": "main.sqlite",
+        "type": "role_changed",
+        "message": "main.sqlite is the origin",
+        "role": "origin",
+        "path": null
+      }
+    ],
+    "next_event_id": 9007199254740993
+  },
+  "result": {
+    "next_cursor": "9007199254740993"
+  },
+  "skip": {
+    "typescript": "TypeScript event IDs and after are numbers: an after above Number.MAX_SAFE_INTEGER is invalid_argument, and an ID or position above it from the daemon is invalid_response (test/client.test.ts)"
+  }
+}

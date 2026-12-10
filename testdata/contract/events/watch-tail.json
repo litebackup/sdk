@@ -12,7 +12,7 @@
         "method": "GET",
         "path": "/v1/events/list",
         "query": {
-          "after": "-1",
+          "after_event_id": "-1",
           "wait_millis": "5000"
         }
       },
@@ -20,7 +20,7 @@
         "status": 200,
         "body": {
           "events": [],
-          "next": 41
+          "next_event_id": 41
         }
       }
     },
@@ -29,7 +29,7 @@
         "method": "GET",
         "path": "/v1/events/list",
         "query": {
-          "after": "41",
+          "after_event_id": "41",
           "wait_millis": "5000"
         }
       },
@@ -52,7 +52,7 @@
               "message": "version 43"
             }
           ],
-          "next": 43
+          "next_event_id": 43
         }
       }
     }

@@ -38,13 +38,15 @@ end
 
 `backups.start` returns the saved rule when the same path was registered
 with the same settings, so call it on every start. Different settings for a
-saved path raise `rule_exists`, with the saved rule in `error.attributes["rule"]`.
+saved path raise a `Litebackup::Error` with code `rule_exists`, and the
+saved rule in `error.rule`.
 
 A change waits at most the rule's backup latency before the daemon sends it
 to your server. Pass `latency:` in seconds, from 0.001 up to a day, to set it
 for the rule; the server's, 10 s unless it sets another, applies otherwise.
 `databases.sync(name)` skips that wait: it backs the database up right away
-and returns once your server has it.
+and returns once your server has it, or once the bucket has it too with
+`durability: Litebackup::Durability::BUCKET`.
 
 ## Rails
 
@@ -69,10 +71,11 @@ set `config.litebackup.enabled` to choose.
 
 `config.litebackup.acquire = { "app.sqlite" => "storage/production.sqlite3" }`
 acquires each database at startup, before Active Record opens it, waiting up to
-five minutes for a predecessor's lock. `config.litebackup.drain_on_shutdown =
-true` drains the session from an `at_exit` hook once Puma stopped serving;
+five minutes for a predecessor's lock.
+`config.litebackup.drain_on_shutdown = true` drains the session from an
+`at_exit` hook once Puma stopped serving;
 an incomplete drain is logged to `Rails.logger`. Under `litebackup run` the
-second drain is harmless; with `litebackup run --drain-durability cloud`, leave
+second drain is harmless; with `litebackup run --drain-durability bucket`, leave
 `drain_on_shutdown` off, as the app's drain would release with server
 durability first. A database is in `acquire` or in `databases`, not both: the
 daemon refuses a backup of an acquired file. The [Ruby guide](../docs/sqlite-ruby.md) has the
@@ -90,7 +93,8 @@ require "litebackup/integrations/sqlite3"
 
 Litebackup::Client.open do |litebackup|
   litebackup.databases.pool(Litebackup::Integrations::SQLite3.adapter) do |pool|
-    pool.lease("agents/42.sqlite", path: "data/agents/42.sqlite", durability: "server") do |db|
+    durability = Litebackup::Durability::SERVER
+    pool.lease("agents/42.sqlite", path: "data/agents/42.sqlite", durability: durability) do |db|
       db.execute("CREATE TABLE IF NOT EXISTS steps (body TEXT)")
       db.execute("INSERT INTO steps (body) VALUES (?)", ["tests passed"])
     end
@@ -104,15 +108,39 @@ pool closes the database. A block that raises, or that it leaves with
 `break` or `return`, keeps the lease and never offloads.
 
 An acquire creates a database neither the server nor this machine has, an
-empty file at its path. `databases.acquire(name, path:, existing: true)` and
-`pool.lease(name, path:, require_existing: true)` refuse it with `not_found`.
+empty file at its path. `databases.acquire(name, path:, require_existing: true)` and
+`pool.lease(name, path:, require_existing: true)` refuse it with
+`not_found`.
+
+## Fail over
+
+A failover keeps one machine writing the database and the others reading a
+replica, and promotes a replica when the writer's machine goes away. Ask the
+handle before a write, or from a health check such as `/health/origin`:
+
+```ruby
+cluster = litebackup.failovers.start("data/app.sqlite", on_role_change: ->(role) { puts role })
+status = cluster.writer_ready? ? 200 : 503
+```
+
+`writer_ready?` is true only while this machine is the origin and its lease
+outlasts `minimum_lease:` (5 s) after the round trip. `writer_ready` returns
+why not as `reason`, a `Litebackup::ReadinessReason`, with
+`lease_remaining_seconds`. It waits at most `timeout:` (0.5 s), never starts
+the daemon, and raises only for a bad argument, a name this machine does
+not track, and a closed client: a daemon that is down or slow is not ready
+with reason `unavailable` and the error in `error`. Without a failover
+handle, `litebackup.databases.writer_ready?(name)` asks the same.
 
 ## Errors
 
 Every failure is a `Litebackup::Error` with `code`, `message`, `status`,
-`request_id`, `field`, and `attributes`. `request_id` is the ID to quote when
-reporting a problem, and `field` is the request field at fault; each is `nil`
-when there is none. `Litebackup::ErrorCode` names the codes worth matching:
+`request_id`, and `field`. `request_id` is the ID to quote when reporting a
+problem, and `field` is the request field at fault; each is `nil` when there
+is none. `Litebackup::ErrorCode` names the codes, and `error.code?` checks
+one. A pool's failed cleanup has code `lease_cleanup_failed` and says which
+step failed in `error.lease_cleanup`. A bad argument from Ruby itself, such
+as a lease without a block, is an `ArgumentError`.
 
 ```ruby
 require "litebackup"
@@ -120,11 +148,13 @@ require "litebackup"
 Litebackup::Client.open do |litebackup|
   litebackup.databases.acquire("agents/42.sqlite", path: "data/agents/42.sqlite")
 rescue Litebackup::Error => e
-  raise unless e.code == Litebackup::ErrorCode::LOCK_UNAVAILABLE
+  raise unless e.code?(Litebackup::ErrorCode::LOCK_UNAVAILABLE)
 
   warn("another machine writes agents/42.sqlite; try again later")
 end
 ```
+
+`databases.try_acquire` returns `nil` instead of raising `lock_unavailable`.
 
 ## Development
 

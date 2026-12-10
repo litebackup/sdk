@@ -51,7 +51,7 @@ class RailsIntegrationTest < Minitest::Test
     @drain_failures = []
     @daemon = ContractDaemon.new do |received|
       next acquire_answer(received.json) if received.path == "/v1/databases/acquire"
-      if received.path == "/v1/session/shutdown"
+      if received.path == "/v1/sessions/shutdown"
         next json_answer({ "released_count" => 0, "failures" => @drain_failures })
       end
       next json_answer({}) unless received.path == "/v1/backup-rules/start"
@@ -152,7 +152,7 @@ class RailsIntegrationTest < Minitest::Test
 
   def test_starting_with_changed_settings_raises_rule_exists
     assert_nil(start_app(databases: { primary: {} }))
-    report = start_app(databases: { primary: { offload_durability: "cloud" } })
+    report = start_app(databases: { primary: { offload_durability: "bucket" } })
     assert_match(/ConfigurationError: registering the backup of .*production\.sqlite3 failed: rule_exists/, report)
   end
 
@@ -190,7 +190,7 @@ class RailsIntegrationTest < Minitest::Test
     acquire = { "app.sqlite" => "storage/app.sqlite3", "jobs.sqlite" => Pathname("storage/jobs.sqlite3") }
     assert_nil(start_app(databases: { primary: {} }, acquire: acquire, drain_on_shutdown: true))
     assert_equal([["/v1/databases/acquire", "app.sqlite"], ["/v1/databases/acquire", "jobs.sqlite"],
-                  ["/v1/backup-rules/start", nil], ["/v1/session/shutdown", nil]], paths_and_names(@daemon.requests))
+                  ["/v1/backup-rules/start", nil], ["/v1/sessions/shutdown", nil]], paths_and_names(@daemon.requests))
     acquires = @daemon.requests.first(2).map(&:json)
     assert_equal(%w[app.sqlite3 jobs.sqlite3].map { |file| File.join(@working_directory, "storage", file) },
                  acquires.map { |body| body["path"] })
@@ -209,13 +209,13 @@ class RailsIntegrationTest < Minitest::Test
                        drain_on_shutdown: true)
     assert_equal("Litebackup::Error: another machine holds jobs.sqlite", report)
     assert_equal([["/v1/databases/acquire", "app.sqlite"], ["/v1/databases/acquire", "jobs.sqlite"],
-                  ["/v1/session/shutdown", nil]], paths_and_names(@daemon.requests))
+                  ["/v1/sessions/shutdown", nil]], paths_and_names(@daemon.requests))
   end
 
   def test_an_incomplete_drain_is_logged_and_the_app_still_exits
     @drain_failures << { "name" => "app.sqlite", "code" => "unavailable", "message" => "the server did not answer" }
     assert_nil(start_app(drain_on_shutdown: true))
-    assert_equal([["/v1/session/shutdown", nil]], paths_and_names(@daemon.requests))
+    assert_equal([["/v1/sessions/shutdown", nil]], paths_and_names(@daemon.requests))
     assert_includes(File.read(File.join(@working_directory, "log.txt")),
                     "litebackup: unavailable: drain incomplete: app.sqlite: unavailable: the server did not answer")
   end

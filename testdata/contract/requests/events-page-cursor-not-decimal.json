@@ -1,0 +1,10 @@
+{
+  "description": "A cursor with not a decimal number is no cursor a page returned, and sends nothing.",
+  "operation": "events.page",
+  "args": {
+    "cursor": "five"
+  },
+  "error": {
+    "code": "invalid_argument"
+  }
+}

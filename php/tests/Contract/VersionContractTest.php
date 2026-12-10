@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace Litebackup\Tests\Contract;
 
-use Litebackup\LitebackupError;
+use Litebackup\LitebackupException;
 use Litebackup\Tests\Support\ContractFixtures;
 use Litebackup\Tests\Support\DaemonTestCase;
 use Litebackup\Version;
@@ -27,20 +27,23 @@ final class VersionContractTest extends DaemonTestCase
         $client = $this->clientTo($daemon);
         if ($fixture['accepted'] === true) {
             $client->connect();
-            self::assertSame($fixture['client_version'], $client->clientVersion());
+            self::assertSame($fixture['client_version'], $client->daemonVersion());
             return;
         }
         try {
             $client->connect();
             self::fail('the connect did not fail');
-        } catch (LitebackupError $error) {
-            /** @var array{code: string, message_contains?: list<string>} $expected */
+        } catch (LitebackupException $error) {
+            /** @var array{code: string, message_contains?: list<string>, message_excludes?: list<string>} $expected */
             $expected = $fixture['expect'];
-            self::assertSame($expected['code'], $error->errorCode);
+            self::assertSame($expected['code'], $error->errorCode->value);
             self::assertStringContainsString(Version::MINIMUM_DAEMON_VERSION, $error->getMessage());
             self::assertStringContainsString('litebackup drain', $error->getMessage());
             foreach ($expected['message_contains'] ?? [] as $phrase) {
                 self::assertStringContainsString($phrase, $error->getMessage());
+            }
+            foreach ($expected['message_excludes'] ?? [] as $phrase) {
+                self::assertStringNotContainsString($phrase, $error->getMessage());
             }
         }
     }

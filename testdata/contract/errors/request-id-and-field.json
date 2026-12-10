@@ -1,6 +1,6 @@
 {
   "description": "request_id and field are the error's own fields, not attributes. A null field, such as the rule a rule_exists answer carries, stays out of attributes.",
-  "operation": "rules.list",
+  "operation": "backups.list",
   "response": {
     "status": 400,
     "content_type": "application/json",

@@ -26,20 +26,4 @@ final class ErrorGroup extends RuntimeException
             $errors[0] ?? null,
         );
     }
-
-    /**
-     * Throws one error alone, or several as an ErrorGroup, first one first;
-     * returns when there are none.
-     *
-     * @param list<Throwable> $failures
-     */
-    public static function throwTogether(array $failures, string $message): void
-    {
-        if (count($failures) === 1) {
-            throw $failures[0];
-        }
-        if ($failures !== []) {
-            throw new self($message, $failures);
-        }
-    }
 }

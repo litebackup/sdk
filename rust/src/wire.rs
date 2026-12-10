@@ -173,6 +173,13 @@ pub(crate) fn millis(duration: Duration) -> u64 {
     u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
 }
 
+/// A duration in whole milliseconds rounded half up, so half a millisecond
+/// is 1: an event wait's `wait_millis`, which is 0, and not sent, only for a
+/// wait under half a millisecond.
+pub(crate) fn rounded_millis(duration: Duration) -> u64 {
+    millis(duration.saturating_add(Duration::from_micros(500)))
+}
+
 /// Resolves a path against the working directory and cleans it lexically,
 /// removing `.` and `..` segments; the daemon needs absolute paths. A path
 /// that is not UTF-8 cannot go into a request and is `invalid_argument`.
@@ -234,26 +241,41 @@ pub(crate) fn compare_versions(left: &str, right: &str) -> std::cmp::Ordering {
     std::cmp::Ordering::Equal
 }
 
+/// Litebackup 2.0.0, which works with no 1.x peer; a daemon older than it is
+/// a 1.x daemon.
+const FIRST_VERSION: &str = "2.0.0";
+
 /// Refuses a daemon older than [`MINIMUM_DAEMON_VERSION`], or one that does
-/// not report its version, saying how to replace it.
-pub(crate) fn check_daemon_version(client_version: &str, session: Option<&str>) -> Result<()> {
-    if !client_version.is_empty()
-        && compare_versions(client_version, MINIMUM_DAEMON_VERSION) != std::cmp::Ordering::Less
+/// not report its version, saying how to replace it. `sent` says the refused
+/// answer was to a call the daemon received, which it may have carried out.
+pub(crate) fn check_daemon_version(daemon_version: &str, session: Option<&str>, sent: bool) -> Result<()> {
+    if !daemon_version.is_empty()
+        && compare_versions(daemon_version, MINIMUM_DAEMON_VERSION) != std::cmp::Ordering::Less
     {
         return Ok(());
     }
-    let reported = if client_version.is_empty() {
+    let reported = if daemon_version.is_empty() {
         "does not report its version".to_owned()
     } else {
-        format!("is version {client_version}")
+        format!("is version {daemon_version}")
     };
+    let acted = if sent { "The request was sent, and the daemon may have acted on it. " } else { "" };
+    // A 1.x daemon cannot be upgraded in place: 2.0.0 reads nothing 1.x wrote.
+    let fresh_install =
+        if !daemon_version.is_empty() && compare_versions(daemon_version, FIRST_VERSION) == std::cmp::Ordering::Less {
+            "Litebackup 2.0.0 does not work with 1.x daemons and does not upgrade data written by 1.x, \
+             so start a fresh installation. "
+        } else {
+            ""
+        };
     let drain = session
         .map_or_else(|| "litebackup drain".to_owned(), |session| format!("litebackup drain --session {session}"));
     Err(Error::new(
-        ErrorCode::DAEMON_UNSUPPORTED,
+        ErrorCode::DaemonUnsupported,
         format!(
             "the litebackup daemon {reported}, and this SDK needs {MINIMUM_DAEMON_VERSION} or later. \
-             Upgrade the server and all clients together. First stop the daemon with `{drain}`, \
+             {acted}{fresh_install}Upgrade the server and all clients together. \
+             First stop the daemon with `{drain}`, \
              or stop the service if `litebackup install service` runs it; \
              then install litebackup {MINIMUM_DAEMON_VERSION} on the server and all clients \
              and restart them"
@@ -263,8 +285,8 @@ pub(crate) fn check_daemon_version(client_version: &str, session: Option<&str>) 
 
 /// The error of a non-200 answer. A JSON object gives its `request_id` (else
 /// the response header's) and its `field`, with or without a code; with a
-/// string code it gives that code verbatim, its message, and its other
-/// fields that are not null as attributes. Anything else is `http_<status>`
+/// string code it gives that code verbatim, its message, and the saved rule
+/// of `rule_exists` when it is not null. Anything else is `http_<status>`
 /// with the trimmed text, or a code-less object's message.
 pub(crate) fn response_error(status: u16, header_request_id: Option<&str>, body: &[u8]) -> Error {
     let text = String::from_utf8_lossy(body);
@@ -288,8 +310,7 @@ pub(crate) fn response_error(status: u16, header_request_id: Option<&str>, body:
     };
     let error = match code {
         Some(Value::String(code)) if !code.is_empty() => {
-            fields.retain(|_, value| !value.is_null());
-            Error::new(code, message.unwrap_or_default()).with_status(status).with_attributes(fields)
+            Error::new(code, message.unwrap_or_default()).with_status(status).with_answer_fields(&fields)
         }
         _ => match message {
             Some(message) => Error::new(format!("http_{status}"), message).with_status(status),
@@ -302,7 +323,7 @@ pub(crate) fn response_error(status: u16, header_request_id: Option<&str>, body:
 /// Decodes a 200 answer, or fails with `invalid_response`.
 pub(crate) fn decode_answer<T: DeserializeOwned>(path: &str, body: &[u8]) -> Result<T> {
     serde_json::from_slice(body).map_err(|error| {
-        Error::new(ErrorCode::INVALID_RESPONSE, format!("decoding {path}: {error}")).with_status(200).with_source(error)
+        Error::new(ErrorCode::InvalidResponse, format!("decoding {path}: {error}")).with_status(200).with_source(error)
     })
 }
 
@@ -331,13 +352,14 @@ pub(crate) const LIST_PAGE_LIMIT: u32 = 1000;
 /// Errors that end an event watch instead of being retried.
 pub(crate) fn ends_watch(error: &Error) -> bool {
     [
-        ErrorCode::SDK_UNSUPPORTED,
-        ErrorCode::CLOSED,
-        ErrorCode::CANCELLED,
-        ErrorCode::INVALID_ARGUMENT,
-        ErrorCode::CURSOR_EXPIRED,
+        ErrorCode::SdkUnsupported,
+        ErrorCode::DaemonUnsupported,
+        ErrorCode::Closed,
+        ErrorCode::Cancelled,
+        ErrorCode::InvalidArgument,
+        ErrorCode::CursorExpired,
     ]
-    .contains(&error.code())
+    .contains(error.code())
 }
 
 #[cfg(test)]
@@ -361,8 +383,8 @@ mod tests {
 
     #[test]
     fn queries_are_percent_encoded() {
-        let call = Call::get("/v1/databases/status", vec![("name", "agents/42 a.sqlite".to_owned())]);
-        assert_eq!(call.target(), "/v1/databases/status?name=agents%2F42%20a.sqlite");
+        let call = Call::get("/v1/databases/get", vec![("name", "agents/42 a.sqlite".to_owned())]);
+        assert_eq!(call.target(), "/v1/databases/get?name=agents%2F42%20a.sqlite");
     }
 
     #[test]
@@ -372,23 +394,20 @@ mod tests {
             None,
             br#"{"code":"bucket_unreachable","message":"m","request_id":"r1","field":"x","extra":1}"#,
         );
-        assert_eq!((error.code(), error.message(), error.status()), ("bucket_unreachable", "m", 503));
-        assert_eq!(error.attributes().get("extra"), Some(&Value::from(1)));
+        assert_eq!((error.code().as_str(), error.message(), error.status()), ("bucket_unreachable", "m", 503));
         assert_eq!((error.request_id(), error.field()), (Some("r1"), Some("x")));
-        assert!(error.attributes().get("request_id").is_none() && error.attributes().get("field").is_none());
         let error = response_error(502, Some("req-1"), b"  <html>bad gateway</html>\n");
-        assert_eq!((error.code(), error.message()), ("http_502", "<html>bad gateway</html>"));
+        assert_eq!((error.code().as_str(), error.message()), ("http_502", "<html>bad gateway</html>"));
         assert_eq!((error.request_id(), error.field()), (Some("req-1"), None));
         let error = response_error(500, None, br#"{"message":"no code"}"#);
-        assert_eq!((error.code(), error.message()), ("http_500", "no code"));
+        assert_eq!((error.code().as_str(), error.message()), ("http_500", "no code"));
     }
 
     #[test]
     fn an_object_without_a_code_has_its_request_id_and_field() {
         let error = response_error(500, Some("header-id"), br#"{"code":7,"request_id":"r1","field":"path"}"#);
-        assert_eq!(error.code(), "http_500");
+        assert_eq!(error.code().as_str(), "http_500");
         assert_eq!((error.request_id(), error.field()), (Some("r1"), Some("path")));
-        assert!(error.attributes().is_empty());
         let error = response_error(500, Some("header-id"), br#"{"message":"m","request_id":""}"#);
         assert_eq!(error.request_id(), Some("header-id"));
         let error = response_error(500, None, br#"{"message":"m","request_id":""}"#);
@@ -396,9 +415,14 @@ mod tests {
     }
 
     #[test]
-    fn attributes_leave_null_fields_out() {
-        let error = response_error(404, None, br#"{"code":"not_found","message":"m","rule":null,"other":0}"#);
-        assert_eq!(error.attributes().get("rule"), None);
-        assert_eq!(error.attributes().get("other"), Some(&Value::from(0)));
+    fn a_rule_comes_only_from_rule_exists() {
+        let rule = r#"{"id":"r1","path":"/a.db","name":"a.db","name_prefix":"","watch":"poll","maximum_local_databases":0,"offload_durability":"server","offload_rollback_journal":false,"failover":false}"#;
+        let exists = format!(r#"{{"code":"rule_exists","message":"m","rule":{rule}}}"#);
+        let error = response_error(409, None, exists.as_bytes());
+        assert_eq!(error.rule().map(|rule| rule.id.as_str()), Some("r1"));
+        let conflict = format!(r#"{{"code":"conflict","message":"m","rule":{rule}}}"#);
+        assert!(response_error(409, None, conflict.as_bytes()).rule().is_none());
+        let null = response_error(409, None, br#"{"code":"rule_exists","message":"m","rule":null}"#);
+        assert!(null.rule().is_none());
     }
 }

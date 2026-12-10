@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import builtins
 import contextlib
 import json
 import os
@@ -11,7 +12,6 @@ import socket
 import stat
 import threading
 import time
-from collections.abc import Callable
 from datetime import timedelta
 from pathlib import Path
 from typing import Any, cast
@@ -21,23 +21,29 @@ import pytest
 from litebackup import (
     API_KEY_ENVIRONMENT,
     AsyncLitebackup,
+    Durability,
     ErrorCode,
+    EventType,
     Litebackup,
     LitebackupError,
+    ReadinessReason,
+    Role,
+    WatchMethod,
     _decode,
     _failover,
     _foreground,
     _launch,
     _wire,
-    litebackup_binary,
-    session_socket,
+    models,
 )
+from litebackup import client as client_module
 from litebackup._async_transport import AsyncTransport
-from litebackup._binary import start_failure_message
+from litebackup._binary import litebackup_binary, start_failure_message
 from litebackup._generated import error_codes as spec_codes
-from litebackup._generated import models
+from litebackup._paths import session_socket
+from litebackup._release import SignatureError, find_release
 from litebackup._transport import SyncTransport
-from litebackup.release import SignatureError, find_release
+from litebackup.errors import new_error
 
 from .contract_daemon import ContractDaemon, Received, Reply
 
@@ -63,8 +69,8 @@ def test_requests_reuse_one_connection() -> None:
     try:
         with Litebackup(socket_path=daemon.socket_path) as client:
             for _ in range(5):
-                assert client.rules.list() == []
-            assert client.client_version == "1.19.0"
+                assert list(client.backups.list()) == []
+            assert client.daemon_version == "2.0.0"
         assert len(connections) == 1
     finally:
         daemon.close()
@@ -74,12 +80,12 @@ def test_close_fails_later_calls_and_never_shuts_down() -> None:
     daemon = ContractDaemon(empty_rules)
     try:
         client = Litebackup(socket_path=daemon.socket_path)
-        client.rules.list()
+        list(client.backups.list())
         client.close()
         with pytest.raises(LitebackupError) as raised:
-            client.rules.list()
+            list(client.backups.list())
         assert raised.value.code == "closed"
-        assert all(received.path != "/v1/session/shutdown" for received in daemon.received)
+        assert all(received.path != "/v1/sessions/shutdown" for received in daemon.received)
     finally:
         daemon.close()
 
@@ -89,7 +95,7 @@ def test_close_ends_a_pending_call() -> None:
 
     def slow(_received: Received) -> Reply:
         release.wait(10)
-        return 200, "application/json", b'{"events":[],"next":0}'
+        return 200, "application/json", b'{"events":[],"next_event_id":0}'
 
     daemon = ContractDaemon(slow)
     try:
@@ -116,13 +122,27 @@ def test_close_ends_a_pending_call() -> None:
         daemon.close()
 
 
+async def test_events_page_reads_after_an_event_id() -> None:
+    """events.page(after=...) sends the event ID, in the sync and the async client alike."""
+    daemon = ContractDaemon(lambda _received: (200, "application/json", b'{"events":[],"next_event_id":41}'))
+    try:
+        with Litebackup(socket_path=daemon.socket_path) as client:
+            assert client.events.page(after=-1).items == []
+        async with AsyncLitebackup(socket_path=daemon.socket_path) as async_client:
+            assert (await async_client.events.page(after=7, limit=10)).items == []
+        pages = [received.query for received in daemon.received if received.path == "/v1/events/list"]
+        assert pages == [{"after_event_id": "-1"}, {"after_event_id": "7", "limit": "10"}]
+    finally:
+        daemon.close()
+
+
 async def test_async_cancellation_propagates_and_the_client_still_works() -> None:
     gate = threading.Event()
 
     def slow_then_fast(received: Received) -> Reply:
         if received.query.get("wait_millis"):
             gate.wait(10)
-        return 200, "application/json", b'{"events":[],"next":0}'
+        return 200, "application/json", b'{"events":[],"next_event_id":0}'
 
     daemon = ContractDaemon(slow_then_fast)
     try:
@@ -134,7 +154,7 @@ async def test_async_cancellation_propagates_and_the_client_still_works() -> Non
             with pytest.raises(asyncio.CancelledError):
                 await task
             gate.set()
-            assert (await client.events.page()).next == 0
+            assert (await client.events.page()).next_cursor == "0"
     finally:
         gate.set()
         daemon.close()
@@ -145,7 +165,7 @@ def test_explicit_socket_never_launches(tmp_path: Path) -> None:
         pytest.raises(LitebackupError) as raised,
         Litebackup(socket_path=str(tmp_path / "missing.sock"), binary_path="/bin/false") as client,
     ):
-        client.rules.list()
+        list(client.backups.list())
     assert raised.value.code == "connection_failed"
 
 
@@ -192,13 +212,23 @@ def test_session_sockets(tmp_path: Path) -> None:
     assert session_socket(None, {"LITEBACKUP_SESSION": "jobs", "XDG_RUNTIME_DIR": "/r", "HOME": str(tmp_path)}, missing)[0] == "jobs"
     service = tmp_path / ".config" / "litebackup"
     service.mkdir(parents=True)
-    (service / "service.json").write_text(json.dumps({"format": "1.12.0", "runtime_directory": "/var/run/litebackup-user"}))
+    (service / "service.json").write_text(json.dumps({"format": 1, "runtime_directory": "/var/run/litebackup-user"}))
     assert session_socket("web", {"HOME": str(tmp_path)}, missing)[1] == "/var/run/litebackup-user/web/client.sock"
     system = tmp_path / "client.json"
-    system.write_text(json.dumps({"format": "1.12.0", "uid": os.getuid(), "runtime_directory": "/run/litebackup"}))
+    system.write_text(json.dumps({"format": 1, "uid": os.getuid(), "runtime_directory": "/run/litebackup"}))
     assert session_socket("web", {"HOME": str(tmp_path)}, str(system))[1] == "/run/litebackup/web/client.sock"
     with pytest.raises(LitebackupError):
         session_socket("Bad Name", {}, missing)
+
+
+def test_session_socket_denies_a_relative_home_or_temporary_directory(tmp_path: Path) -> None:
+    missing = str(tmp_path / "client.json")
+    with pytest.raises(LitebackupError) as raised:
+        session_socket(None, {"HOME": "user", "XDG_RUNTIME_DIR": str(tmp_path)}, missing)
+    assert raised.value.code == "invalid_argument" and "set HOME to an absolute directory" in raised.value.message
+    with pytest.raises(LitebackupError) as raised:
+        session_socket(None, {"HOME": str(tmp_path), "TMPDIR": "tmp"}, missing)
+    assert raised.value.code == "invalid_argument" and "set XDG_RUNTIME_DIR or TMPDIR" in raised.value.message
 
 
 @pytest.mark.parametrize(
@@ -206,7 +236,9 @@ def test_session_sockets(tmp_path: Path) -> None:
     [
         '{"runtime_directory": "/run/litebackup"}',
         '{"format": "1.10.0", "uid": 0, "runtime_directory": "/run/litebackup"}',
-        '{"format": "1.12.0"}',
+        '{"format": "1.12.0", "runtime_directory": "/run/litebackup"}',
+        '{"format": true, "runtime_directory": "/run/litebackup"}',
+        '{"format": 1}',
         "not JSON",
     ],
 )
@@ -217,9 +249,39 @@ def test_unsupported_service_format(tmp_path: Path, content: str, system: bool) 
     path = tmp_path / "client.json" if system else service
     path.write_text(content)
     environment = {"HOME": str(tmp_path), "XDG_RUNTIME_DIR": str(tmp_path)}
-    with pytest.raises(LitebackupError, match=r"start a fresh installation of 1\.12\.0") as raised:
+    with pytest.raises(LitebackupError, match=r"start a fresh installation of Litebackup 2\.0\.0") as raised:
         session_socket(None, environment, str(tmp_path / "client.json"))
     assert raised.value.code == "invalid_argument"
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        '{"format": 2, "uid": 0, "runtime_directory": "/run/litebackup"}',
+        '{"format": 2, "runtime_directory": {"default": "/run/litebackup"}}',
+        '{"format": 2, "runtime_directories": ["/run/litebackup"]}',
+    ],
+)
+@pytest.mark.parametrize("system", [True, False])
+def test_newer_service_format(tmp_path: Path, content: str, system: bool) -> None:
+    service = tmp_path / ".config" / "litebackup" / "service.json"
+    service.parent.mkdir(parents=True)
+    path = tmp_path / "client.json" if system else service
+    path.write_text(content)
+    environment = {"HOME": str(tmp_path), "XDG_RUNTIME_DIR": str(tmp_path)}
+    with pytest.raises(LitebackupError, match=r"upgrade the SDK") as raised:
+        session_socket(None, environment, str(tmp_path / "client.json"))
+    assert raised.value.code == "invalid_argument"
+
+
+@pytest.mark.parametrize("system", [True, False])
+def test_service_format_tolerates_an_optional_field(tmp_path: Path, system: bool) -> None:
+    service = tmp_path / ".config" / "litebackup" / "service.json"
+    service.parent.mkdir(parents=True)
+    path = tmp_path / "client.json" if system else service
+    path.write_text('{"format": 1, "uid": 0, "runtime_directory": "/run/litebackup", "future": true}')
+    environment = {"HOME": str(tmp_path), "XDG_RUNTIME_DIR": str(tmp_path)}
+    session_socket("web", environment, str(tmp_path / "client.json"))
 
 
 CREDENTIAL_ID = "019f6391-ab47-7a60-980f-7027b891bdc7"
@@ -316,14 +378,14 @@ async def test_stopping_with_an_empty_name_or_id_sends_nothing() -> None:
                 client.backups.stop("")
             assert raised.value.code == "invalid_argument"
             with pytest.raises(LitebackupError) as raised:
-                client.rules.stop("")
+                client.backups.stop_rule("")
             assert raised.value.code == "invalid_argument"
         async with AsyncLitebackup(socket_path=daemon.socket_path) as async_client:
             with pytest.raises(LitebackupError) as raised:
                 await async_client.backups.stop("")
             assert raised.value.code == "invalid_argument"
             with pytest.raises(LitebackupError) as raised:
-                await async_client.rules.stop("")
+                await async_client.backups.stop_rule("")
             assert raised.value.code == "invalid_argument"
         assert daemon.received == []
     finally:
@@ -340,14 +402,14 @@ async def test_backup_start_sends_a_latency_in_milliseconds_and_reads_it_back() 
     daemon = ContractDaemon(echo_rule_latency)
     try:
         with Litebackup(socket_path=daemon.socket_path) as client:
-            assert client.backups.start("/var/lib/app/a.db", latency=timedelta(minutes=2)).latency_millis == 120_000
-            assert client.backups.start("/var/lib/app/a.db").latency_millis is None
+            assert client.backups.start("/var/lib/app/a.db", latency=timedelta(minutes=2)).latency == timedelta(minutes=2)
+            assert client.backups.start("/var/lib/app/a.db").latency is None
             for too_long in (timedelta(hours=25), -1):
                 with pytest.raises(LitebackupError) as raised:
                     client.backups.start("/var/lib/app/a.db", latency=too_long)
                 assert raised.value.code == "invalid_argument"
         async with AsyncLitebackup(socket_path=daemon.socket_path) as async_client:
-            assert (await async_client.backups.start("/var/lib/app/a.db", latency=0.25)).latency_millis == 250
+            assert (await async_client.backups.start("/var/lib/app/a.db", latency=0.25)).latency == timedelta(milliseconds=250)
         bodies = [received.json() for received in daemon.received if received.path == "/v1/backup-rules/start"]
         assert bodies == [
             {"path": "/var/lib/app/a.db", "latency_millis": 120_000},
@@ -598,6 +660,8 @@ class ClosingDaemon:
     def __init__(self, socket_path: str, plan: list[str]) -> None:
         self.plan = plan
         self.requests = 0
+        # The method and path of each request, in the order they arrived.
+        self.routes: list[str] = []
         self.connections = 0
         self._lock = threading.Lock()
         self._both_arrived = threading.Barrier(2)
@@ -625,10 +689,12 @@ class ClosingDaemon:
                     if not data:
                         return
                     received += data
-                _, _, received = received.partition(b"\r\n\r\n")
+                head, _, received = received.partition(b"\r\n\r\n")
+                method, path, _ = head.split(b"\r\n", 1)[0].decode().split(" ", 2)
                 with self._lock:
                     index = self.requests
                     self.requests += 1
+                    self.routes.append(f"{method} {path}")
                 if self.plan[index] == "close":
                     return
                 if index < 2:
@@ -703,9 +769,10 @@ def test_a_post_on_a_closed_reused_connection_is_never_sent_again(tmp_path: Path
         for thread in filling:
             thread.join(10)
         with pytest.raises(LitebackupError) as raised:
-            transport.request("POST", "/v1/backups/sync", b"{}", 10)
+            transport.request("POST", "/v1/databases/sync", b'{"name":"app.sqlite"}', 10)
         assert raised.value.code == "connection_failed"
         assert daemon.requests == 3
+        assert daemon.routes[2] == "POST /v1/databases/sync"
     finally:
         transport.close()
         daemon.close()
@@ -728,14 +795,14 @@ class FailoverDaemon:
         elif received.path == "/v1/backup-rules/stop":
             self.stopped_before_stop_request.append(bool(self.failover and self.failover.stopped))
             body = {"lease_pending": False}
-        elif received.query.get("after") == "-1":
-            body = {"events": [], "next": 0}
+        elif received.query.get("after_event_id") == "-1":
+            body = {"events": [], "next_event_id": 0}
         else:
             threading.Event().wait(0.01)
             self.page += 1
             role = "replica" if self.page % 2 else "origin"
             event = {"id": self.page, "time": "2026-01-01T00:00:00Z", "type": "role_changed", "message": role, "name": "app.sqlite"}
-            body = {"events": [{**event, "role": role}], "next": self.page}
+            body = {"events": [{**event, "role": role}], "next_event_id": self.page}
         return 200, "application/json", json.dumps(body).encode()
 
 
@@ -818,7 +885,7 @@ def test_close_ends_a_failover_callback_waiting_on_the_client() -> None:
 
     class HangingWriter(FailoverDaemon):
         def reply(self, received: Received) -> Reply:
-            if received.path == "/v1/databases/writer":
+            if received.path == "/v1/databases/get-writer":
                 hang.wait(10)
             return super().reply(received)
 
@@ -869,7 +936,7 @@ class ExpiredCursorDaemon:
 
     def reply(self, received: Received) -> Reply:
         database = {"name": "app.sqlite", "path": "/data/app.sqlite", "role": "origin", "state": "syncing"}
-        after = received.query.get("after", "0")
+        after = received.query.get("after_event_id", "0")
         status = 200
         if received.path == "/v1/failovers/start":
             writer = {"name": "app.sqlite", "active": True, "this_machine": False, "writer_machine_label": "a"}
@@ -877,7 +944,7 @@ class ExpiredCursorDaemon:
         elif received.path == "/v1/backup-rules/stop":
             self.reads.append("stop")
             body = {"lease_pending": False}
-        elif received.path == "/v1/databases/status":
+        elif received.path == "/v1/databases/get":
             assert received.query.get("name") == "app.sqlite"
             self.role_reads += 1
             if self.role_reads <= self.failed_role_reads:
@@ -890,7 +957,7 @@ class ExpiredCursorDaemon:
             self.log_end_reads += 1
             if self.log_end_reads > 1:
                 self.reads.append("log end")
-            body = {"events": [], "next": 7 if self.log_end_reads == 1 else 20}
+            body = {"events": [], "next_event_id": 7 if self.log_end_reads == 1 else 20}
         elif after == "7":
             status = 410
             body = {"code": ErrorCode.CURSOR_EXPIRED, "message": "events after 7 are no longer kept"}
@@ -898,10 +965,10 @@ class ExpiredCursorDaemon:
             self.fresh_pages += 1
             self.reads.append("after 20")
             event = {"id": 21, "time": "2026-01-01T00:00:00Z", "type": "role_changed", "message": "replica", "name": "app.sqlite"}
-            body = {"events": [{**event, "role": "replica"}], "next": 21}
+            body = {"events": [{**event, "role": "replica"}], "next_event_id": 21}
         else:
             threading.Event().wait(0.05)
-            body = {"events": [], "next": int(after)}
+            body = {"events": [], "next_event_id": int(after)}
         return status, "application/json", json.dumps(body).encode()
 
     def resume_expectations(self) -> tuple[list[str], list[str]]:
@@ -928,7 +995,7 @@ def test_failover_resumes_from_the_log_end_on_an_expired_cursor(failed_role_read
     try:
         with Litebackup(socket_path=fake.daemon.socket_path) as client:
             failover = client.failovers.start(
-                "/data/app.sqlite", on_role_change=on_role_change, on_error=lambda error: heard.append(error.code)
+                "/data/app.sqlite", on_role_change=on_role_change, on_error=lambda error: heard.append(error_code(error))
             )
             assert followed.wait(5)
             threading.Event().wait(0.2)
@@ -953,7 +1020,7 @@ async def test_async_failover_resumes_from_the_log_end_on_an_expired_cursor(fail
     try:
         async with AsyncLitebackup(socket_path=fake.daemon.socket_path) as client:
             failover = await client.failovers.start(
-                "/data/app.sqlite", on_role_change=on_role_change, on_error=lambda error: heard.append(error.code)
+                "/data/app.sqlite", on_role_change=on_role_change, on_error=lambda error: heard.append(error_code(error))
             )
             await asyncio.wait_for(followed.wait(), 5)
             await asyncio.sleep(0.2)
@@ -970,7 +1037,7 @@ def test_failover_stopped_on_an_expired_cursor_reads_nothing_more() -> None:
     try:
         with Litebackup(socket_path=fake.daemon.socket_path) as client:
 
-            def stop_on_error(error: LitebackupError) -> None:
+            def stop_on_error(error: Exception) -> None:
                 assert started.wait(5)
                 failover.stop()
                 stopped.set()
@@ -980,6 +1047,71 @@ def test_failover_stopped_on_an_expired_cursor_reads_nothing_more() -> None:
             assert stopped.wait(5)
             failover._join()
             assert fake.reads == ["stop"]
+    finally:
+        fake.daemon.close()
+
+
+class OlderDaemon:
+    """Starts an origin failover, then answers its first long-poll as a 1.x daemon put at the socket after the client connected."""
+
+    def __init__(self) -> None:
+        self.long_polls = 0
+        self.daemon = ContractDaemon(self.reply)
+
+    def reply(self, received: Received) -> Reply:
+        if received.path == "/v1/failovers/start":
+            database = {"name": "app.sqlite", "path": "/data/app.sqlite", "role": "origin", "state": "syncing"}
+            writer = {"name": "app.sqlite", "active": True, "this_machine": True, "writer_machine_label": "a"}
+            body: object = {"name": "app.sqlite", "path": "/data/app.sqlite", "role": "origin", "database": database, "writer": writer}
+        elif received.query.get("after_event_id") == "-1":
+            body = {"events": [], "next_event_id": 7}
+        else:
+            self.long_polls += 1
+            self.daemon.later_version, self.daemon.later_version_set = "1.22.0", True
+            body = {"events": [], "next_event_id": 7}
+        return 200, "application/json", json.dumps(body).encode()
+
+
+def test_failover_ends_on_an_older_daemon() -> None:
+    fake = OlderDaemon()
+    roles: list[str] = []
+    errors: list[str] = []
+    try:
+        with Litebackup(socket_path=fake.daemon.socket_path) as client:
+            failover = client.failovers.start(
+                "/data/app.sqlite", on_role_change=roles.append, on_error=lambda error: errors.append(error_code(error))
+            )
+            await_reported(lambda: len(errors) == 1)
+            failover._join()
+            # Following ended: the role is unknown and nothing is read again.
+            assert (roles, errors, fake.long_polls) == (["origin", "unknown"], [ErrorCode.DAEMON_UNSUPPORTED], 1)
+            assert failover.role == "unknown"
+            # The older daemon refuses the rule stop too.
+            with pytest.raises(LitebackupError) as stopped:
+                failover.stop()
+            assert stopped.value.code == ErrorCode.DAEMON_UNSUPPORTED
+    finally:
+        fake.daemon.close()
+
+
+async def test_async_failover_ends_on_an_older_daemon() -> None:
+    fake = OlderDaemon()
+    roles: list[str] = []
+    errors: list[str] = []
+    try:
+        async with AsyncLitebackup(socket_path=fake.daemon.socket_path) as client:
+            failover = await client.failovers.start(
+                "/data/app.sqlite", on_role_change=roles.append, on_error=lambda error: errors.append(error_code(error))
+            )
+            await await_reported_async(lambda: len(errors) == 1)
+            await asyncio.wait_for(failover._task, 5)
+            # Following ended: the role is unknown and nothing is read again.
+            assert (roles, errors, fake.long_polls) == (["origin", "unknown"], [ErrorCode.DAEMON_UNSUPPORTED], 1)
+            assert failover.role == "unknown"
+            # The older daemon refuses the rule stop too.
+            with pytest.raises(LitebackupError) as stopped:
+                await failover.stop()
+            assert stopped.value.code == ErrorCode.DAEMON_UNSUPPORTED
     finally:
         fake.daemon.close()
 
@@ -997,7 +1129,7 @@ class RoleDaemon:
         # What role reads answer, how many there were, and the events the look past the log end 9 finds.
         self.role_read = "origin"
         self.role_reads = 0
-        self.raced_changes: dict[str, Any] = {"events": [], "next": 9}
+        self.raced_changes: dict[str, Any] = {"events": [], "next_event_id": 9}
         # From which role read on the database reads as conflicted, as a refused file does; 0 never.
         self.conflicted_from_read = 0
         self.log_end_cursors: list[str] = []
@@ -1006,7 +1138,7 @@ class RoleDaemon:
 
     def reply(self, received: Received) -> Reply:
         database = {"name": "app.sqlite", "path": "/data/app.sqlite", "role": "origin", "state": "syncing"}
-        after = received.query.get("after", "0")
+        after = received.query.get("after_event_id", "0")
         status = 200
         if received.path == "/v1/failovers/start":
             writer = {"name": "app.sqlite", "active": True, "this_machine": True, "writer_machine_label": "a"}
@@ -1016,21 +1148,23 @@ class RoleDaemon:
         elif "wait_millis" not in received.query and received.path == "/v1/events/list":
             if self.returned and after != "-1":
                 # The look past the log end after the role read.
-                body = self.raced_changes if after == "9" else {"events": [], "next": int(after)}
+                body = self.raced_changes if after == "9" else {"events": [], "next_event_id": int(after)}
             else:
                 if self.returned:
                     self.log_end_cursors.append(after)
                 # Once returned, the first log end read is 9 and later ones find the raced changes' end.
                 body = {
                     "events": [],
-                    "next": 7 if not self.returned else 9 if len(self.log_end_cursors) == 1 else self.raced_changes["next"],
+                    "next_event_id": (
+                        7 if not self.returned else 9 if len(self.log_end_cursors) == 1 else self.raced_changes["next_event_id"]
+                    ),
                 }
         elif self.long_polls != "empty pages":
             # Long-polls and role reads fail alike, so the role stays unknown.
             if self.long_polls == "no answer":
                 self.hang.wait(10)
             status, body = 503, {"code": spec_codes.UNAVAILABLE, "message": "the daemon is busy"}
-        elif received.path == "/v1/databases/status":
+        elif received.path == "/v1/databases/get":
             self.role_reads += 1
             body = {**database, "role": self.role_read}
             if 0 < self.conflicted_from_read <= self.role_reads:
@@ -1041,15 +1175,21 @@ class RoleDaemon:
             denial = {"id": 9, "time": "2026-01-01T00:01:00Z", "type": "denied", "message": DENIED_MESSAGE, "name": "app.sqlite"}
             denial["path"] = "/data/app.sqlite"
             raced = self.raced_changes["events"] if isinstance(self.raced_changes["events"], list) else []
-            body = {"events": [older, denial, *raced], "next": max([9, *(event["id"] for event in raced)])}
+            body = {"events": [older, denial, *raced], "next_event_id": max([9, *(event["id"] for event in raced)])}
         else:
             threading.Event().wait(0.05)
-            body = {"events": [], "next": int(after)}
+            body = {"events": [], "next_event_id": int(after)}
         return status, "application/json", json.dumps(body).encode()
 
     def close(self) -> None:
         self.hang.set()
         self.daemon.close()
+
+
+def error_code(error: Exception) -> ErrorCode | str:
+    """The code of an error a failover reported: a failed read, never a callback's own failure here."""
+    assert isinstance(error, LitebackupError), error
+    return error.code
 
 
 def await_reported(condition: Any, seconds: float = 5) -> None:
@@ -1083,67 +1223,6 @@ def test_failover_reports_the_start_role_once_and_is_unknown_once_stopped() -> N
         fake.close()
 
 
-FAILOVER_FIXTURES = Path(__file__).resolve().parents[2] / "testdata" / "contract" / "failover"
-
-
-def failover_start_reply(fixture: dict[str, Any]) -> Callable[[Received], Reply]:
-    """Answers a failover start and role reads from a failover fixture, and long-polls with nothing after 50 ms."""
-
-    def reply(received: Received) -> Reply:
-        body: object
-        if received.path == "/v1/failovers/start":
-            body = fixture["start"]
-        elif received.path == "/v1/databases/status":
-            body = fixture["role_read"]
-        elif received.path == "/v1/backup-rules/stop":
-            body = {"lease_pending": False}
-        elif "wait_millis" in received.query:
-            threading.Event().wait(0.05)
-            body = {"events": [], "next": int(received.query.get("after", "0"))}
-        else:
-            body = {"events": [], "next": 7}
-        return 200, "application/json", json.dumps(body).encode()
-
-    return reply
-
-
-FAILOVER_FIXTURE_NAMES = sorted(path.stem for path in FAILOVER_FIXTURES.glob("*.json"))
-
-
-@pytest.mark.parametrize("name", FAILOVER_FIXTURE_NAMES)
-def test_failover_start_reports_its_database_status_role(name: str) -> None:
-    fixture = json.loads((FAILOVER_FIXTURES / f"{name}.json").read_text())
-    daemon = ContractDaemon(failover_start_reply(fixture))
-    roles: list[str] = []
-    try:
-        with Litebackup(socket_path=daemon.socket_path) as client:
-            failover = client.failovers.start(fixture["start"]["path"], on_role_change=roles.append)
-            assert failover.role == fixture["role"]
-            await_reported(lambda: len(roles) == 1)
-            time.sleep(0.2)
-            assert roles == [fixture["role"]]
-            failover.stop()
-    finally:
-        daemon.close()
-
-
-@pytest.mark.parametrize("name", FAILOVER_FIXTURE_NAMES)
-async def test_async_failover_start_reports_its_database_status_role(name: str) -> None:
-    fixture = json.loads((FAILOVER_FIXTURES / f"{name}.json").read_text())
-    daemon = ContractDaemon(failover_start_reply(fixture))
-    roles: list[str] = []
-    try:
-        async with AsyncLitebackup(socket_path=daemon.socket_path) as client:
-            failover = await client.failovers.start(fixture["start"]["path"], on_role_change=roles.append)
-            assert failover.role == fixture["role"]
-            await await_reported_async(lambda: len(roles) == 1)
-            await asyncio.sleep(0.2)
-            assert roles == [fixture["role"]]
-            await failover.stop()
-    finally:
-        daemon.close()
-
-
 def test_failover_role_is_unknown_while_the_daemon_is_stopped() -> None:
     fake = RoleDaemon()
     roles: list[str] = []
@@ -1155,7 +1234,7 @@ def test_failover_role_is_unknown_while_the_daemon_is_stopped() -> None:
                 "/data/app.sqlite",
                 on_role_change=roles.append,
                 on_denied=denials.append,
-                on_error=lambda error: errors.append(error.code),
+                on_error=lambda error: errors.append(error_code(error)),
             )
             await_reported(lambda: roles == ["origin"])
             assert failover.is_origin
@@ -1216,7 +1295,7 @@ def test_failover_role_the_daemon_does_not_confirm_is_unknown_after_the_limit(lo
         with Litebackup(socket_path=fake.daemon.socket_path) as client:
             started = time.monotonic()
             failover = client.failovers.start(
-                "/data/app.sqlite", on_role_change=roles.append, on_error=lambda error: errors.append(error.code)
+                "/data/app.sqlite", on_role_change=roles.append, on_error=lambda error: errors.append(error_code(error))
             )
             await_reported(lambda: len(roles) == 2)
             elapsed = time.monotonic() - started
@@ -1255,7 +1334,7 @@ def test_failover_refreshes_role_after_logged_change() -> None:
         {"id": 10, "time": "2026-01-01T00:02:00Z", "type": "role_changed", "message": "origin", "name": "app.sqlite", "role": "origin"},
         {"id": 11, "time": "2026-01-01T00:03:00Z", "type": "role_changed", "message": "replica", "name": "app.sqlite", "role": "replica"},
     ]
-    fake.raced_changes = {"events": raced, "next": 11}
+    fake.raced_changes = {"events": raced, "next_event_id": 11}
     roles: list[str] = []
     try:
         with Litebackup(socket_path=fake.daemon.socket_path) as client:
@@ -1279,7 +1358,7 @@ def test_failover_refreshes_role_after_logged_denial() -> None:
     fake = RoleDaemon()
     fake.conflicted_from_read = 2
     denial = {"id": 10, "time": "2026-01-01T00:02:00Z", "type": "denied", "message": DENIED_MESSAGE, "name": "app.sqlite"}
-    fake.raced_changes = {"events": [denial], "next": 10}
+    fake.raced_changes = {"events": [denial], "next_event_id": 10}
     roles: list[str] = []
     denials: list[str] = []
     try:
@@ -1302,7 +1381,7 @@ def test_failover_refreshes_role_after_logged_denial() -> None:
 
 def test_a_read_a_closing_client_ended_clears_the_role_without_a_callback() -> None:
     roles: list[str] = []
-    status = _decode.decode(models.Failover, {"name": "app.sqlite", "path": "/data/app.sqlite", "role": "origin"})
+    status = _decode.decode(models.FailoverStatus, {"name": "app.sqlite", "path": "/data/app.sqlite", "role": "origin"})
     failover = _failover._FailoverState(status, roles.append, None, None)
     progress = _failover._FollowProgress(7)
     # The client's close ends calls in flight with closed before it stops following.
@@ -1325,7 +1404,7 @@ def fixed_log_end_events(after: int, own_change_in_scan: bool, newest: int) -> d
         if event_id == 2601:
             event.update(name="app.sqlite", role="replica", message="replica")
         events.append(event)
-    return {"events": events, "next": events[-1]["id"] if events else after}
+    return {"events": events, "next_event_id": events[-1]["id"] if events else after}
 
 
 class FixedLogEndDaemon:
@@ -1348,7 +1427,7 @@ class FixedLogEndDaemon:
 
     def reply(self, received: Received) -> Reply:
         database = {"name": "app.sqlite", "path": "/data/app.sqlite", "role": "origin", "state": "syncing"}
-        after = int(received.query.get("after", "0"))
+        after = int(received.query.get("after_event_id", "0"))
         own_change_in_scan = self.scan_condition == "role change on a later page"
         status = 200
         if received.path == "/v1/failovers/start":
@@ -1356,7 +1435,7 @@ class FixedLogEndDaemon:
             body: object = {"name": "app.sqlite", "path": "/data/app.sqlite", "role": "replica", "database": database, "writer": writer}
         elif received.path == "/v1/backup-rules/stop":
             body = {"lease_pending": False}
-        elif received.path == "/v1/databases/status":
+        elif received.path == "/v1/databases/get":
             self.role_reads += 1
             body = database
         elif "wait_millis" in received.query:
@@ -1371,7 +1450,7 @@ class FixedLogEndDaemon:
             if end == self.newest and self.role_reads == self.want_role_reads:
                 # This database becomes a replica after the look stopped.
                 self.newest = 2601
-            body = {"events": [], "next": end}
+            body = {"events": [], "next_event_id": end}
         elif self.scan_condition == "expired cursor" and self.scans == 0:
             self.scans += 1
             status, body = 410, {"code": ErrorCode.CURSOR_EXPIRED, "message": "pruned"}
@@ -1559,7 +1638,7 @@ async def test_a_failed_job_reports_its_first_diagnostic_after_long_output(tmp_p
     async with AsyncLitebackup(session="jobs", binary_path=binary, environment=_job_environment(tmp_path)) as client:
         with pytest.raises(LitebackupError) as raised:
             await client.backups.once(tmp_path / "a.db")
-    assert raised.value.code == "backup_failed"
+    assert raised.value.code == ErrorCode.BACKUP_FAILED and str(raised.value).startswith("backup_failed: ")
     assert "broken.db: not a database" in raised.value.message
 
 
@@ -1700,7 +1779,7 @@ def test_foreground_backup_reads_an_empty_api_key_as_none(tmp_path: Path) -> Non
 
 def test_a_draining_event_makes_the_role_unknown_until_the_next_role_change() -> None:
     roles: list[str] = []
-    status = _decode.decode(models.Failover, {"name": "app.sqlite", "path": "/data/app.sqlite", "role": "origin"})
+    status = _decode.decode(models.FailoverStatus, {"name": "app.sqlite", "path": "/data/app.sqlite", "role": "origin"})
     failover = _failover._FailoverState(status, roles.append, None, None)
     progress = _failover._FollowProgress(7)
     draining = {"id": 8, "time": "2026-01-01T00:00:00Z", "type": "draining", "message": "this machine is draining", "name": "app.sqlite"}
@@ -1712,15 +1791,15 @@ def test_a_draining_event_makes_the_role_unknown_until_the_next_role_change() ->
 
 
 def test_a_role_unknown_after_draining_is_read_again_after_a_quiet_long_poll() -> None:
-    status = _decode.decode(models.Failover, {"name": "app.sqlite", "path": "/data/app.sqlite", "role": "origin"})
+    status = _decode.decode(models.FailoverStatus, {"name": "app.sqlite", "path": "/data/app.sqlite", "role": "origin"})
     failover = _failover._FailoverState(status, None, None, None)
     progress = _failover._FollowProgress(7)
-    quiet = _decode.decode(models.EventList, {"events": [], "next": 8})
+    quiet = _decode.decode(_wire.EventList, {"events": [], "next_event_id": 8})
     failover._read_unknown_role_again(quiet, progress)
     assert not progress.role_read_pending
     draining = {"id": 8, "time": "2026-01-01T00:00:00Z", "type": "draining", "message": "this machine is draining", "name": "app.sqlite"}
     failover._apply_event(_decode.decode(models.Event, draining), progress)
-    failover._read_unknown_role_again(_decode.decode(models.EventList, {"events": [draining], "next": 8}), progress)
+    failover._read_unknown_role_again(_decode.decode(_wire.EventList, {"events": [draining], "next_event_id": 8}), progress)
     assert not progress.role_read_pending
     failover._read_unknown_role_again(quiet, progress)
     assert progress.role_read_pending and progress.log_end_pending
@@ -1737,7 +1816,7 @@ def test_a_role_read_while_the_daemon_drains_reports_unknown() -> None:
 
 
 def test_a_role_callback_that_stops_the_failover_hears_no_denial() -> None:
-    status = _decode.decode(models.Failover, {"name": "app.sqlite", "path": "/data/app.sqlite", "role": "origin"})
+    status = _decode.decode(models.FailoverStatus, {"name": "app.sqlite", "path": "/data/app.sqlite", "role": "origin"})
     denials: list[str] = []
     failover: _failover._FailoverState
 
@@ -1783,3 +1862,322 @@ async def test_unusable_binary_names_its_interpreter(tmp_path: Path) -> None:
     )
     absent = tmp_path / "absent"
     assert start_failure_message(str(absent), FileNotFoundError("no such file")) == f"starting {absent} failed: no such file"
+
+
+def bucket_sync_daemon(bucket_versions: list[int]) -> ContractDaemon:
+    """A daemon whose sync answers server version 3 and whose status reads answer the given bucket versions in turn."""
+    readings = iter(bucket_versions)
+
+    def reply(received: Received) -> Reply:
+        bucket = 1 if received.path == "/v1/databases/sync" else next(readings, bucket_versions[-1])
+        status: dict[str, Any] = {"name": "app.sqlite", "path": "/x", "role": "origin", "state": "synced"}
+        status |= {"synced_server": {"version": 3}, "synced_bucket": {"version": bucket}}
+        return 200, "application/json", json.dumps(status).encode()
+
+    return ContractDaemon(reply)
+
+
+async def test_a_bucket_sync_reads_status_until_the_bucket_holds_the_synced_version(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Durability is never sent: the sync is a server sync, then status reads until synced_bucket reaches synced_server."""
+    monkeypatch.setattr(_wire, "BUCKET_DURABILITY_POLL_SECONDS", 0.01)
+    daemon = bucket_sync_daemon([2, 3])
+    try:
+        with Litebackup(socket_path=daemon.socket_path) as client:
+            assert client.databases.sync("app.sqlite", durability=Durability.BUCKET).synced_bucket.version == 3
+            assert client.databases.sync("app.sqlite").synced_bucket.version == 1
+        async with AsyncLitebackup(socket_path=daemon.socket_path) as async_client:
+            assert (await async_client.databases.sync("app.sqlite", durability=Durability.BUCKET)).synced_bucket.version == 3
+        assert [received.path for received in daemon.received] == [
+            "/v1/databases/sync",
+            "/v1/databases/get",
+            "/v1/databases/get",
+            "/v1/databases/sync",
+            "/v1/databases/sync",
+            "/v1/databases/get",
+        ]
+        syncs = [cast(dict[str, Any], received.json()) for received in daemon.received if received.path == "/v1/databases/sync"]
+        assert all("durability" not in body for body in syncs)
+    finally:
+        daemon.close()
+
+
+async def test_a_bucket_sync_times_out(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(_wire, "BUCKET_DURABILITY_POLL_SECONDS", 0.01)
+    daemon = bucket_sync_daemon([1])
+    try:
+        with Litebackup(socket_path=daemon.socket_path) as client, pytest.raises(LitebackupError) as raised:
+            client.databases.sync("app.sqlite", durability=Durability.BUCKET, timeout=0.05)
+        assert raised.value.is_code(ErrorCode.TIMEOUT) and not isinstance(raised.value, builtins.TimeoutError)
+        async with AsyncLitebackup(socket_path=daemon.socket_path) as async_client:
+            with pytest.raises(LitebackupError) as async_raised:
+                await async_client.databases.sync("app.sqlite", durability=Durability.BUCKET, timeout=0.05)
+            assert async_raised.value.is_code(ErrorCode.TIMEOUT)
+    finally:
+        daemon.close()
+
+
+async def test_a_bucket_sync_status_read_gets_only_the_time_left(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A status read that hangs is cut off when the sync's timeout runs out, not after the read's own wait."""
+    monkeypatch.setattr(_wire, "BUCKET_DURABILITY_POLL_SECONDS", 0.01)
+
+    def reply(received: Received) -> Reply:
+        if received.path == "/v1/databases/get":
+            time.sleep(2)
+        status: dict[str, Any] = {"name": "app.sqlite", "path": "/x", "role": "origin", "state": "synced"}
+        status |= {"synced_server": {"version": 3}, "synced_bucket": {"version": 1}}
+        return 200, "application/json", json.dumps(status).encode()
+
+    daemon = ContractDaemon(reply)
+    try:
+        with Litebackup(socket_path=daemon.socket_path) as client:
+            started = time.monotonic()
+            with pytest.raises(LitebackupError) as raised:
+                client.databases.sync("app.sqlite", durability=Durability.BUCKET, timeout=0.3)
+            assert raised.value.is_code(ErrorCode.TIMEOUT) and time.monotonic() - started < 1.5
+        async with AsyncLitebackup(socket_path=daemon.socket_path) as async_client:
+            started = time.monotonic()
+            with pytest.raises(LitebackupError) as async_raised:
+                await async_client.databases.sync("app.sqlite", durability=Durability.BUCKET, timeout=0.3)
+            assert async_raised.value.is_code(ErrorCode.TIMEOUT) and time.monotonic() - started < 1.5
+    finally:
+        daemon.close()
+
+
+def lock_unavailable(_received: Received) -> Reply:
+    return 409, "application/json", b'{"code":"lock_unavailable","message":"another machine holds the write lock"}'
+
+
+async def test_try_acquire_answers_none_while_another_machine_holds_the_lock() -> None:
+    daemon = ContractDaemon(lock_unavailable)
+    try:
+        with Litebackup(socket_path=daemon.socket_path) as client:
+            assert client.databases.try_acquire("app.sqlite", path="/data/app.sqlite") is None
+            with pytest.raises(LitebackupError) as raised:
+                client.databases.acquire("app.sqlite", path="/data/app.sqlite", require_existing=True)
+            assert raised.value.is_code(ErrorCode.LOCK_UNAVAILABLE)
+        async with AsyncLitebackup(socket_path=daemon.socket_path) as async_client:
+            assert await async_client.databases.try_acquire("app.sqlite", path="/data/app.sqlite") is None
+        bodies = [cast(dict[str, Any], received.json()) for received in daemon.received]
+        assert [body.get("existing") for body in bodies] == [None, True, None]
+    finally:
+        daemon.close()
+
+
+def event(event_id: int, event_type: str, name: str) -> dict[str, Any]:
+    return {"id": event_id, "time": "2026-12-07T10:00:00Z", "type": event_type, "name": name, "message": ""}
+
+
+def event_pages(received: Received) -> Reply:
+    after = int(received.query.get("after_event_id", "0"))
+    if after < 2:
+        page = {"events": [event(1, "acquired", "main.sqlite"), event(2, "released", "other.sqlite")], "next_event_id": 2}
+    else:
+        page = {"events": [event(3, "released", "main.sqlite"), event(4, "acquired", "main.sqlite")], "next_event_id": 4}
+    return 200, "application/json", json.dumps(page).encode()
+
+
+async def test_watch_yields_the_asked_types_and_name_and_moves_past_the_rest() -> None:
+    daemon = ContractDaemon(event_pages)
+    try:
+        with Litebackup(socket_path=daemon.socket_path) as client:
+            watched = client.events.watch(types=[EventType.RELEASED], name="main.sqlite")
+            released = next(watched)
+            watched.close()
+            assert (released.id, released.type, released.name) == (3, EventType.RELEASED, "main.sqlite")
+            with pytest.raises(LitebackupError) as raised:
+                next(client.events.watch(types=[]))
+            assert raised.value.code == ErrorCode.INVALID_ARGUMENT
+        async with AsyncLitebackup(socket_path=daemon.socket_path) as async_client:
+            async_watched = async_client.events.watch(after=-1, types=[EventType.ACQUIRED])
+            assert (await anext(async_watched)).id == 1
+            await async_watched.aclose()
+        assert [received.query.get("after_event_id") for received in daemon.received] == [None, "2", "-1"]
+    finally:
+        daemon.close()
+
+
+def version_pages(received: Received) -> Reply:
+    """Pages of two versions; the cursor is the server's, opaque to the SDK, and a malformed one is invalid_argument."""
+    cursor = received.query.get("cursor", "0")
+    if not cursor.isdigit():
+        return 400, "application/json", b'{"code":"invalid_argument","message":"cursor is not a cursor of this list","field":"cursor"}'
+    after = int(cursor)
+    versions = [{"version": version, "state_digest": "00", "time": "2026-12-07T10:00:00Z"} for version in (after + 1, after + 2)]
+    page: dict[str, Any] = {"versions": versions, "next_cursor": str(after + 2)} if after < 4 else {"versions": [], "next_cursor": None}
+    return 200, "application/json", json.dumps(page).encode()
+
+
+def test_versions_pages_follow_next_cursor_to_the_end() -> None:
+    daemon = ContractDaemon(version_pages)
+    try:
+        with Litebackup(socket_path=daemon.socket_path) as client:
+            first = client.databases.versions_page("app.sqlite", limit=2)
+            assert [version.version for version in first.items] == [1, 2] and first.next_cursor == "2"
+            second = client.databases.versions_page("app.sqlite", cursor=first.next_cursor, limit=2)
+            assert [version.version for version in second.items] == [3, 4] and second.next_cursor == "4"
+            last = client.databases.versions_page("app.sqlite", cursor=second.next_cursor)
+            assert last.items == [] and last.next_cursor is None
+            with pytest.raises(LitebackupError) as raised:
+                client.databases.versions_page("app.sqlite", cursor="not a cursor")
+            assert raised.value.code == ErrorCode.INVALID_ARGUMENT
+    finally:
+        daemon.close()
+
+
+@pytest.mark.parametrize("code", ["lock_unavailable", "not_found", "conflict", "rule_exists", "timeout", "unavailable"])
+def test_every_code_is_one_error_type(code: str) -> None:
+    """No code has a class of its own, and none is the built-in TimeoutError; is_code checks the code."""
+    error = new_error(code, "message", status=409, request_id="r", field=None, attributes={})
+    assert type(error) is LitebackupError and error.code is ErrorCode(code) and str(error) == f"{code}: message"
+    assert error.is_code(ErrorCode(code)) and error.is_code(code) and not error.is_code("other")
+    assert not isinstance(error, builtins.TimeoutError)
+    assert error.lease_cleanup is None
+
+
+def test_an_unknown_code_is_stored_as_sent() -> None:
+    error = new_error("future_code", "message", status=503)
+    assert type(error.code) is str and error.code == "future_code"
+    assert error.is_code("future_code") and not error.is_code("unknown")
+    assert str(error) == "future_code: message" and "future_code" in repr(error)
+
+
+def test_a_rule_exists_error_carries_the_saved_rule() -> None:
+    rule = {"id": "rule", "path": "/x", "name": "x", "name_prefix": "", "watch": "poll", "latency_millis": 1500, "failover": False}
+    error = new_error("rule_exists", "a rule already exists", status=409, request_id=None, field=None, attributes={"rule": rule})
+    assert error.is_code(ErrorCode.RULE_EXISTS) and error.rule is not None
+    assert (error.rule.id, error.rule.watch, error.rule.latency) == ("rule", WatchMethod.POLL, timedelta(milliseconds=1500))
+    assert new_error("conflict", "busy", status=409, request_id=None, field=None, attributes={}).rule is None
+
+
+def deny_launch(*_arguments: object) -> None:
+    raise AssertionError("writer_ready started the daemon")
+
+
+async def deny_launch_async(*_arguments: object) -> None:
+    raise AssertionError("writer_ready started the daemon")
+
+
+async def test_writer_ready_never_starts_the_daemon(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A session whose daemon is not running is unavailable, connection_failed, and no daemon starts."""
+    monkeypatch.setattr(client_module, "launch_daemon", deny_launch)
+    monkeypatch.setattr(client_module, "launch_daemon_async", deny_launch_async)
+    environment = {"XDG_RUNTIME_DIR": str(tmp_path), "HOME": str(tmp_path)}
+    with Litebackup(session="readiness", environment=environment) as client:
+        readiness = client.databases.writer_ready("main.sqlite")
+    assert not readiness and readiness.reason == ReadinessReason.UNAVAILABLE
+    assert readiness.error is not None and readiness.error.is_code(ErrorCode.CONNECTION_FAILED)
+    async with AsyncLitebackup(session="readiness", environment=environment) as async_client:
+        async_readiness = await async_client.databases.writer_ready("main.sqlite")
+    assert async_readiness.reason == ReadinessReason.UNAVAILABLE
+    assert async_readiness.error is not None and async_readiness.error.is_code(ErrorCode.CONNECTION_FAILED)
+
+
+async def test_writer_ready_timeout_bounds_waiting_on_another_connect() -> None:
+    """A connect in progress elsewhere holds the connect lock; writer_ready answers unavailable within its timeout."""
+    daemon = ContractDaemon(lambda _received: (500, "text/plain", b""))
+    try:
+        with Litebackup(socket_path=daemon.socket_path) as client:
+            with client._connect_lock:
+                started = time.monotonic()
+                readiness = client.databases.writer_ready("main.sqlite", timeout=0.1)
+            assert time.monotonic() - started < 0.5
+            assert readiness.reason == ReadinessReason.UNAVAILABLE
+            assert readiness.error is not None and readiness.error.is_code(ErrorCode.TIMEOUT) and readiness.error.status == 0
+        async with AsyncLitebackup(socket_path=daemon.socket_path) as async_client:
+            async_client._connect_lock = asyncio.Lock()
+            async with async_client._connect_lock:
+                started = time.monotonic()
+                async_readiness = await async_client.databases.writer_ready("main.sqlite", timeout=0.1)
+            assert time.monotonic() - started < 0.5
+            assert async_readiness.reason == ReadinessReason.UNAVAILABLE
+            assert async_readiness.error is not None and async_readiness.error.is_code(ErrorCode.TIMEOUT)
+        assert daemon.received == []
+    finally:
+        daemon.close()
+
+
+async def test_writer_ready_raises_closed() -> None:
+    client = Litebackup(socket_path="/nonexistent/client.sock")
+    client.close()
+    with pytest.raises(LitebackupError) as raised:
+        client.databases.writer_ready("main.sqlite")
+    assert raised.value.is_code(ErrorCode.CLOSED)
+    async_client = AsyncLitebackup(socket_path="/nonexistent/client.sock")
+    await async_client.close()
+    with pytest.raises(LitebackupError) as async_raised:
+        await async_client.databases.writer_ready("main.sqlite")
+    assert async_raised.value.is_code(ErrorCode.CLOSED)
+
+
+def test_the_connect_probe_has_a_deadline() -> None:
+    assert _wire.connect_probe().deadline_seconds == _wire.CONNECT_PROBE_SECONDS == 30
+    assert _wire.connect_probe(0.25).deadline_seconds == 0.25
+
+
+async def test_events_page_rejects_after_and_cursor_together_as_invalid() -> None:
+    daemon = ContractDaemon(lambda _received: (200, "application/json", b'{"events":[],"next_event_id":0}'))
+    try:
+        with Litebackup(socket_path=daemon.socket_path) as client, pytest.raises(LitebackupError) as raised:
+            client.events.page(after=5, cursor="WzVd")
+        assert raised.value.is_code(ErrorCode.INVALID_ARGUMENT)
+        async with AsyncLitebackup(socket_path=daemon.socket_path) as async_client:
+            with pytest.raises(LitebackupError) as async_raised:
+                await async_client.events.page(after=0, cursor="WzVd")
+            assert async_raised.value.is_code(ErrorCode.INVALID_ARGUMENT)
+        assert daemon.received == []
+    finally:
+        daemon.close()
+
+
+async def test_versions_rejects_a_negative_limit_as_invalid() -> None:
+    with Litebackup(socket_path="/nonexistent/client.sock") as client, pytest.raises(LitebackupError) as raised:
+        list(client.databases.versions("main.sqlite", limit=-1))
+    assert raised.value.is_code(ErrorCode.INVALID_ARGUMENT)
+
+
+async def test_lists_stop_on_a_repeated_or_empty_cursor() -> None:
+    """A daemon that answers the cursor it was given, or an empty one, cannot make a list loop."""
+
+    def reply(received: Received) -> Reply:
+        cursor = received.query.get("cursor", "")
+        database = {"name": f"page-{cursor or 'first'}", "path": "/x", "role": "origin", "state": "synced"}
+        if received.path == "/v1/databases/list":
+            return 200, "application/json", json.dumps({"databases": [database], "next_cursor": cursor or "same"}).encode()
+        if received.path == "/v1/backup-rules/list":
+            return 200, "application/json", json.dumps({"rules": [], "next_cursor": ""}).encode()
+        return 200, "application/json", json.dumps({"prefixes": [], "replicas": [database], "next_cursor": "same"}).encode()
+
+    daemon = ContractDaemon(reply)
+    try:
+        with Litebackup(socket_path=daemon.socket_path) as client:
+            assert [database.name for database in client.databases.list()] == ["page-first", "page-same"]
+            assert list(client.backups.list()) == []
+            assert len(client.replicas.list().replicas) == 2
+        async with AsyncLitebackup(socket_path=daemon.socket_path) as async_client:
+            assert [database.name async for database in async_client.databases.list()] == ["page-first", "page-same"]
+            assert len((await async_client.replicas.list()).replicas) == 2
+        assert len(daemon.received) == 2 + 1 + 2 + 2 + 2
+    finally:
+        daemon.close()
+
+
+async def test_a_callback_that_raises_never_fails_close() -> None:
+    """Without on_error a callback's failure is dropped; following goes on and closing the client succeeds."""
+    fake = RoleDaemon()
+    calls: list[Role] = []
+
+    def on_role_change(role: Role) -> None:
+        calls.append(role)
+        raise RuntimeError("the app's callback failed")
+
+    try:
+        with Litebackup(socket_path=fake.daemon.socket_path) as client:
+            failover = client.failovers.start("/data/app.sqlite", on_role_change=on_role_change)
+            await_reported(lambda: calls == [Role.ORIGIN])
+            assert failover.is_origin
+        async with AsyncLitebackup(socket_path=fake.daemon.socket_path) as async_client:
+            async_failover = await async_client.failovers.start("/data/app.sqlite", on_role_change=on_role_change)
+            await await_reported_async(lambda: len(calls) == 2)
+            assert async_failover.is_origin
+    finally:
+        fake.close()

@@ -1,0 +1,560 @@
+# The public API of the litebackup gem. Litebackup::Internal and the
+# generated wire models are not part of it.
+module Litebackup
+  VERSION: String
+  MINIMUM_DAEMON_VERSION: String
+
+  # A path argument: a String or anything with to_path, such as a Pathname.
+  type path = String | _ToPath
+
+  # Seconds, as an Integer or a Float.
+  type seconds = Numeric
+
+  def self.logger: () -> untyped
+  def self.logger=: (untyped) -> untyped
+
+  class Client
+    attr_reader backups: Backups
+    attr_reader databases: Databases
+    attr_reader failovers: Failovers
+    attr_reader replicas: Replicas
+    attr_reader events: Events
+    attr_reader session: Session
+
+    def initialize: (?api_key: String?, ?session: String?, ?socket_path: path?, ?binary_path: path?, ?launch: bool,
+                     ?environment: Hash[String, String]?) -> void
+    def self.open: (?api_key: String?, ?session: String?, ?socket_path: path?, ?binary_path: path?, ?launch: bool,
+                    ?environment: Hash[String, String]?) -> Client
+                 | [T] (?api_key: String?, ?session: String?, ?socket_path: path?, ?binary_path: path?,
+                        ?launch: bool, ?environment: Hash[String, String]?) { (Client) -> T } -> T
+    def daemon_version: () -> String
+    def socket_path: () -> String
+    def session_name: () -> String?
+    def closed?: () -> bool
+    def connect: () -> nil
+    def close: () -> nil
+  end
+
+  class Backups
+    def start: (path source, ?name: String?, ?prefix: String?, ?exclude: Array[String]?, ?latency: seconds?,
+                ?offload_durability: String, ?watch: String?, ?maximum_local_databases: Integer?,
+                ?offload_rollback_journal: bool) -> BackupRule
+    def once: (path source, ?name: String?, ?prefix: String?, ?timeout: seconds?, ?durability: String) -> nil
+    def stop: (String name) -> StopBackupResult
+    def stop_rule: (String rule_id) -> StopBackupResult
+    def page: (?cursor: String?, ?limit: Integer) -> Page[BackupRule]
+    def list: () ?{ (BackupRule) -> void } -> Enumerator[BackupRule, nil]?
+  end
+
+  class Databases
+    def get: (String name) -> DatabaseStatus
+    def page: (?cursor: String?, ?limit: Integer) -> Page[DatabaseStatus]
+    def list: () ?{ (DatabaseStatus) -> void } -> Enumerator[DatabaseStatus, nil]?
+    def versions_page: (String name, ?cursor: String?, ?limit: Integer?) -> Page[RestorableVersion]
+    def versions: (String name, ?cursor: String?, ?limit: Integer?) ?{ (RestorableVersion) -> void }
+                -> Enumerator[RestorableVersion, nil]?
+    def restore: (String name, path path, ?version: Integer?, ?time: Time?, ?umask: Integer?) -> RestoreResult
+    def revert: (String name, ?version: Integer?, ?time: Time?) -> RevertResult
+    def sync: (String name, ?durability: String, ?timeout: seconds?) -> DatabaseStatus
+    def offload: (String name, ?durability: String?) -> DatabaseStatus
+    def writer: (String name) -> Writer
+    def writer_ready: (String name, ?minimum_lease: seconds?, ?timeout: seconds?) -> WriterReadiness
+    def writer_ready?: (String name, ?minimum_lease: seconds?, ?timeout: seconds?) -> bool
+    def acquire: (String name, ?path: path?, ?require_existing: bool, ?discard_local: bool, ?offload_on_release: bool,
+                  ?offload_durability: String, ?maintenance: bool, ?timeout: seconds?, ?umask: Integer?,
+                  ?lock_timeout: seconds?, ?machine_label: String?) -> AcquireResult
+    def try_acquire: (String name, ?path: path?, ?require_existing: bool, ?discard_local: bool,
+                      ?offload_on_release: bool, ?offload_durability: String, ?maintenance: bool,
+                      ?timeout: seconds?, ?umask: Integer?, ?lock_timeout: seconds?,
+                      ?machine_label: String?) -> AcquireResult?
+    def release: (String name, ?durability: String?, ?offload: bool, ?timeout: seconds?) -> ReleaseResult
+    def pool: (_Adapter adapter, ?idle_close: seconds?, ?idle_release: seconds?, ?cleanup_timeout: seconds?,
+               ?machine_label: String?, ?on_release_error: ^(Error) -> void | nil) -> Pool
+            | [T] (_Adapter adapter, ?idle_close: seconds?, ?idle_release: seconds?, ?cleanup_timeout: seconds?,
+                   ?machine_label: String?, ?on_release_error: ^(Error) -> void | nil) { (Pool) -> T } -> T
+  end
+
+  class Replicas
+    def start: (String name, ?path? path, ?write_protection: String?, ?timeout: seconds?) -> DatabaseStatus
+    def start_prefix: (String prefix, path directory, ?write_protection: String?) -> PrefixReplica
+    def list: () -> ReplicaList
+    def stop: (String name) -> nil
+    def stop_prefix: (String prefix, path directory) -> nil
+  end
+
+  class Events
+    def page: (?after: Integer?, ?cursor: String?, ?limit: Integer?, ?wait: seconds?) -> Page[Event]
+    def watch: (?after: Integer, ?types: Array[String] | String | nil, ?name: String?, ?wait: seconds?,
+                ?on_error: ^(Error) -> void | nil) -> Enumerator[Event, bot]
+             | (?after: Integer, ?types: Array[String] | String | nil, ?name: String?, ?wait: seconds?,
+                ?on_error: ^(Error) -> void | nil) { (Event) -> void } -> bot
+  end
+
+  class Session
+    def summary: () -> StatusSummary
+    def status: (?cursor: String?, ?limit: Integer) -> Status
+    def shutdown: (?durability: String?, ?timeout: seconds?) -> ShutdownResult
+  end
+
+  class Failovers
+    def start: (path path, ?name: String?, ?timeout: seconds?, ?discard_local: bool,
+                ?on_role_change: ^(String) -> void | nil, ?on_denied: ^(String) -> void | nil,
+                ?on_error: ^(Error) -> void | nil) -> Failover
+  end
+
+  # The handle failovers.start returns.
+  class Failover
+    def name: () -> String
+    def path: () -> String
+    def role: () -> String
+    def origin?: () -> bool
+    def writer: () -> Writer
+    def database: () -> DatabaseStatus
+    def writer_ready?: (?minimum_lease: seconds?, ?timeout: seconds?) -> bool
+    def writer_ready: (?minimum_lease: seconds?, ?timeout: seconds?) -> WriterReadiness
+    def stop: () -> StopBackupResult
+  end
+
+  # What a pool needs of an adapter.
+  interface _Adapter
+    def open: (String path) -> untyped
+    def close: (untyped handle) -> void
+  end
+
+  # Documents an adapter; including it is optional.
+  module Adapter
+    def open: (String path) -> untyped
+    def close: (untyped handle) -> void
+  end
+
+  class Pool
+    DEFAULT_IDLE_RELEASE: Float
+    DEFAULT_CLEANUP_TIMEOUT: Float
+
+    def use: [T] (String name) { (untyped) -> T } -> T
+    def lease: [T] (String name, ?path: path?, ?require_existing: bool, ?durability: String?, ?offload: bool,
+                    ?lock_timeout: seconds?, ?timeout: seconds?, ?maintenance: bool) { (untyped) -> T } -> T
+    def release: (String name) -> nil
+    def close: () -> nil
+  end
+
+  class Page[T] < Data
+    attr_reader items: Array[T]
+    attr_reader next_cursor: String?
+  end
+
+  class SyncedState < Data
+    attr_reader version: Integer
+    attr_reader state_digest: String
+    attr_reader time: Time?
+    def self.from_wire: (untyped) -> SyncedState
+  end
+
+  class ArchivedVersion < Data
+    attr_reader version: Integer
+    attr_reader archived: Time?
+    def self.from_wire: (untyped) -> ArchivedVersion
+  end
+
+  class FullScanCount < Data
+    attr_reader reason: String
+    attr_reader count: Integer
+    attr_reader bytes: Integer
+    attr_reader scanned: Time?
+    def self.from_wire: (untyped) -> FullScanCount
+  end
+
+  class DatabaseStatus < Data
+    attr_reader name: String
+    attr_reader path: String
+    attr_reader role: String
+    attr_reader state: String
+    attr_reader acquired: bool
+    attr_reader failover: bool
+    attr_reader backup_rule_id: String?
+    attr_reader local_changed: bool
+    attr_reader synced_server: SyncedState
+    attr_reader synced_bucket: ArchivedVersion
+    attr_reader journal_mode: String
+    attr_reader page_count: Integer
+    attr_reader sync_count: Integer
+    attr_reader hint_misses: Integer
+    attr_reader full_scan_reason: String?
+    attr_reader writer_machine_label: String?
+    attr_reader error: String?
+    attr_reader failed: Time?
+    attr_reader syncing: Time?
+    attr_reader retrying: Time?
+    attr_reader synced: Time?
+    attr_reader pending: Time?
+    attr_reader released: Time?
+    attr_reader offloaded: Time?
+    attr_reader next_retry: Time?
+    attr_reader draining: bool
+    attr_reader machine_label: String?
+    attr_reader maintenance: bool
+    attr_reader offload_on_release: bool
+    attr_reader offload_durability: String?
+    attr_reader full_scans: Array[FullScanCount]?
+    def self.from_wire: (untyped) -> DatabaseStatus
+    def synced?: () -> bool
+    def draining?: () -> bool
+    def origin?: () -> bool
+    def replica?: () -> bool
+  end
+
+  class Event < Data
+    attr_reader id: Integer
+    attr_reader time: Time?
+    attr_reader name: String?
+    attr_reader type: String
+    attr_reader message: String
+    attr_reader role: String?
+    attr_reader path: String?
+    def self.from_wire: (untyped) -> Event
+    def type?: (String event_type) -> bool
+  end
+
+  class Status < Data
+    attr_reader next_cursor: String?
+    attr_reader session: String
+    attr_reader server: String
+    attr_reader daemon_version: String
+    attr_reader lease_id: String
+    attr_reader lease_expires: Time?
+    attr_reader watch: String
+    attr_reader open_file_limit: Integer?
+    attr_reader paused: String?
+    attr_reader unreadable_paths: Array[Event]
+    attr_reader databases: Array[DatabaseStatus]
+    def self.from_wire: (untyped) -> Status
+  end
+
+  class BackupRule < Data
+    attr_reader id: String
+    attr_reader path: String
+    attr_reader exclude: Array[String]
+    attr_reader name: String
+    attr_reader prefix: String
+    attr_reader watch: String
+    attr_reader maximum_local_databases: Integer
+    attr_reader offload_durability: String
+    attr_reader offload_rollback_journal: bool
+    attr_reader failover: bool
+    attr_reader latency_seconds: Float?
+    def self.from_wire: (untyped) -> BackupRule
+  end
+
+  class RestorableVersion < Data
+    attr_reader version: Integer
+    attr_reader state_digest: String
+    attr_reader time: Time?
+    attr_reader archived: Time?
+    def self.from_wire: (untyped) -> RestorableVersion
+  end
+
+  class RestoreResult < Data
+    attr_reader name: String
+    attr_reader path: String
+    attr_reader version: Integer
+    attr_reader page_count: Integer
+    attr_reader page_size: Integer
+    attr_reader state_digest: String
+    def self.from_wire: (untyped) -> RestoreResult
+  end
+
+  class RevertResult < Data
+    attr_reader database: DatabaseStatus
+    attr_reader source_version: Integer
+    attr_reader version: Integer
+    attr_reader state_digest: String
+    def self.from_wire: (untyped) -> RevertResult
+  end
+
+  class AcquireResult < Data
+    attr_reader database: DatabaseStatus
+    attr_reader decision: String
+    def self.from_wire: (untyped) -> AcquireResult
+  end
+
+  class ReleaseResult < Data
+    attr_reader database: DatabaseStatus
+    attr_reader checkpointed: bool
+    attr_reader vacuumed: bool
+    attr_reader offloaded: Time?
+    def self.from_wire: (untyped) -> ReleaseResult
+  end
+
+  class Writer < Data
+    attr_reader name: String
+    attr_reader active: bool
+    attr_reader this_machine: bool
+    attr_reader writer_machine_label: String?
+    attr_reader lock_acquired: Time?
+    attr_reader lease_expires: Time?
+    attr_reader lease_remaining_seconds: Float?
+    attr_reader lapsed: bool
+    def self.from_wire: (untyped) -> Writer
+    def active?: () -> bool
+    def this_machine?: () -> bool
+    def lapsed?: () -> bool
+  end
+
+  class WriterReadiness < Data
+    attr_reader name: String
+    attr_reader ready: bool
+    attr_reader reason: String?
+    attr_reader lease_remaining_seconds: Float?
+    attr_reader error: Error?
+    def self.from_wire: (untyped) -> WriterReadiness
+    def ready?: () -> bool
+  end
+
+  class StopBackupResult < Data
+    attr_reader lease_pending: bool
+    def self.from_wire: (untyped) -> StopBackupResult
+  end
+
+  class FailoverStatus < Data
+    attr_reader name: String
+    attr_reader path: String
+    attr_reader role: String
+    attr_reader database: DatabaseStatus
+    attr_reader writer: Writer
+    def self.from_wire: (untyped) -> FailoverStatus
+  end
+
+  class PrefixReplica < Data
+    attr_reader id: String
+    attr_reader prefix: String
+    attr_reader directory: String
+    attr_reader write_protection: String
+    attr_reader database_count: Integer
+    def self.from_wire: (untyped) -> PrefixReplica
+  end
+
+  class ReplicaList < Data
+    attr_reader prefixes: Array[PrefixReplica]
+    attr_reader replicas: Array[DatabaseStatus]
+    def self.from_wire: (untyped) -> ReplicaList
+  end
+
+  class DrainFailure < Data
+    attr_reader name: String
+    attr_reader code: String
+    attr_reader message: String
+    def self.from_wire: (untyped) -> DrainFailure
+  end
+
+  class ShutdownResult < Data
+    attr_reader released_count: Integer
+    attr_reader failures: Array[DrainFailure]
+    def self.from_wire: (untyped) -> ShutdownResult
+  end
+
+  class StatusSummary < Data
+    attr_reader total: Integer
+    attr_reader pending_count: Integer
+    attr_reader syncing_count: Integer
+    attr_reader retrying_count: Integer
+    attr_reader synced_count: Integer
+    attr_reader waiting_count: Integer
+    attr_reader offloading_count: Integer
+    attr_reader offloaded_count: Integer
+    attr_reader stopped_count: Integer
+    attr_reader conflicted_count: Integer
+    attr_reader error_count: Integer
+    def self.from_wire: (untyped) -> StatusSummary
+  end
+
+  class Error < StandardError
+    attr_reader code: String
+    attr_reader status: Integer
+    attr_reader request_id: String?
+    attr_reader field: String?
+    attr_reader rule: BackupRule?
+    attr_reader lease_cleanup: LeaseCleanup?
+
+    def initialize: (code: String, message: String, ?status: Integer, ?request_id: String?, ?field: String?,
+                     ?rule: BackupRule?, ?lease_cleanup: LeaseCleanup?) -> void
+    def code?: (String code) -> bool
+  end
+
+  class LeaseCleanup < Data
+    attr_reader step: String
+    attr_reader name: String
+    attr_reader path: String
+    attr_reader acquired: bool?
+    attr_reader durability: String?
+
+    def initialize: (step: String, name: String, path: String, ?acquired: bool?, ?durability: String?) -> void
+    def acquired?: () -> bool
+  end
+
+  class ErrorGroup < StandardError
+    attr_reader errors: Array[Exception]
+
+    def initialize: (String message, Array[Exception] errors) -> void
+  end
+
+  module Integrations
+    module SQLite3
+      def self.database_path: (untyped database, ?String schema) -> String
+      def self.adapter: (**untyped options) -> Adapter
+
+      class Adapter
+        include Litebackup::Adapter
+
+        def initialize: (Hash[Symbol, untyped] options) -> void
+      end
+    end
+
+    # Acquires databases at startup and drains the session at shutdown.
+    class Lifecycle
+      ACQUIRE_LOCK_TIMEOUT: Integer
+
+      # The name and path pairs to acquire, in order.
+      attr_reader acquire: Array[[String, path]]
+
+      def initialize: (?acquire: Hash[String, path] | Array[[String, path]] | nil, ?drain_on_shutdown: bool) -> void
+      def drain_on_shutdown?: () -> bool
+      def start: (Client client) -> nil
+      def shutdown: (Client client) -> ShutdownResult?
+    end
+  end
+
+  module Role
+    ORIGIN: String
+    REPLICA: String
+    UNKNOWN: String
+    ALL: Array[String]
+  end
+
+  module DatabaseState
+    PENDING: String
+    SYNCING: String
+    RETRYING: String
+    SYNCED: String
+    WAITING: String
+    OFFLOADING: String
+    OFFLOADED: String
+    STOPPED: String
+    CONFLICTED: String
+    ERROR: String
+    ALL: Array[String]
+  end
+
+  module Durability
+    NONE: String
+    SERVER: String
+    BUCKET: String
+    ALL: Array[String]
+  end
+
+  module WriteProtection
+    LOCK: String
+    DETECT: String
+    NONE: String
+    ALL: Array[String]
+  end
+
+  module WatchMethod
+    INOTIFY: String
+    POLL: String
+    ALL: Array[String]
+  end
+
+  module EventType
+    ACQUIRED: String
+    DENIED: String
+    DOWNLOAD_FINISHED: String
+    DOWNLOAD_STARTED: String
+    DRAINING: String
+    IMAGE_WRITTEN: String
+    LOCAL_WRITE: String
+    LOCK_LOST: String
+    OFFLOADED: String
+    OFFLOADING: String
+    OFFLOAD_UNDONE: String
+    OFFLOAD_FAILED: String
+    PATH_UNREADABLE: String
+    REBASED: String
+    RELEASED: String
+    REPLICATING: String
+    RESTORED: String
+    REVERTED: String
+    ROLE_CHANGED: String
+    ROLLBACK_SCAN: String
+    SERVER_GENERATION: String
+    STOPPED: String
+    TRACKED: String
+    ALL: Array[String]
+  end
+
+  module ReadinessReason
+    NOT_ORIGIN: String
+    LAPSED: String
+    NOT_WRITER: String
+    DRAINING: String
+    NOT_SYNCED: String
+    LEASE_SHORT: String
+    UNKNOWN_ROLE: String
+    UNAVAILABLE: String
+    ALL: Array[String]
+  end
+
+  module AcquireDecision
+    CREATED: String
+    MATCHED: String
+    RESUMED: String
+    DOWNLOADED: String
+    FAST_FORWARDED: String
+    REPLACED: String
+    ALL: Array[String]
+  end
+
+  module ErrorCode
+    BUSY: String
+    CANCELLED: String
+    CHANGED: String
+    CLIENT_UNSUPPORTED: String
+    CONFLICT: String
+    CURSOR_EXPIRED: String
+    DRAIN_REQUIRED: String
+    FILE_EXISTS: String
+    FORBIDDEN: String
+    INTEGRITY: String
+    INTERNAL: String
+    INVALID_ARGUMENT: String
+    LAUNCH_FAILED: String
+    LIMIT_EXCEEDED: String
+    LOCK_LOST: String
+    LOCK_UNAVAILABLE: String
+    METHOD_NOT_ALLOWED: String
+    NOT_CONFIGURED: String
+    NOT_DURABLE: String
+    NOT_FOUND: String
+    PLAN_LIMIT: String
+    RATE_LIMITED: String
+    RULE_DATABASE: String
+    RULE_EXISTS: String
+    SDK_UNSUPPORTED: String
+    STILL_OPEN: String
+    TIMEOUT: String
+    UNAUTHENTICATED: String
+    UNAVAILABLE: String
+    WRONG_SERVER: String
+    BINARY_NOT_FOUND: String
+    CONNECTION_FAILED: String
+    DAEMON_UNSUPPORTED: String
+    CLOSED: String
+    INVALID_RESPONSE: String
+    LEASE_CLEANUP_FAILED: String
+    BACKUP_FAILED: String
+  end
+
+  module LeaseCleanupStep
+    CLOSE: String
+    RELEASE: String
+  end
+end

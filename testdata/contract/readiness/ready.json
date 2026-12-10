@@ -1,0 +1,30 @@
+{
+  "description": "A synced origin holding its lease is ready. The SDK subtracts its own round trip from the daemon's lease, so the lease it reports is at most the daemon's.",
+  "operation": "databases.writer_ready",
+  "args": {
+    "name": "main.sqlite"
+  },
+  "request": {
+    "method": "GET",
+    "path": "/v1/databases/check-writer-readiness",
+    "query": {
+      "name": "main.sqlite"
+    }
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "name": "main.sqlite",
+      "ready": true,
+      "reason": null,
+      "lease_remaining_millis": 9420
+    }
+  },
+  "expect": {
+    "ready": true,
+    "reason": null,
+    "lease_remaining_maximum": "9420ms",
+    "lease_remaining_minimum": "8420ms",
+    "error": false
+  }
+}

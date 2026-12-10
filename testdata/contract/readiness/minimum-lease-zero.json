@@ -1,0 +1,30 @@
+{
+  "description": "A minimum_lease of 0 means the daemon's default, so no minimum_lease_millis is sent.",
+  "operation": "databases.writer_ready",
+  "args": {
+    "name": "main.sqlite",
+    "minimum_lease": "0s"
+  },
+  "request": {
+    "method": "GET",
+    "path": "/v1/databases/check-writer-readiness",
+    "query": {
+      "name": "main.sqlite"
+    }
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "name": "main.sqlite",
+      "ready": true,
+      "reason": null,
+      "lease_remaining_millis": 20000
+    }
+  },
+  "expect": {
+    "ready": true,
+    "reason": null,
+    "lease_remaining_maximum": "20000ms",
+    "error": false
+  }
+}

@@ -5,8 +5,8 @@ declare(strict_types=1);
 namespace Litebackup\Integrations;
 
 use Litebackup\ErrorCode;
-use Litebackup\LitebackupError;
-use Litebackup\Wire;
+use Litebackup\Internal\Errors;
+use Litebackup\Internal\Wire;
 
 /** SQLite filenames and file: URIs, resolved as sqlite3ParseUri does. */
 final class SqliteFile
@@ -21,7 +21,7 @@ final class SqliteFile
             $authorityEnd = strcspn($rest, '/?#', 2) + 2;
             $authority = substr($rest, 2, $authorityEnd - 2);
             if ($authority !== '' && $authority !== 'localhost') {
-                throw LitebackupError::invalidArgument(
+                throw Errors::invalidArgument(
                     'SQLite opens only local files, and ' . json_encode($uri) . ' names host ' . json_encode($authority),
                 );
             }
@@ -36,7 +36,7 @@ final class SqliteFile
             [$key, $value] = array_pad(explode('=', $part, 2), 2, '');
             $pair = [rawurldecode($key), rawurldecode($value)];
             if ($pair === ['mode', 'memory'] || $pair === ['vfs', 'memdb']) {
-                throw LitebackupError::invalidArgument(self::NO_FILE);
+                throw Errors::invalidArgument(self::NO_FILE);
             }
         }
         return self::plainFile(rawurldecode($encodedPath), $base);
@@ -46,7 +46,7 @@ final class SqliteFile
     public static function plainFile(string $filename, string $base): string
     {
         if ($filename === '' || $filename === ':memory:') {
-            throw LitebackupError::invalidArgument(self::NO_FILE);
+            throw Errors::invalidArgument(self::NO_FILE);
         }
         return Wire::absolutePath(str_starts_with($filename, '/') ? $filename : $base . '/' . $filename);
     }
@@ -72,13 +72,13 @@ final class SqliteFile
             }
             $file = $entry['file'] ?? $entry[2] ?? null;
             if (!is_string($file) || $file === '') {
-                throw LitebackupError::invalidArgument(
+                throw Errors::invalidArgument(
                     'the database ' . json_encode($schema) . ' is in memory or temporary and has no file to back up',
                 );
             }
             return $file;
         }
-        throw LitebackupError::invalidArgument('no attached database named ' . json_encode($schema));
+        throw Errors::invalidArgument('no attached database named ' . json_encode($schema));
     }
 
     /** Throws not_found unless something is at path: a pool's adapter opens existing databases only. */
@@ -88,6 +88,6 @@ final class SqliteFile
         if (file_exists($path)) {
             return;
         }
-        throw new LitebackupError(ErrorCode::NOT_FOUND, $path . ' does not exist; the adapter opens existing databases only');
+        throw Errors::fromCode(ErrorCode::NotFound, $path . ' does not exist; the adapter opens existing databases only');
     }
 }

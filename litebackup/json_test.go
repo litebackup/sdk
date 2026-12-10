@@ -4,6 +4,8 @@ import (
 	json "encoding/json/v2"
 	"net/http"
 	"testing"
+
+	"github.com/litebackup/sdk/v2/litebackup/internal/protocol"
 )
 
 // TestResponseJSONNames checks exact matching and duplicate rejection while
@@ -27,7 +29,7 @@ func TestResponseJSONNames(t *testing.T) {
 					return http.StatusOK, "application/json", []byte(test.document)
 				},
 			)
-			database, err := daemon.connect(t).Database(t.Context(), "main")
+			database, err := daemon.connect(t).Databases.Get(t.Context(), "main")
 			if test.invalid {
 				if !IsCode(err, CodeInvalidResponse) {
 					t.Fatalf("Database error = %v, want invalid_response", err)
@@ -48,7 +50,7 @@ func TestResponseJSONNames(t *testing.T) {
 // and JSON v2's literal HTML characters in a request string.
 func TestRequestJSONBytes(t *testing.T) {
 	umask := int32(0)
-	encoded, err := json.Marshal(AcquireRequest{Name: "<main>&", Umask: &umask})
+	encoded, err := json.Marshal(protocol.AcquireRequest{Name: "<main>&", Umask: &umask})
 	if err != nil {
 		t.Fatalf("marshal acquire error = %v, want nil", err)
 	}
@@ -67,12 +69,12 @@ func TestRestoreRevertOmitZeroTime(t *testing.T) {
 	}{
 		{
 			name:    "restore",
-			request: RestoreRequest{Name: "main", Path: "/restored.sqlite", Version: 7},
+			request: protocol.RestoreRequest{Name: "main", Path: "/restored.sqlite", Version: 7},
 			want:    `{"name":"main","path":"/restored.sqlite","version":7}`,
 		},
 		{
 			name:    "revert",
-			request: RevertRequest{Name: "main", Version: 7},
+			request: protocol.RevertRequest{Name: "main", Version: 7},
 			want:    `{"name":"main","version":7}`,
 		},
 	} {

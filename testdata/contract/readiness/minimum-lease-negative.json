@@ -1,0 +1,15 @@
+{
+  "description": "A negative minimum_lease raises invalid_argument without a request.",
+  "operation": "databases.writer_ready",
+  "args": {
+    "name": "main.sqlite",
+    "minimum_lease": "-1s"
+  },
+  "request": null,
+  "response": null,
+  "expect": {
+    "raises": {
+      "code": "invalid_argument"
+    }
+  }
+}

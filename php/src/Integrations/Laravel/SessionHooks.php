@@ -7,9 +7,9 @@ namespace Litebackup\Integrations\Laravel;
 use Illuminate\Contracts\Config\Repository;
 use Illuminate\Contracts\Foundation\Application;
 use Illuminate\Database\DatabaseManager; // vocabulary:allow Laravel's name
-use Litebackup\Integrations\BackupRegistration;
 use Litebackup\Integrations\ConfigurationError;
-use Litebackup\Integrations\SessionLifecycle;
+use Litebackup\Internal\BackupRegistration;
+use Litebackup\Internal\SessionLifecycle;
 use SplFileInfo;
 use Stringable;
 

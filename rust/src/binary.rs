@@ -32,7 +32,7 @@ pub(crate) fn litebackup_binary(environment: &Environment, binary_path: Option<&
     if let Some(explicit) = explicit {
         if missing_path(&explicit) {
             return Err(Error::new(
-                ErrorCode::BINARY_NOT_FOUND,
+                ErrorCode::BinaryNotFound,
                 format!(
                     "the litebackup binary {} does not exist; set the client's binary path or {PATH_ENVIRONMENT} to it, \
                      or install it with: {INSTALL_COMMAND}",
@@ -57,7 +57,7 @@ pub(crate) fn litebackup_binary(environment: &Environment, binary_path: Option<&
         return Ok(local);
     }
     Err(Error::new(
-        ErrorCode::BINARY_NOT_FOUND,
+        ErrorCode::BinaryNotFound,
         format!(
             "the litebackup command is not installed; set {PATH_ENVIRONMENT} or install it with: {INSTALL_COMMAND}"
         ),
@@ -115,6 +115,6 @@ fn script_interpreter_line(path: &Path) -> Option<String> {
 /// `binary_not_found` when the binary is missing, `launch_failed` when it is
 /// there but cannot run.
 pub(crate) fn start_failure(binary: &Path, reason: &str) -> Error {
-    let code = if missing_path(binary) { ErrorCode::BINARY_NOT_FOUND } else { ErrorCode::LAUNCH_FAILED };
+    let code = if missing_path(binary) { ErrorCode::BinaryNotFound } else { ErrorCode::LaunchFailed };
     Error::new(code, start_failure_message(binary, reason))
 }

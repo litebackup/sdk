@@ -2,12 +2,23 @@
 
 Run a backup script on a schedule when you need a job that backs up files
 and exits. Each run syncs the files to your server; later writes stay in the
-local SQLite files for the next run. Keep them on [persistent storage](sqlite-backup.md#keep-the-files-on-persistent-storage).
+local SQLite files for the next run. Keep them on [persistent
+storage](sqlite-backup.md#keep-the-files-on-persistent-storage).
 For apps that stay up, consider [continuous backup](sqlite-backup.md).
+
+<!-- mdformat-toc start --slug=github --no-anchors --maxlevel=2 --minlevel=2 -->
+
+- [Prepare the database host](#prepare-the-database-host)
+- [Back up a list with the CLI](#back-up-a-list-with-the-cli)
+- [Kubernetes CronJob](#kubernetes-cronjob)
+
+<!-- mdformat-toc end -->
 
 ## Prepare the database host
 
-Install a [server](litebackup-server.md) and the CLI. Give the job access to the database directory and set `LITEBACKUP_API_KEY` in its environment. An existing joined session reuses its machine identity while the variable holds the credential it joined with.
+Install a [server](litebackup-server.md) and the CLI. Give the job access to the database directory
+and set `LITEBACKUP_API_KEY` in its environment. An existing joined session reuses its machine
+identity while the variable holds the credential it joined with.
 
 For disposable workers, select **Multiple machines** in **Machines → Add machine**.
 Each foreground command that joins spends one token use. The script below runs
@@ -21,7 +32,7 @@ litebackup backup ./main.sqlite scheduled/
 ## Back up a list with the CLI
 
 The [script](../examples/cron/backup-sqlite.sh) backs up each path, waits for
-your server, and releases its writer lock. Add `--durability cloud` to wait for the
+your server, and releases its writer lock. Add `--durability bucket` to wait for the
 bucket too. Install it somewhere
 the cron user can run it, such as `/opt/app/backup-sqlite.sh`.
 
@@ -53,7 +64,8 @@ job monitoring to alert on failures and on missing successful runs. Cron's
 schedule uses the host's timezone unless you configure it otherwise.
 
 The script allows 30 minutes per file and 75 minutes for the two-file job.
-The default archive delay is 15 minutes; leave time for uploads too. A forced kill may leave the remote lease active until expiry.
+The default archive delay is 15 minutes; leave time for uploads too. A forced kill may leave the
+remote lease active until expiry.
 
 The [TypeScript runner](sqlite-backup-script.md) works with the same cron setup.
 
@@ -65,7 +77,9 @@ appropriate volume. Check PVC access modes and placement: a `ReadWriteOnce`
 volume may prevent a separate job from mounting while the app runs elsewhere.
 Using the app's existing client on its host can be simpler.
 
-Build the [pinned CLI image](sqlite-docker.md#install-a-pinned-cli-in-your-own-dockerfile) for the target architecture and matching SDK version, then use that image to build the job from the SDK repository root.
+Build the [pinned CLI image](sqlite-docker.md#install-a-pinned-cli-in-your-own-dockerfile) for the
+target architecture and matching SDK version, then use that image to build the job from the SDK
+repository root.
 
 ```sh
 docker build --build-context cli=docker-image://litebackup-cli:pinned \
@@ -124,7 +138,9 @@ app and grant that user access to the database volume. The app must create the
 export files before this job runs.
 
 `Forbid` only prevents overlap within this CronJob. It does not coordinate
-other CronJobs or writers using the same backup names. A fresh pod spends one use of the token for each foreground job. Each foreground job has its own writer session. A successful pod has waited for your server and released its locks.
+other CronJobs or writers using the same backup names. A fresh pod spends one use of the token for
+each foreground job. Each foreground job has its own writer session. A successful pod has waited for
+your server and released its locks.
 
 Kubernetes schedules are approximate and Jobs may be retried. Keep the job
 idempotent, use stable names, and alert on failed Jobs. See the

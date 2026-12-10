@@ -1,6 +1,7 @@
 package litebackup
 
 import (
+	"encoding/json/jsontext"
 	json "encoding/json/v2"
 	"net/http"
 	"os"
@@ -15,13 +16,13 @@ func TestConnectDuringOffload(t *testing.T) {
 		t.Fatal(err)
 	}
 	var fixture struct {
-		Response Status `json:"response"`
+		Response jsontext.Value `json:"response"`
 	}
 	if err := json.Unmarshal(content, &fixture); err != nil {
 		t.Fatal(err)
 	}
 	daemon := newFakeDaemon(t)
-	daemon.route("GET /v1/status/show", func(*fakeRequest) (int, any) {
+	daemon.route("GET /v1/status/get", func(*fakeRequest) (int, any) {
 		return http.StatusOK, fixture.Response
 	})
 	client, err := Connect(t.Context(), &ConnectArgs{SocketPath: daemon.socket})
@@ -29,11 +30,11 @@ func TestConnectDuringOffload(t *testing.T) {
 		t.Fatalf("Connect() = %v, want success during offload", err)
 	}
 	t.Cleanup(func() { _ = client.Close() })
-	shown, err := client.Status(t.Context())
+	shown, err := client.Session.Status(t.Context(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(shown.Databases) != 1 || shown.Databases[0].State != DatabaseStatusStateOffloading {
+	if len(shown.Databases) != 1 || shown.Databases[0].State != StateOffloading {
 		t.Fatalf("Status() = %+v, want offloading database", shown)
 	}
 }

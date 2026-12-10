@@ -18,8 +18,8 @@ module Litebackup
     #
     # Each name is a database of the environment's config/database.yml,
     # the Solid Queue, Cache, and Cable databases included; its options are
-    # backups.start's: name, prefix, exclude, maximum_local_databases,
-    # offload_durability, and offload_rollback_journal. The client takes
+    # backups.start's: name, prefix, exclude, latency, offload_durability,
+    # watch, maximum_local_databases, and offload_rollback_journal. The client takes
     # api_key, session, socket_path, and binary_path from config.litebackup
     # too. enabled is false in the test environment and in Rake tasks
     # (assets:precompile, db:migrate), and true otherwise: the server, the
@@ -61,7 +61,8 @@ module Litebackup
       class ConfigurationError < StandardError; end
 
       CLIENT_KEYS = %i[api_key session socket_path binary_path].freeze
-      START_KEYS = %i[name prefix exclude maximum_local_databases offload_durability offload_rollback_journal].freeze
+      START_KEYS = %i[name prefix exclude latency offload_durability watch maximum_local_databases
+                      offload_rollback_journal].freeze
       SETTING_KEYS = (%i[databases enabled acquire drain_on_shutdown] + CLIENT_KEYS).freeze
 
       config.litebackup = ActiveSupport::OrderedOptions.new

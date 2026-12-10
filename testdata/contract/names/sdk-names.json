@@ -1,158 +1,349 @@
 {
-  "description": "One name per operation and type in every SDK. An operation is group.method: TypeScript and PHP write the method in camelCase, Python and Ruby as it is here, and Go names it as go says: a method of Client, or a package function when go_function is set. Every type is exported under the same name by every SDK. Every operation a contract fixture runs is listed here.",
+  "description": "The shared names of sdk/docs/sdk-api.md and each language's own spelling where it differs. operations: every operation, group.method; TypeScript and PHP write the method in camelCase, Python, Ruby, and Rust as it is here, and go says Go's name: Group.Method is the method of that group field of Client (Failover.Method a method of the failover handle), and a name without a dot is a package function. failover.* operations are methods of the handle failovers.start returns. Every operation a contract fixture runs is listed. types: exported under the same name by every SDK. spellings: a concept each language spells its own way. Each language's value is Type.name for a field, property, or method of an exported type (an instance method in Ruby), a bare name for a package-level export (a type, or a function in Go and TypeScript), or null where the language has none. removed: per language, 1.x names in the same notation that must not exist in 2.0.0.",
   "operations": [
     {
       "operation": "backups.start",
-      "go": "StartBackup"
+      "go": "Backups.Start"
     },
     {
       "operation": "backups.once",
-      "go": "Backup"
+      "go": "Backups.Once"
     },
     {
       "operation": "backups.stop",
-      "go": "StopBackup"
+      "go": "Backups.Stop"
     },
     {
-      "operation": "rules.list",
-      "go": "BackupRules"
+      "operation": "backups.stop_rule",
+      "go": "Backups.StopRule"
     },
     {
-      "operation": "rules.stop",
-      "go": "StopBackupRule"
+      "operation": "backups.list",
+      "go": "Backups.List"
+    },
+    {
+      "operation": "backups.page",
+      "go": "Backups.Page"
     },
     {
       "operation": "databases.get",
-      "go": "Database"
-    },
-    {
-      "operation": "databases.page",
-      "go": "DatabasesPage"
-    },
-    {
-      "operation": "databases.all",
-      "go": "AllDatabases"
+      "go": "Databases.Get"
     },
     {
       "operation": "databases.list",
-      "go": "Databases"
+      "go": "Databases.List"
     },
     {
-      "operation": "databases.versions",
-      "go": "Versions"
-    },
-    {
-      "operation": "databases.versions_page",
-      "go": "VersionsPage"
-    },
-    {
-      "operation": "databases.all_versions",
-      "go": "AllVersions"
-    },
-    {
-      "operation": "databases.restore",
-      "go": "Restore"
-    },
-    {
-      "operation": "databases.revert",
-      "go": "Revert"
+      "operation": "databases.page",
+      "go": "Databases.Page"
     },
     {
       "operation": "databases.sync",
-      "go": "Sync"
-    },
-    {
-      "operation": "databases.offload",
-      "go": "Offload"
-    },
-    {
-      "operation": "databases.writer",
-      "go": "Writer"
+      "go": "Databases.Sync"
     },
     {
       "operation": "databases.acquire",
-      "go": "Acquire"
+      "go": "Databases.Acquire"
+    },
+    {
+      "operation": "databases.try_acquire",
+      "go": "Databases.TryAcquire"
     },
     {
       "operation": "databases.release",
-      "go": "Release"
+      "go": "Databases.Release"
+    },
+    {
+      "operation": "databases.offload",
+      "go": "Databases.Offload"
+    },
+    {
+      "operation": "databases.restore",
+      "go": "Databases.Restore"
+    },
+    {
+      "operation": "databases.revert",
+      "go": "Databases.Revert"
+    },
+    {
+      "operation": "databases.versions",
+      "go": "Databases.Versions"
+    },
+    {
+      "operation": "databases.versions_page",
+      "go": "Databases.VersionsPage"
+    },
+    {
+      "operation": "databases.writer",
+      "go": "Databases.Writer"
+    },
+    {
+      "operation": "databases.writer_ready",
+      "go": "Databases.WriterReady"
     },
     {
       "operation": "databases.pool",
-      "go": "NewPool",
-      "go_function": true
-    },
-    {
-      "operation": "replicas.start",
-      "go": "Replicate"
-    },
-    {
-      "operation": "replicas.start_prefix",
-      "go": "ReplicatePrefix"
-    },
-    {
-      "operation": "replicas.list",
-      "go": "Replicas"
-    },
-    {
-      "operation": "replicas.stop",
-      "go": "StopReplica"
-    },
-    {
-      "operation": "replicas.stop_prefix",
-      "go": "StopReplicaPrefix"
-    },
-    {
-      "operation": "events.page",
-      "go": "Events"
-    },
-    {
-      "operation": "events.watch",
-      "go": "WatchEvents"
-    },
-    {
-      "operation": "session.status",
-      "go": "Status"
-    },
-    {
-      "operation": "session.summary",
-      "go": "StatusSummary"
-    },
-    {
-      "operation": "session.shutdown",
-      "go": "Shutdown"
+      "go": "NewPool"
     },
     {
       "operation": "failovers.start",
-      "go": "StartFailover"
+      "go": "Failovers.Start"
+    },
+    {
+      "operation": "failover.writer_ready",
+      "go": "Failover.WriterReady"
+    },
+    {
+      "operation": "replicas.start",
+      "go": "Replicas.Start"
+    },
+    {
+      "operation": "replicas.start_prefix",
+      "go": "Replicas.StartPrefix"
+    },
+    {
+      "operation": "replicas.list",
+      "go": "Replicas.List"
+    },
+    {
+      "operation": "replicas.stop",
+      "go": "Replicas.Stop"
+    },
+    {
+      "operation": "replicas.stop_prefix",
+      "go": "Replicas.StopPrefix"
+    },
+    {
+      "operation": "events.page",
+      "go": "Events.Page"
+    },
+    {
+      "operation": "events.watch",
+      "go": "Events.Watch"
+    },
+    {
+      "operation": "session.status",
+      "go": "Session.Status"
+    },
+    {
+      "operation": "session.summary",
+      "go": "Session.Summary"
+    },
+    {
+      "operation": "session.shutdown",
+      "go": "Session.Shutdown"
     }
   ],
   "types": [
+    "AcquireDecision",
     "AcquireResult",
     "Adapter",
     "ArchivedVersion",
     "BackupRule",
+    "DatabaseState",
     "DatabaseStatus",
-    "DatabaseStatusList",
     "DrainFailure",
     "Durability",
+    "ErrorCode",
     "Event",
-    "EventList",
-    "LeaseCleanupError",
+    "EventType",
+    "Failover",
+    "FailoverStatus",
+    "LeaseCleanup",
+    "LeaseCleanupStep",
+    "Page",
     "Pool",
     "PrefixReplica",
+    "ReadinessReason",
     "ReleaseResult",
     "ReplicaList",
     "RestorableVersion",
     "RestoreResult",
     "RevertResult",
+    "Role",
     "ShutdownResult",
     "Status",
     "StatusSummary",
     "StopBackupResult",
     "SyncedState",
-    "VersionList",
+    "WatchMethod",
     "WriteProtection",
-    "Writer"
-  ]
+    "Writer",
+    "WriterReadiness"
+  ],
+  "spellings": [
+    {
+      "concept": "error type",
+      "go": "Error",
+      "typescript": "LitebackupError",
+      "python": "LitebackupError",
+      "ruby": "Error",
+      "php": "LitebackupException",
+      "rust": "Error"
+    },
+    {
+      "concept": "error code check",
+      "go": "IsCode",
+      "typescript": "isCode",
+      "python": "LitebackupError.is_code",
+      "ruby": "Error.code?",
+      "php": "LitebackupException.isCode",
+      "rust": "Error.is_code"
+    },
+    {
+      "concept": "error code",
+      "go": "Error.Code",
+      "typescript": "LitebackupError.code",
+      "python": "LitebackupError.code",
+      "ruby": "Error.code",
+      "php": "LitebackupException.errorCode",
+      "rust": "Error.code"
+    },
+    {
+      "concept": "error code as sent",
+      "go": null,
+      "typescript": null,
+      "python": null,
+      "ruby": null,
+      "php": "LitebackupException.reportedCode",
+      "rust": null
+    },
+    {
+      "concept": "error lease cleanup",
+      "go": "Error.LeaseCleanup",
+      "typescript": "LitebackupError.leaseCleanup",
+      "python": "LitebackupError.lease_cleanup",
+      "ruby": "Error.lease_cleanup",
+      "php": "LitebackupException.leaseCleanup",
+      "rust": "Error.lease_cleanup"
+    },
+    {
+      "concept": "error group",
+      "go": null,
+      "typescript": null,
+      "python": null,
+      "ruby": "ErrorGroup",
+      "php": "ErrorGroup",
+      "rust": null
+    },
+    {
+      "concept": "writer lease remaining",
+      "go": "Writer.LeaseRemaining",
+      "typescript": "Writer.leaseRemainingMillis",
+      "python": "Writer.lease_remaining",
+      "ruby": "Writer.lease_remaining_seconds",
+      "php": "Writer.leaseRemainingSeconds",
+      "rust": "Writer.lease_remaining"
+    },
+    {
+      "concept": "writer readiness lease remaining",
+      "go": "WriterReadiness.LeaseRemaining",
+      "typescript": "WriterReadiness.leaseRemainingMillis",
+      "python": "WriterReadiness.lease_remaining",
+      "ruby": "WriterReadiness.lease_remaining_seconds",
+      "php": "WriterReadiness.leaseRemainingSeconds",
+      "rust": "WriterReadiness.lease_remaining"
+    },
+    {
+      "concept": "writer readiness error",
+      "go": "WriterReadiness.Err",
+      "typescript": "WriterReadiness.error",
+      "python": "WriterReadiness.error",
+      "ruby": "WriterReadiness.error",
+      "php": "WriterReadiness.error",
+      "rust": "WriterReadiness.error"
+    },
+    {
+      "concept": "backup rule latency",
+      "go": "BackupRule.Latency",
+      "typescript": "BackupRule.latencyMillis",
+      "python": "BackupRule.latency",
+      "ruby": "BackupRule.latency_seconds",
+      "php": "BackupRule.latencySeconds",
+      "rust": "BackupRule.latency"
+    },
+    {
+      "concept": "status daemon version",
+      "go": "Status.DaemonVersion",
+      "typescript": "Status.daemonVersion",
+      "python": "Status.daemon_version",
+      "ruby": "Status.daemon_version",
+      "php": "Status.daemonVersion",
+      "rust": "Status.daemon_version"
+    },
+    {
+      "concept": "failover writer ready boolean",
+      "go": null,
+      "typescript": null,
+      "python": null,
+      "ruby": "Failover.writer_ready?",
+      "php": null,
+      "rust": null
+    },
+    {
+      "concept": "databases writer ready boolean",
+      "go": null,
+      "typescript": null,
+      "python": null,
+      "ruby": "Databases.writer_ready?",
+      "php": null,
+      "rust": null
+    }
+  ],
+  "removed": {
+    "go": [
+      "ErrLockUnavailable",
+      "ErrNotFound",
+      "ErrConflict",
+      "ErrTimeout",
+      "ErrBusy",
+      "Error.Is",
+      "LeaseCleanupError"
+    ],
+    "typescript": [
+      "LitebackupError.is",
+      "LeaseCleanupError",
+      "EventPage",
+      "Writer.leaseRemaining",
+      "WriterReadiness.leaseRemaining",
+      "BackupRule.latency"
+    ],
+    "python": [
+      "LockUnavailableError",
+      "NotFoundError",
+      "ConflictError",
+      "TimeoutError",
+      "LeaseCleanupError"
+    ],
+    "ruby": [
+      "LockUnavailableError",
+      "NotFoundError",
+      "ConflictError",
+      "TimeoutError",
+      "LeaseCleanupError",
+      "Writer.lease_remaining",
+      "WriterReadiness.lease_remaining",
+      "BackupRule.latency",
+      "Status.client_version"
+    ],
+    "php": [
+      "LitebackupError",
+      "LockUnavailableError",
+      "NotFoundError",
+      "ConflictError",
+      "TimeoutError",
+      "LeaseCleanupError",
+      "Writer.leaseRemaining",
+      "WriterReadiness.leaseRemaining",
+      "BackupRule.latency"
+    ],
+    "rust": [
+      "Error.is_lock_unavailable",
+      "Error.is_not_found",
+      "Error.is_conflict",
+      "Error.is_timeout",
+      "Error.attributes",
+      "LeaseCleanupError"
+    ]
+  }
 }

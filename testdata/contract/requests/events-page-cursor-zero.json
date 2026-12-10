@@ -1,0 +1,21 @@
+{
+  "description": "A cursor of 0, the next cursor of a page from an empty log, is sent exactly as given, as after_event_id=0.",
+  "operation": "events.page",
+  "args": {
+    "cursor": "0"
+  },
+  "request": {
+    "method": "GET",
+    "path": "/v1/events/list",
+    "query": {
+      "after_event_id": "0"
+    }
+  },
+  "response": {
+    "events": [],
+    "next_event_id": 0
+  },
+  "result": {
+    "next_cursor": "0"
+  }
+}

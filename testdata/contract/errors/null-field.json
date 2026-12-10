@@ -1,6 +1,6 @@
 {
   "description": "A null field is no field.",
-  "operation": "rules.list",
+  "operation": "backups.list",
   "response": {
     "status": 404,
     "content_type": "application/json",

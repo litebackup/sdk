@@ -6,6 +6,7 @@ import (
 	json "encoding/json/v2"
 	"errors"
 	"io"
+	"iter"
 	"net/http"
 	"os"
 	"os/exec"
@@ -13,55 +14,54 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/litebackup/sdk/v2/litebackup/internal/protocol"
 )
+
+// Backups holds continuous backup rules and one-shot backup jobs:
+// Client.Backups.
+type Backups struct {
+	client *Client
+}
 
 // StartBackupArgs maps matching files to remote names.
 type StartBackupArgs struct {
-	Name   string
+	// Name is the exact remote name of a single file; the file name when
+	// empty. It cannot go with Prefix.
+	Name string
+	// Prefix puts each backed-up file under this namespace.
 	Prefix string
 	// Exclude skips files and directories matching a source-relative or absolute pattern.
 	Exclude []string
+	// Latency is how long a change may wait before the daemon sends it to the
+	// server, up to MaximumLatency. The daemon sends at most one version per
+	// database per latency period. Zero uses the server's backup latency.
+	Latency time.Duration
+	// Watch is how the daemon notices changes; the daemon's choice when empty.
+	Watch WatchMethod
 	// MaximumLocalDatabases, when positive, offloads the least recently
 	// changed idle databases past this count once OffloadDurability holds them.
 	MaximumLocalDatabases int64
 	// OffloadDurability is what MaximumLocalDatabases waits for: DurabilityServer,
 	// the default when empty, once the server holds a copy's last version,
-	// or DurabilityCloud once the bucket holds it too.
+	// or DurabilityBucket once the bucket holds it too.
 	OffloadDurability Durability
 	// OffloadRollbackJournal lets MaximumLocalDatabases offload rollback-journal
 	// databases too. Set it only when nothing keeps them open while idle: no
 	// lock shows an idle rollback-journal connection. WAL databases are
 	// offloaded either way.
 	OffloadRollbackJournal bool
-	// Latency is how long a change may wait before the daemon sends it to the
-	// server, up to MaximumLatency. The daemon sends at most one version per
-	// database per latency period. Zero uses the server's backup latency.
-	Latency time.Duration
 }
 
 // MaximumLatency is the longest backup latency a rule may set.
 const MaximumLatency = 24 * time.Hour
 
-// BackupArgs configures a foreground backup job.
-type BackupArgs struct {
-	// Name is the exact remote name of a single file; the file name when empty.
-	Name string
-	// Prefix puts each backed-up file under this namespace.
-	Prefix string
-	// Durability is DurabilityServer, the default and enough in most cases,
-	// or DurabilityCloud to wait for the bucket too.
-	Durability Durability
-	// Timeout bounds the job, which then fails with timeout. A job that does
-	// not answer within Timeout plus 30 seconds is stopped.
-	Timeout time.Duration
-}
-
-// StartBackup saves a continuous backup rule for a file, directory, or glob
-// and returns once the daemon saved it; listing and uploads run in the
+// Start saves a continuous backup rule for a file, directory, or glob and
+// returns once the daemon saved it; listing and uploads run in the
 // background. Starting the same path again with the same settings returns
 // the saved rule, so call it on every start. Other settings for a saved path
-// fail with rule_exists, and the error's Attributes["rule"] is the saved rule.
-func (c *Client) StartBackup(
+// fail with rule_exists, and the error's Rule is the saved rule.
+func (b *Backups) Start(
 	ctx context.Context,
 	path string,
 	args *StartBackupArgs,
@@ -80,51 +80,152 @@ func (c *Client) StartBackup(
 	if err != nil {
 		return nil, err
 	}
-	body := BackupRequest{
+	body := protocol.BackupRequest{
 		LatencyMillis:          latency,
 		Path:                   absolute,
 		Name:                   args.Name,
-		Prefix:                 args.Prefix,
+		NamePrefix:             args.Prefix,
 		Exclude:                args.Exclude,
+		Watch:                  protocol.BackupRequestWatch(args.Watch),
 		MaximumLocalDatabases:  args.MaximumLocalDatabases,
 		OffloadRollbackJournal: args.OffloadRollbackJournal,
 	}
-	if args.OffloadDurability == DurabilityCloud {
-		body.OffloadDurability = DurabilityCloud
+	if args.OffloadDurability == DurabilityBucket {
+		body.OffloadDurability = protocol.DurabilityBucket
 	}
-	var rule BackupRule
-	if err := c.call(ctx, &callArgs{
-		method:        http.MethodPost,
-		path:          "/v1/backup-rules/start",
-		body:          body,
-		answer:        &rule,
-		serverTimeout: 0,
+	var answer protocol.BackupRule
+	if err := b.client.call(ctx, &callArgs{
+		method: http.MethodPost,
+		path:   "/v1/backup-rules/start",
+		body:   body,
+		answer: &answer,
 	}); err != nil {
 		return nil, err
 	}
+	rule := backupRuleValue(&answer)
 	return &rule, nil
 }
 
-// validateStartBackup checks what StartBackup needs before anything connects.
+// validateStartBackup checks what Start needs before anything is sent.
 func validateStartBackup(path string, args *StartBackupArgs) error {
 	if path == "" {
 		return invalidArgument("backup needs a path")
 	}
-	if args != nil && args.Name != "" && args.Prefix != "" {
+	if args.Name != "" && args.Prefix != "" {
 		return invalidArgument("choose a name or a prefix")
 	}
-	if args != nil && args.Latency > MaximumLatency {
+	if args.Latency > MaximumLatency {
 		return invalidArgument("a backup latency must be at most 24h")
 	}
-	if args != nil {
-		return validateOffloadDurability(args.OffloadDurability)
+	if args.Watch != "" && args.Watch != WatchMethodInotify && args.Watch != WatchMethodPoll {
+		return invalidArgument("watch must be inotify or poll")
 	}
-	return nil
+	return validateOffloadDurability(args.OffloadDurability)
 }
 
-// Backup runs the foreground job for this session. Close ends a job in
-// flight, as cancelling ctx does.
-func (c *Client) Backup(ctx context.Context, path string, args *BackupArgs) error {
+// Stop stops the single-file backup for an exact remote name on this machine.
+func (b *Backups) Stop(ctx context.Context, name string) (*StopBackupResult, error) {
+	if name == "" {
+		return nil, invalidArgument("stopping a backup needs its database name")
+	}
+	return b.stop(ctx, protocol.StopBackupRequest{Name: name})
+}
+
+// StopRule stops a whole rule and its future listings using its saved ID.
+func (b *Backups) StopRule(ctx context.Context, id string) (*StopBackupResult, error) {
+	if id == "" {
+		return nil, invalidArgument("stopping a backup rule needs its ID")
+	}
+	return b.stop(ctx, protocol.StopBackupRequest{RuleID: id})
+}
+
+func (b *Backups) stop(
+	ctx context.Context,
+	selector protocol.StopBackupRequest,
+) (*StopBackupResult, error) {
+	var answer protocol.StopBackupResult
+	if err := b.client.call(ctx, &callArgs{
+		method: http.MethodPost,
+		path:   "/v1/backup-rules/stop",
+		body:   selector,
+		answer: &answer,
+	}); err != nil {
+		return nil, err
+	}
+	return &StopBackupResult{LeasePending: answer.LeasePending}, nil
+}
+
+// List iterates every backup and failover rule on this machine, reading
+// pages of the most the daemon returns at a time. It ends after yielding an
+// error.
+func (b *Backups) List(ctx context.Context) iter.Seq2[BackupRule, error] {
+	return func(yield func(BackupRule, error) bool) {
+		cursor := ""
+		for {
+			page, err := b.Page(ctx, &PageArgs{Cursor: cursor, Limit: maximumPageLimit})
+			if err != nil {
+				yield(BackupRule{}, err)
+				return
+			}
+			for _, rule := range page.Items {
+				if !yield(rule, nil) {
+					return
+				}
+			}
+			next, more := nextCursor(page.NextCursor, cursor)
+			if !more {
+				return
+			}
+			cursor = next
+		}
+	}
+}
+
+// Page returns one page of the backup and failover rules on this machine.
+func (b *Backups) Page(ctx context.Context, args *PageArgs) (*Page[BackupRule], error) {
+	if args == nil {
+		args = &PageArgs{}
+	}
+	query, err := cursorQuery(args.Cursor, args.Limit)
+	if err != nil {
+		return nil, err
+	}
+	var answer protocol.BackupList
+	if err := b.client.call(ctx, &callArgs{
+		method: http.MethodGet,
+		path:   "/v1/backup-rules/list?" + query,
+		answer: &answer,
+	}); err != nil {
+		return nil, err
+	}
+	rules := make([]BackupRule, 0, len(answer.Rules))
+	for index := range answer.Rules {
+		rules = append(rules, backupRuleValue(&answer.Rules[index]))
+	}
+	return &Page[BackupRule]{Items: rules, NextCursor: answer.NextCursor}, nil
+}
+
+// BackupOnceArgs configures a foreground backup job.
+type BackupOnceArgs struct {
+	// Name is the exact remote name of a single file; the file name when empty.
+	Name string
+	// Prefix puts each backed-up file under this namespace.
+	Prefix string
+	// Durability is DurabilityServer, the default and enough in most cases,
+	// or DurabilityBucket to wait for the bucket too.
+	Durability Durability
+	// Timeout bounds the job, which then fails with timeout. A job that does
+	// not answer within Timeout plus 30 seconds is stopped.
+	Timeout time.Duration
+}
+
+// Once backs a file, directory, or glob up once, in the foreground with the
+// litebackup binary, for this session, and returns once the server, or the
+// bucket with DurabilityBucket, holds it. Close ends a job in flight, as
+// cancelling ctx does. A database another job or a continuous backup writes
+// fails with busy.
+func (b *Backups) Once(ctx context.Context, path string, args *BackupOnceArgs) error {
+	c := b.client
 	if c.isClosed() {
 		return closedError()
 	}
@@ -157,10 +258,6 @@ var foregroundGrace = deadlineGrace
 // stopGrace is how long a stopped foreground job has to exit after SIGTERM
 // before it gets SIGKILL.
 var stopGrace = 15 * time.Second
-
-// backupFailed is the code of a foreground job that failed without a
-// structured final report; its message is the end of the job's error output.
-const backupFailed = "backup_failed"
 
 // stderrTail bounds how much of a failed job's error output a message keeps.
 const stderrTail = 4096
@@ -216,7 +313,11 @@ func (f *failureLines) parse(line []byte) {
 		diagnostic.Code == "" || diagnostic.Message == "" {
 		return
 	}
-	failure := Error{Code: diagnostic.Code, Message: diagnostic.Message, Field: diagnostic.Field}
+	failure := Error{
+		Code:    ErrorCode(diagnostic.Code),
+		Message: diagnostic.Message,
+		Field:   diagnostic.Field,
+	}
 	f.last = &failure
 	// A file reported twice is listed once, so the limit counts distinct files.
 	if len(f.diagnostics) < maximumFileDiagnostics &&
@@ -252,7 +353,7 @@ func (f *failureLines) failure() *Error {
 type backupWithBinaryArgs struct {
 	// session names the session; the job's default when empty.
 	session string
-	// binaryPath is the litebackup binary; see Binary when empty.
+	// binaryPath is the litebackup binary; see resolveBinary when empty.
 	binaryPath string
 	// apiKey is set as LITEBACKUP_API_KEY when not empty; the job inherits
 	// the environment's otherwise.
@@ -260,7 +361,7 @@ type backupWithBinaryArgs struct {
 	// path is the source to back up; required.
 	path string
 	// backup holds the caller's options; nil uses the defaults.
-	backup *BackupArgs
+	backup *BackupOnceArgs
 }
 
 // backupWithBinary runs one foreground backup with the litebackup binary.
@@ -272,7 +373,7 @@ func backupWithBinary(ctx context.Context, args *backupWithBinaryArgs) error {
 	path := args.path
 	backup := args.backup
 	if backup == nil {
-		backup = &BackupArgs{}
+		backup = &BackupOnceArgs{}
 	}
 	if path == "" || (backup.Name != "" && backup.Prefix != "") ||
 		strings.HasSuffix(backup.Name, "/") {
@@ -280,6 +381,10 @@ func backupWithBinary(ctx context.Context, args *backupWithBinaryArgs) error {
 	}
 	if backup.Timeout < 0 {
 		return invalidArgument("the backup timeout must not be negative")
+	}
+	if backup.Durability != "" && backup.Durability != DurabilityServer &&
+		backup.Durability != DurabilityBucket {
+		return invalidArgument("backup durability must be server or bucket")
 	}
 	if args.apiKey == "" {
 		if _, err := checkCredential(os.Getenv(APIKeyEnvironment)); err != nil {
@@ -358,7 +463,7 @@ func backupWithBinary(ctx context.Context, args *backupWithBinaryArgs) error {
 	if message == "" {
 		message = "foreground backup failed with " + exited.ProcessState.String()
 	}
-	return &Error{Code: backupFailed, Message: message, Err: err}
+	return &Error{Code: CodeBackupFailed, Message: message, Err: err}
 }
 
 // binaryMissing reports whether starting binary failed because no file is

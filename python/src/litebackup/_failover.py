@@ -3,26 +3,21 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import dataclasses
 import threading
 import time
 from collections.abc import Callable
-from typing import TYPE_CHECKING, Literal, TypeVar
+from typing import TYPE_CHECKING, Any, TypeVar
 
-from . import _wire
-from ._generated import models
-from .errors import ErrorCode, LitebackupError
+from . import _wire, models
+from ._wire import Duration
+from .enums import DatabaseState, ErrorCode, EventType, ReadinessReason, Role
+from .errors import LitebackupError
 
 if TYPE_CHECKING:
     from .client import AsyncLitebackup, Litebackup
 
-Role = Literal["origin", "replica", "unknown"]
-"""A failover's role on this machine; unknown while the daemon does not answer, once the failover stopped,
-and from a draining event until the next role change or a role read past the drain.
-
-The SDK sets unknown; the daemon never reports it.
-"""
-ROLE_UNKNOWN: Role = "unknown"
 EVENT_PAGE = 1000
 FAILOVER_EVENT_WAIT_SECONDS = 10.0
 """How long one failover long-poll waits.
@@ -32,30 +27,52 @@ It is shorter than ROLE_CONFIRMATION_LIMIT_SECONDS, so a daemon that answers con
 ROLE_CONFIRMATION_LIMIT_SECONDS = 15.0
 """The longest a failover keeps reporting a role the daemon has not confirmed.
 
-15 s is the default client heartbeat interval and a quarter of the default 60 s session lease another
-machine waits out before it takes over. Tests shorten it.
+15 s is the default lease renewal interval and a quarter of the default 60 s lease duration
+another machine waits out before it takes over. Tests shorten it.
 """
 
 
-def _changes_role(event_type: str) -> bool:
+def _changes_role(event_type: EventType) -> bool:
     """Whether an event type sets a failover's role: role_changed, and draining and refused, which make it unknown."""
-    return event_type in ("role_changed", "draining", "denied")
+    return event_type in (EventType.ROLE_CHANGED, EventType.DRAINING, EventType.DENIED)
 
 
-def _status_role(status: models.DatabaseStatus) -> str:
-    """The role a status read reports: unknown while the daemon drains the origin, as after a draining event,
-    and while the failover's file is refused (conflicted), as after a denied event."""
-    return ROLE_UNKNOWN if status.draining or status.state == "conflicted" else status.role
+def _unconfirmed(status: models.DatabaseStatus) -> bool:
+    """Whether a status leaves the role unknown: the daemon drains the origin, as after a draining event,
+    or the failover's file is refused (conflicted), as after a denied event."""
+    return status.draining or status.state == DatabaseState.CONFLICTED
 
 
-def _start_role(status: models.Failover) -> str:
+def _status_role(status: models.DatabaseStatus) -> Role:
+    """The role a status read reports: unknown while the status leaves it unconfirmed."""
+    return Role.UNKNOWN if _unconfirmed(status) else status.role
+
+
+def _start_role(status: models.FailoverStatus) -> Role:
     """The role a failover start reports: unknown when its database status would make a status read report it,
     as while the daemon still has to confirm the write lock, otherwise the role the start answered."""
-    return ROLE_UNKNOWN if _status_role(status.database) == ROLE_UNKNOWN else status.role
+    return Role.UNKNOWN if _unconfirmed(status.database) else status.role
+
+
+def _readiness_without_request(name: str, role: Role) -> models.WriterReadiness | None:
+    """What a handle answers from the role it heard alone, or None to ask the daemon.
+
+    A replica is not_origin; unknown, or a role this SDK does not recognize, is unknown_role.
+    """
+    if role == Role.ORIGIN:
+        return None
+    reason = ReadinessReason.NOT_ORIGIN if role == Role.REPLICA else ReadinessReason.UNKNOWN_ROLE
+    return models.WriterReadiness(name=name, ready=False, reason=reason, lease_remaining=None)
 
 
 # Error codes the event reading never retries: they end following. An expired cursor is not one: a failover resumes at the log's end.
-FATAL_ERROR_CODES = (ErrorCode.SDK_UNSUPPORTED, ErrorCode.CLOSED, ErrorCode.CANCELLED, ErrorCode.INVALID_ARGUMENT)
+FATAL_ERROR_CODES = (
+    ErrorCode.SDK_UNSUPPORTED,
+    ErrorCode.DAEMON_UNSUPPORTED,
+    ErrorCode.CLOSED,
+    ErrorCode.CANCELLED,
+    ErrorCode.INVALID_ARGUMENT,
+)
 
 Answer = TypeVar("Answer")
 
@@ -83,29 +100,47 @@ class _FailoverState:
 
     def __init__(
         self,
-        status: models.Failover,
-        on_role_change: Callable[[str], None] | None,
+        status: models.FailoverStatus,
+        on_role_change: Callable[[Role], None] | None,
         on_denied: Callable[[str], None] | None,
-        on_error: Callable[[LitebackupError], None] | None,
+        on_error: Callable[[Exception], None] | None,
     ) -> None:
         # What the daemon answered when the failover started.
-        self.status = status
-        self.name = status.name
-        self.path = status.path
-        self.role: str = _start_role(status)
+        self._start_status = status
+        self._role = _start_role(status)
         self._event_wait = FAILOVER_EVENT_WAIT_SECONDS
         self._confirmation_limit = ROLE_CONFIRMATION_LIMIT_SECONDS
         self._on_role_change = on_role_change
         self._on_denied = on_denied
         self._on_error = on_error
-        self.stopped = False
+        self._stopped = False
         # Held across every callback, so once _mark_stopped returns no callback runs; reentrant, so a callback may stop the failover.
         self._callback_lock = threading.RLock()
 
     @property
+    def name(self) -> str:
+        """The database's name."""
+        return self._start_status.name
+
+    @property
+    def path(self) -> str:
+        """The database's local path, the same on every machine."""
+        return self._start_status.path
+
+    @property
+    def role(self) -> Role:
+        """The role this SDK last heard; unknown while it cannot confirm one, and once stopped."""
+        return self._role
+
+    @property
     def is_origin(self) -> bool:
         """Whether this machine writes the database now; False while the role is unknown."""
-        return self.role == "origin"
+        return self._role == Role.ORIGIN
+
+    @property
+    def stopped(self) -> bool:
+        """Whether following ended: stop() or the client's close() ran."""
+        return self._stopped
 
     def _mark_stopped(self) -> None:
         """Stops callbacks, waiting for one in progress on another thread to return.
@@ -113,14 +148,28 @@ class _FailoverState:
         Nothing follows the role any more, so it is unknown.
         """
         with self._callback_lock:
-            self.stopped = True
-            self.role = ROLE_UNKNOWN
+            self._stopped = True
+            self._role = Role.UNKNOWN
+
+    def _call_callback(self, callback: Callable[[Any], None] | None, value: object) -> None:
+        """Runs a callback; one that raises is reported to on_error, and on_error's own failure is dropped.
+
+        A callback's failure never stops following, changes the role, or reaches stop() or close().
+        """
+        if callback is None:
+            return
+        try:
+            callback(value)
+        except Exception as error:  # A callback's failure is isolated and reported to on_error.
+            if callback is not self._on_error and self._on_error is not None and not self.stopped:
+                with contextlib.suppress(Exception):
+                    self._on_error(error)
 
     def _report_start_role(self) -> None:
         """Calls on_role_change with the role the start answered, so an app can route writes from its callback alone."""
         with self._callback_lock:
-            if not self.stopped and self._on_role_change is not None:
-                self._on_role_change(self.role)
+            if not self.stopped:
+                self._call_callback(self._on_role_change, self._role)
 
     def _apply_event(self, event: models.Event, progress: _FollowProgress) -> None:
         with self._callback_lock:
@@ -129,52 +178,53 @@ class _FailoverState:
             # An event older than the last role read changes no role, because that read holds it;
             # a refusal among them is still reported.
             older_than_role_read = _changes_role(event.type) and event.id <= progress.role_read_log_end
-            if older_than_role_read and event.type != "denied":
+            if older_than_role_read and event.type != EventType.DENIED:
                 return
-            if event.type == "role_changed":
-                self._change_role(event.role or event.message)
-            elif event.type == "draining":
+            if event.type == EventType.ROLE_CHANGED:
+                # The role comes only from the event's role field; an event without one changes nothing.
+                if event.role is not None:
+                    self._change_role(event.role)
+            elif event.type == EventType.DRAINING:
                 # The daemon drains: it stops being the origin before it releases
                 # the lock, so the app stops writing while no machine may take over yet.
-                self._change_role(ROLE_UNKNOWN)
-            elif event.type == "denied":
+                self._change_role(Role.UNKNOWN)
+            elif event.type == EventType.DENIED:
                 # The daemon refused this machine's file and the failover stays conflicted there:
                 # this machine neither writes nor follows the database.
                 if not older_than_role_read:
-                    self._change_role(ROLE_UNKNOWN)
+                    self._change_role(Role.UNKNOWN)
                 # The role callback may have stopped the failover.
-                if not self.stopped and self._on_denied is not None:
-                    self._on_denied(event.message)
+                if not self.stopped:
+                    self._call_callback(self._on_denied, event.message)
 
-    def _read_unknown_role_again(self, page: models.EventList, progress: _FollowProgress) -> None:
+    def _read_unknown_role_again(self, page: _wire.EventList, progress: _FollowProgress) -> None:
         """Asks for a role read after a long-poll that brought no role change while the role is unknown.
 
         A drain that failed says nothing more after its draining event; its status shows the role once it stopped.
         """
-        if self.role != ROLE_UNKNOWN:
+        if self._role != Role.UNKNOWN:
             return
         if any(event.name == self.name and _changes_role(event.type) and event.id > progress.role_read_log_end for event in page.events):
             return
         progress.role_read_pending = True
         progress.log_end_pending = True
 
-    def _change_role(self, role: str) -> bool:
+    def _change_role(self, role: Role) -> bool:
         """Saves a role and calls on_role_change when it differs; returns whether it changed."""
         with self._callback_lock:
-            if self.stopped or not role or role == self.role:
+            if self.stopped or role == self._role:
                 return False
-            self.role = role
-            if self._on_role_change is not None:
-                self._on_role_change(role)
+            self._role = role
+            self._call_callback(self._on_role_change, role)
             return True
 
     def _report_error(self, error: LitebackupError) -> None:
         """Reports a failed read."""
         with self._callback_lock:
-            if self._on_error is not None and not self.stopped:
-                self._on_error(error)
+            if not self.stopped:
+                self._call_callback(self._on_error, error)
 
-    def _scan_role_change_page(self, page: models.EventList, end: int, progress: _FollowProgress) -> bool:
+    def _scan_role_change_page(self, page: _wire.EventList, end: int, progress: _FollowProgress) -> bool:
         """Moves role_read_log_end through a page read after it, up to end, and returns whether the page changed this database's role."""
         superseded = False
         for event in page.events:
@@ -190,23 +240,23 @@ class _FailoverState:
     def _clear_role(self) -> None:
         """Makes the role unknown without calling on_role_change."""
         with self._callback_lock:
-            self.role = ROLE_UNKNOWN
+            self._role = Role.UNKNOWN
 
     def _lose_role(self, progress: _FollowProgress) -> None:
         """Makes the role unknown and, when that changed it, has the follower read the log's end and the role once the daemon answers."""
-        if self._change_role(ROLE_UNKNOWN):
+        if self._change_role(Role.UNKNOWN):
             progress.role_read_pending = True
             progress.log_end_pending = True
 
     def _lose_unconfirmed_role(self, progress: _FollowProgress) -> None:
         """Makes the role unknown once the daemon has not confirmed it for the confirmation limit."""
-        if self.role != ROLE_UNKNOWN and time.monotonic() - progress.confirmed >= self._confirmation_limit:
+        if self._role != Role.UNKNOWN and time.monotonic() - progress.confirmed >= self._confirmation_limit:
             self._lose_role(progress)
 
     def _with_answer_deadline(self, call: _wire.Call[Answer], progress: _FollowProgress) -> _wire.Call[Answer]:
         """The call with a deadline of the confirmation limit after the last confirmation, or after now once the role is unknown."""
         now = time.monotonic()
-        start = now if self.role == ROLE_UNKNOWN else progress.confirmed
+        start = now if self._role == Role.UNKNOWN else progress.confirmed
         return dataclasses.replace(call, answer_deadline_seconds=max(0.0, start + self._confirmation_limit - now))
 
     def _retry_delay(self, error: LitebackupError, progress: _FollowProgress) -> float | None:
@@ -227,7 +277,7 @@ class _FailoverState:
         if ending or self.stopped:
             return None
         wait = progress.delay
-        if self.role != ROLE_UNKNOWN:
+        if self._role != Role.UNKNOWN:
             wait = max(0.0, min(wait, progress.confirmed + self._confirmation_limit - time.monotonic()))
         progress.delay = min(progress.delay * 2, _wire.MAXIMUM_RETRY_SECONDS)
         return wait
@@ -242,7 +292,7 @@ class Failover(_FailoverState):
     start() returns, so use its role argument rather than the Failover.
     """
 
-    def __init__(self, client: Litebackup, status: models.Failover, cursor: int, **callbacks: Callable[..., None] | None) -> None:
+    def __init__(self, client: Litebackup, status: models.FailoverStatus, cursor: int, **callbacks: Callable[..., None] | None) -> None:
         super().__init__(status, **callbacks)
         self._client = client
         self._wake = threading.Event()
@@ -250,8 +300,28 @@ class Failover(_FailoverState):
         self._thread.start()
 
     def writer(self) -> models.Writer:
-        """Which machine writes the database, when its lease runs out, and whether it ran out."""
+        """Reads which machine writes the database, when its lease runs out, and whether it ran out."""
         return self._client.databases.writer(self.name)
+
+    def database(self) -> models.DatabaseStatus:
+        """Reads the database's status now."""
+        return self._client.databases.get(self.name)
+
+    def writer_ready(self, *, minimum_lease: Duration | None = None, timeout: Duration | None = None) -> models.WriterReadiness:
+        """Whether this machine may take a write to the database now; truthy when it may::
+
+            return 200 if cluster.writer_ready() else 503
+
+        The arguments are checked first, and a closed client raises ``closed``. Then ``replica``
+        answers ``not_origin``, and an unknown role ``unknown_role``, without asking the daemon;
+        see ``Databases.writer_ready`` for the rest.
+        """
+        _wire.writer_ready_settings(minimum_lease, timeout)
+        self._client._ensure_open()
+        answered = _readiness_without_request(self.name, self._role)
+        if answered is not None:
+            return answered
+        return self._client.databases.writer_ready(self.name, minimum_lease=minimum_lease, timeout=timeout)
 
     def stop(self) -> None:
         """Stops the failover and releases its write lock. The file stays.
@@ -314,7 +384,7 @@ class Failover(_FailoverState):
         call = self._client._call
         if progress.role_read_pending:
             if progress.log_end_pending:
-                progress.role_read_log_end = call(self._with_answer_deadline(_wire.events_page(after=-1), progress)).next
+                progress.role_read_log_end = call(self._with_answer_deadline(_wire.events_page(after=-1), progress)).next_event_id
                 progress.log_end_pending = False
             role = _status_role(call(self._with_answer_deadline(_wire.database(self.name), progress)))
             if self._role_superseded(progress):
@@ -333,7 +403,7 @@ class Failover(_FailoverState):
             self._report_error(error)
             if self.stopped:
                 return
-            end = call(self._with_answer_deadline(_wire.events_page(after=-1), progress)).next
+            end = call(self._with_answer_deadline(_wire.events_page(after=-1), progress)).next_event_id
             progress.cursor = end
             progress.role_read_log_end = end
             progress.role_read_pending = True
@@ -343,7 +413,7 @@ class Failover(_FailoverState):
         for event in page.events:
             progress.cursor = max(progress.cursor, event.id)
             self._apply_event(event, progress)
-        progress.cursor = max(progress.cursor, page.next)
+        progress.cursor = max(progress.cursor, page.next_event_id)
         self._read_unknown_role_again(page, progress)
 
     def _role_superseded(self, progress: _FollowProgress) -> bool:
@@ -355,7 +425,7 @@ class Failover(_FailoverState):
         again from a fresh log end.
         """
         call = self._client._call
-        end = call(self._with_answer_deadline(_wire.events_page(after=-1), progress)).next
+        end = call(self._with_answer_deadline(_wire.events_page(after=-1), progress)).next_event_id
         superseded = False
         while progress.role_read_log_end < end:
             scan = _wire.events_page(after=progress.role_read_log_end, limit=EVENT_PAGE)
@@ -376,14 +446,29 @@ class Failover(_FailoverState):
 class AsyncFailover(_FailoverState):
     """A failover followed by an asyncio task; stop() or the client's close() ends following."""
 
-    def __init__(self, client: AsyncLitebackup, status: models.Failover, cursor: int, **callbacks: Callable[..., None] | None) -> None:
+    def __init__(
+        self, client: AsyncLitebackup, status: models.FailoverStatus, cursor: int, **callbacks: Callable[..., None] | None
+    ) -> None:
         super().__init__(status, **callbacks)
         self._client = client
         self._task = asyncio.get_running_loop().create_task(self._follow(cursor), name=f"litebackup-failover-{self.name}")
 
     async def writer(self) -> models.Writer:
-        """Which machine writes the database, when its lease runs out, and whether it ran out."""
+        """Reads which machine writes the database, when its lease runs out, and whether it ran out."""
         return await self._client.databases.writer(self.name)
+
+    async def database(self) -> models.DatabaseStatus:
+        """Reads the database's status now."""
+        return await self._client.databases.get(self.name)
+
+    async def writer_ready(self, *, minimum_lease: Duration | None = None, timeout: Duration | None = None) -> models.WriterReadiness:
+        """Whether this machine may take a write to the database now; truthy when it may; see Failover.writer_ready."""
+        _wire.writer_ready_settings(minimum_lease, timeout)
+        self._client._ensure_open()
+        answered = _readiness_without_request(self.name, self._role)
+        if answered is not None:
+            return answered
+        return await self._client.databases.writer_ready(self.name, minimum_lease=minimum_lease, timeout=timeout)
 
     async def stop(self) -> None:
         """Stops the failover and releases its write lock. The file stays.
@@ -394,7 +479,10 @@ class AsyncFailover(_FailoverState):
         await self._client.backups.stop(self.name)
 
     async def _stop_following(self) -> None:
-        """Stops following events and waits for the following task to finish; once it returns, no callback runs."""
+        """Stops following events and waits for the following task to finish; once it returns, no callback runs.
+
+        Whatever ended the task is not raised here: only the caller's own cancellation is.
+        """
         self._mark_stopped()
         self._client._remove_failover(self)
         if self._task is not asyncio.current_task():
@@ -405,6 +493,8 @@ class AsyncFailover(_FailoverState):
                 current = asyncio.current_task()
                 if current is not None and current.cancelling():
                     raise
+            except Exception:  # The follower's own failure never fails stop() or close().
+                pass
 
     async def _follow(self, cursor: int) -> None:
         """See Failover._follow."""
@@ -430,7 +520,7 @@ class AsyncFailover(_FailoverState):
         call = self._client._call
         if progress.role_read_pending:
             if progress.log_end_pending:
-                progress.role_read_log_end = (await call(self._with_answer_deadline(_wire.events_page(after=-1), progress))).next
+                progress.role_read_log_end = (await call(self._with_answer_deadline(_wire.events_page(after=-1), progress))).next_event_id
                 progress.log_end_pending = False
             role = _status_role(await call(self._with_answer_deadline(_wire.database(self.name), progress)))
             if await self._role_superseded(progress):
@@ -448,7 +538,7 @@ class AsyncFailover(_FailoverState):
             self._report_error(error)
             if self.stopped:
                 return
-            end = (await call(self._with_answer_deadline(_wire.events_page(after=-1), progress))).next
+            end = (await call(self._with_answer_deadline(_wire.events_page(after=-1), progress))).next_event_id
             progress.cursor = end
             progress.role_read_log_end = end
             progress.role_read_pending = True
@@ -458,13 +548,13 @@ class AsyncFailover(_FailoverState):
         for event in page.events:
             progress.cursor = max(progress.cursor, event.id)
             self._apply_event(event, progress)
-        progress.cursor = max(progress.cursor, page.next)
+        progress.cursor = max(progress.cursor, page.next_event_id)
         self._read_unknown_role_again(page, progress)
 
     async def _role_superseded(self, progress: _FollowProgress) -> bool:
         """See Failover._role_superseded."""
         call = self._client._call
-        end = (await call(self._with_answer_deadline(_wire.events_page(after=-1), progress))).next
+        end = (await call(self._with_answer_deadline(_wire.events_page(after=-1), progress))).next_event_id
         superseded = False
         while progress.role_read_log_end < end:
             scan = _wire.events_page(after=progress.role_read_log_end, limit=EVENT_PAGE)

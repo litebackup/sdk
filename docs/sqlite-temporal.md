@@ -5,11 +5,22 @@ allowed. Keep the Workflow deterministic. Run the Activity Worker on the
 machine that holds the SQLite files, or on a machine with the same mounted
 files and client access. A remote Temporal service does not need those files.
 
-Install your [Litebackup server](litebackup-server.md), [join the database host](litebackup-client.md),
+Install your [Litebackup server](litebackup-server.md), [join the database
+host](litebackup-client.md),
 and use the [one-shot job rules](sqlite-backup-script.md) for file selection and naming.
 This example backs up export files under `scheduled/` and uses a
 self-hosted Temporal development server on `localhost:7233`; supply your
 normal connection and TLS options for a production Temporal deployment.
+
+<!-- mdformat-toc start --slug=github --no-anchors --maxlevel=2 --minlevel=2 -->
+
+- [Install](#install)
+- [Activity: back up the files on this host](#activity-back-up-the-files-on-this-host)
+- [Workflow: call the Activity](#workflow-call-the-activity)
+- [Worker: bind a queue to the database host](#worker-bind-a-queue-to-the-database-host)
+- [Create an hourly Schedule](#create-an-hourly-schedule)
+
+<!-- mdformat-toc end -->
 
 ## Install
 
@@ -56,7 +67,9 @@ Each path in this Activity makes a separate foreground call and spends one token
 use when it joins. Allow enough uses for scheduled runs and Activity retries.
 
 Heartbeats let Temporal detect an unavailable Worker and deliver cancellation.
-The Activity succeeds after all files reach your server and their writer locks are released; add `durability: "cloud"` to wait for the bucket too. A retry can back up already completed files again, possibly with newer
+The Activity succeeds after all files reach your server and their writer
+locks are released; add `durability: Durability.bucket` to wait for the bucket
+too. A retry can back up already completed files again, possibly with newer
 writes.
 
 ## Workflow: call the Activity
@@ -110,8 +123,9 @@ try {
 }
 ```
 
-Compile to JavaScript before starting `worker.js`. Set `LITEBACKUP_API_KEY` for each fresh job, or run under the already joined client's OS user. This host-specific
-queue should have one active Activity Worker for these local files. Do not
+Compile to JavaScript before starting `worker.js`. Set `LITEBACKUP_API_KEY`
+for each fresh job, or run under the already joined client's OS user. This
+host-specific queue should have one active Activity Worker for these local files. Do not
 put unrelated database hosts on the same queue. The Workflow's path must
 resolve to the compiled `workflows.js` beside the compiled worker.
 
@@ -152,7 +166,9 @@ Alert on failed Workflows, prolonged retries, and missing recent successful
 Schedules. Test cancellation and Worker restarts against your actual
 filesystem arrangement before relying on scheduled persistence.
 
-See Temporal's [TypeScript application guide](https://docs.temporal.io/develop/typescript/core-application)
+See Temporal's [TypeScript application
+guide](https://docs.temporal.io/develop/typescript/core-application)
 and [Schedules guide](https://docs.temporal.io/develop/typescript/schedules)
 for deployment and connection options. For a simpler scheduler on one host,
-use [Cron](sqlite-cron-backup.md); the underlying [one-shot operation](sqlite-backup-script.md) is the same.
+use [Cron](sqlite-cron-backup.md); the underlying [one-shot operation](sqlite-backup-script.md) is
+the same.

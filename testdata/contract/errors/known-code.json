@@ -1,6 +1,6 @@
 {
   "description": "A code and message are kept; attributes are empty. A null field, such as the rule a rule_exists answer carries, stays out of attributes.",
-  "operation": "rules.list",
+  "operation": "backups.list",
   "response": {
     "status": 404,
     "content_type": "application/json",
@@ -12,6 +12,21 @@
     "status": 404,
     "request_id": null,
     "field": null,
-    "attributes": {}
+    "attributes": {},
+    "code_known": true,
+    "code_checks": [
+      {
+        "code": "not_found",
+        "matches": true
+      },
+      {
+        "code": "lock_unavailable",
+        "matches": false
+      },
+      {
+        "code": "unknown",
+        "matches": false
+      }
+    ]
   }
 }

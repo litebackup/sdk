@@ -1,4 +1,4 @@
-module github.com/litebackup/sdk
+module github.com/litebackup/sdk/v2
 
 go 1.27
 

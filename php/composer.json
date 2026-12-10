@@ -22,6 +22,7 @@
   },
   "require": {
     "php": ">=8.2",
+    "php-64bit": "*",
     "ext-json": "*"
   },
   "require-dev": {
@@ -37,8 +38,7 @@
   },
   "suggest": {
     "ext-pdo_sqlite": "for the PDO adapter, Litebackup\\Integrations\\PdoSqlite",
-    "ext-sqlite3": "for the SQLite3 adapter, Litebackup\\Integrations\\Sqlite3",
-    "ext-sodium": "to verify signed release metadata with Litebackup\\Release::findRelease"
+    "ext-sqlite3": "for the SQLite3 adapter, Litebackup\\Integrations\\Sqlite3"
   },
   "autoload": {
     "psr-4": {

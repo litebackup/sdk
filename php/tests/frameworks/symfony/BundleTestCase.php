@@ -75,7 +75,7 @@ abstract class BundleTestCase extends DaemonTestCase
             'id' => 'rule-1',
             'path' => $path,
             'name' => 'app/main.sqlite',
-            'prefix' => '',
+            'name_prefix' => '',
             'watch' => 'inotify',
             'maximum_local_databases' => 0,
             'offload_durability' => 'server',

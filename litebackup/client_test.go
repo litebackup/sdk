@@ -14,11 +14,14 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/litebackup/sdk/v2/litebackup/internal/session"
 )
 
 // fakeRequest is one request the fake daemon received.
@@ -42,6 +45,9 @@ type fakeDaemon struct {
 	mutex    sync.Mutex
 	requests []fakeRequest
 	routes   map[string]func(request *fakeRequest) (int, any)
+	// answerVersion, when set, is the daemon version an answer reports;
+	// 2.0.0 otherwise.
+	answerVersion func(request *fakeRequest) string
 	// server is the HTTP server answering now; nil while the daemon is stopped.
 	server *http.Server
 }
@@ -81,12 +87,12 @@ func newTestDaemon(t *testing.T, memory bool) *fakeDaemon {
 		socket: filepath.Join(shortDirectory(t), "client.sock"),
 		routes: map[string]func(request *fakeRequest) (int, any){},
 	}
-	daemon.route("GET /v1/status/show", func(*fakeRequest) (int, any) {
+	daemon.route("GET /v1/status/get", func(*fakeRequest) (int, any) {
 		return http.StatusOK, map[string]any{
 			"session":        "unit",
 			"server":         "http://example",
-			"client_version": "1.19.0",
-			"session_id":     "s",
+			"client_version": "2.0.0",
+			"lease_id":       "s",
 			"watch":          "inotify",
 			"databases":      []any{},
 		}
@@ -183,8 +189,12 @@ func (d *fakeDaemon) ServeHTTP(writer http.ResponseWriter, request *http.Request
 	d.mutex.Lock()
 	d.requests = append(d.requests, seen)
 	answer := d.routes[request.Method+" "+request.URL.Path]
+	version := "2.0.0"
+	if d.answerVersion != nil {
+		version = d.answerVersion(&seen)
+	}
 	d.mutex.Unlock()
-	writer.Header().Set("Litebackup-Client-Version", "1.19.0")
+	writer.Header().Set("Litebackup-Client-Version", version)
 	writer.Header().Set("Content-Type", "application/json")
 	if answer == nil {
 		writer.WriteHeader(http.StatusNotFound)
@@ -248,15 +258,15 @@ func databaseStatus(
 	role string,
 	databaseState string,
 	server int64,
-	cloud int64,
+	bucket int64,
 ) map[string]any {
 	return map[string]any{
 		"name": name, "path": "/var/lib/app/" +
 			name, "role": role, "state": databaseState, "acquired": false, "failover": false,
 		"local_changed": false, "synced_server": map[string]any{
 			"version": server,
-		}, "synced_cloud": map[string]any{
-			"version": cloud,
+		}, "synced_bucket": map[string]any{
+			"version": bucket,
 		},
 		"journal_mode": "wal", "page_count": 2, "sync_count": 1, "hint_misses": 0,
 	}
@@ -277,10 +287,13 @@ func TestVersionHeaderAndErrors(t *testing.T) {
 		}
 	})
 	client := daemon.connect(t)
-	if client.ClientVersion() != "1.19.0" {
-		t.Fatalf("client version %q", client.ClientVersion())
+	if client.DaemonVersion() != "" {
+		t.Fatalf("daemon version %q before any call", client.DaemonVersion())
 	}
-	_, err := client.StartBackup(t.Context(), "/var/lib/app/main.db", nil)
+	_, err := client.Backups.Start(t.Context(), "/var/lib/app/main.db", nil)
+	if client.DaemonVersion() != "2.0.0" {
+		t.Fatalf("daemon version %q", client.DaemonVersion())
+	}
 	var answered *Error
 	if !errors.As(err, &answered) || answered.Code != "invalid_argument" ||
 		answered.Status != http.StatusBadRequest ||
@@ -290,12 +303,12 @@ func TestVersionHeaderAndErrors(t *testing.T) {
 	if !IsCode(err, "invalid_argument") {
 		t.Fatal("IsCode missed invalid_argument")
 	}
-	_, err = client.Release(t.Context(), "main.db", nil)
+	_, err = client.Databases.Release(t.Context(), "main.db", nil)
 	if !IsCode(err, "sdk_unsupported") {
 		t.Fatalf("release error %v", err)
 	}
 	for _, path := range []string{
-		"/v1/status/show",
+		"/v1/status/get",
 		"/v1/backup-rules/start",
 		"/v1/databases/release",
 	} {
@@ -315,7 +328,7 @@ func TestStartBackup(t *testing.T) {
 	client := daemon.connect(t)
 	dir := t.TempDir()
 	t.Chdir(dir)
-	rule, err := client.StartBackup(t.Context(), "My App.sqlite", &StartBackupArgs{Prefix: "É/"})
+	rule, err := client.Backups.Start(t.Context(), "My App.sqlite", &StartBackupArgs{Prefix: "É/"})
 	if err != nil || rule.ID != "b1" || rule.Path != filepath.Join(dir, "My App.sqlite") {
 		t.Fatalf("rule %v %v", rule, err)
 	}
@@ -331,7 +344,7 @@ func TestStartBackupLatency(t *testing.T) {
 		}
 	})
 	client := daemon.connect(t)
-	rule, err := client.StartBackup(
+	rule, err := client.Backups.Start(
 		t.Context(),
 		"/var/lib/app/main.sqlite",
 		&StartBackupArgs{Latency: 2 * time.Minute},
@@ -339,15 +352,15 @@ func TestStartBackupLatency(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if rule.LatencyMillis == nil || *rule.LatencyMillis != 120000 {
-		t.Errorf("LatencyMillis = %v, want 120000", rule.LatencyMillis)
+	if rule.Latency != 2*time.Minute {
+		t.Errorf("Latency = %s, want 2m", rule.Latency)
 	}
-	rule, err = client.StartBackup(t.Context(), "/var/lib/app/main.sqlite", nil)
+	rule, err = client.Backups.Start(t.Context(), "/var/lib/app/main.sqlite", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if rule.LatencyMillis != nil {
-		t.Errorf("LatencyMillis = %d, want nil", *rule.LatencyMillis)
+	if rule.Latency != 0 {
+		t.Errorf("Latency = %s, want 0 for the server's", rule.Latency)
 	}
 	sent := daemon.received("/v1/backup-rules/start")
 	if len(sent) != 2 || sent[0].Body["latency_millis"] != float64(120000) {
@@ -357,7 +370,7 @@ func TestStartBackupLatency(t *testing.T) {
 		t.Errorf("start body %v, want no latency_millis", sent[1].Body)
 	}
 	for _, latency := range []time.Duration{-time.Millisecond, MaximumLatency + time.Millisecond} {
-		_, err := client.StartBackup(
+		_, err := client.Backups.Start(
 			t.Context(),
 			"/var/lib/app/main.sqlite",
 			&StartBackupArgs{Latency: latency},
@@ -379,7 +392,7 @@ func TestSyncSendsOnlyTheName(t *testing.T) {
 		}}
 	})
 	client := daemon.connect(t)
-	status, err := client.Sync(t.Context(), "app.db")
+	status, err := client.Databases.Sync(t.Context(), "app.db", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -394,8 +407,8 @@ func TestSyncSendsOnlyTheName(t *testing.T) {
 
 func TestRestoreVersionsReplicateAcquire(t *testing.T) {
 	daemon := newFakeDaemon(t)
-	daemon.route("GET /v1/databases/versions", func(request *fakeRequest) (int, any) {
-		if request.Query["after"] == "" {
+	daemon.route("GET /v1/databases/list-versions", func(request *fakeRequest) (int, any) {
+		if request.Query["cursor"] == "" {
 			return http.StatusOK, map[string]any{
 				"versions": []any{
 					map[string]any{
@@ -404,13 +417,14 @@ func TestRestoreVersionsReplicateAcquire(t *testing.T) {
 						"time":         "2026-11-15T09:30:00Z",
 					},
 				},
-				"next": 1,
+				"next_cursor": "WyJhc2NlbmRpbmciLDFd",
 			}
 		}
 		return http.StatusOK, map[string]any{
 			"versions": []any{
 				map[string]any{"version": 2, "state_digest": "bb", "time": "2026-11-15T09:31:00Z"},
 			},
+			"next_cursor": nil,
 		}
 	})
 	daemon.route("POST /v1/databases/restore", func(request *fakeRequest) (int, any) {
@@ -436,7 +450,7 @@ func TestRestoreVersionsReplicateAcquire(t *testing.T) {
 	})
 	client := daemon.connect(t)
 
-	versions, err := client.Versions(t.Context(), "app/main.db", nil)
+	versions, err := readAll(client.Databases.Versions(t.Context(), "app/main.db", nil))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -444,14 +458,16 @@ func TestRestoreVersionsReplicateAcquire(t *testing.T) {
 		versions[0].Time.IsZero() {
 		t.Fatalf("versions %+v", versions)
 	}
-	if after := daemon.received("/v1/databases/versions")[1].Query["after"]; after != "1" {
-		t.Fatalf("second page after %q", after)
+	cursor := daemon.received("/v1/databases/list-versions")[1].Query["cursor"]
+	if cursor != "WyJhc2NlbmRpbmciLDFd" {
+		t.Fatalf("second page cursor %q", cursor)
 	}
 	restoreTime := time.Date(2026, 11, 15, 9, 30, 30, 0, time.UTC)
-	restored, err := client.Restore(
+	restored, err := client.Databases.Restore(
 		t.Context(),
 		"app/main.db",
-		&RestoreArgs{Path: "/tmp/restored.db", Time: restoreTime},
+		"/tmp/restored.db",
+		&RestoreArgs{Time: restoreTime},
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -465,21 +481,19 @@ func TestRestoreVersionsReplicateAcquire(t *testing.T) {
 		body["path"] != "/tmp/restored.db" {
 		t.Fatalf("restore body %v", body)
 	}
-	if _, err := client.Restore(
+	if _, err := client.Databases.Restore(
 		t.Context(),
 		"app/main.db",
-		&RestoreArgs{Path: "/tmp/x.db", Version: 1, Time: restoreTime},
+		"/tmp/x.db",
+		&RestoreArgs{Version: 1, Time: restoreTime},
 	); err == nil {
 		t.Fatal("a restore with a version and a time passed")
 	}
-	replica, err := client.Replicate(
+	replica, err := client.Replicas.Start(
 		t.Context(),
 		"app/main.db",
-		&ReplicateArgs{
-			Path:            "/var/lib/replica/main.db",
-			WriteProtection: WriteProtectionDetect,
-			Timeout:         5 * time.Second,
-		},
+		"/var/lib/replica/main.db",
+		&StartReplicaArgs{WriteProtection: WriteProtectionDetect, Timeout: 5 * time.Second},
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -492,7 +506,7 @@ func TestRestoreVersionsReplicateAcquire(t *testing.T) {
 		body["timeout_millis"] != float64(5000) {
 		t.Fatalf("replicate body %v", body)
 	}
-	acquired, err := client.Acquire(
+	acquired, err := client.Databases.Acquire(
 		t.Context(),
 		"tenants/42.db",
 		&AcquireArgs{Path: "/var/lib/app/42.db", OffloadOnRelease: true},
@@ -515,19 +529,20 @@ func TestFailoverEvents(t *testing.T) {
 		daemon := newMemoryDaemon(t)
 		pages := make(chan map[string]any, 4)
 		daemon.route("GET /v1/events/list", func(request *fakeRequest) (int, any) {
-			after, _ := strconv.ParseInt(request.Query["after"], 10, 64)
+			after, _ := strconv.ParseInt(request.Query["after_event_id"], 10, 64)
 			if request.Query["wait_millis"] == "" {
 				// The cursor read before the start request asks where the log ends.
-				if request.Query["after"] != "-1" {
-					t.Errorf("the cursor read asked after=%q, want -1", request.Query["after"])
+				if request.Query["after_event_id"] != "-1" {
+					t.Errorf("the cursor read asked after_event_id=%q, want -1",
+						request.Query["after_event_id"])
 				}
-				return http.StatusOK, map[string]any{"events": []any{}, "next": 7}
+				return http.StatusOK, map[string]any{"events": []any{}, "next_event_id": 7}
 			}
 			select {
 			case page := <-pages:
 				return http.StatusOK, page
 			case <-time.After(200 * time.Millisecond):
-				return http.StatusOK, map[string]any{"events": []any{}, "next": after}
+				return http.StatusOK, map[string]any{"events": []any{}, "next_event_id": after}
 			}
 		})
 		daemon.route("POST /v1/failovers/start", func(request *fakeRequest) (int, any) {
@@ -551,7 +566,7 @@ func TestFailoverEvents(t *testing.T) {
 
 		roles := make(chan Role, 4)
 		denials := make(chan string, 4)
-		failover, err := client.StartFailover(t.Context(), "/var/lib/app/main.db", &FailoverArgs{
+		failover, err := client.Failovers.Start(t.Context(), "/var/lib/app/main.db", &FailoverArgs{
 			OnRoleChange: func(role Role) { roles <- role },
 			OnDenied:     func(message string) { denials <- message },
 		})
@@ -587,7 +602,7 @@ func TestFailoverEvents(t *testing.T) {
 					"name":    "app/main.db",
 					"role":    "origin",
 				},
-			}, "next": 9}
+			}, "next_event_id": 9}
 		if role := receive(t, roles); role != RoleOrigin {
 			t.Fatalf("role change %s", role)
 		}
@@ -612,7 +627,7 @@ func TestFailoverEvents(t *testing.T) {
 					"name":    "app/main.db",
 					"path":    "/var/lib/app/main.db",
 				},
-			}, "next": 11}
+			}, "next_event_id": 11}
 		if role := receive(t, roles); role != RoleReplica {
 			t.Fatalf("role change %s", role)
 		}
@@ -624,9 +639,10 @@ func TestFailoverEvents(t *testing.T) {
 			t.Fatalf("role after the refusal %s", role)
 		}
 		for _, request := range daemon.received("/v1/events/list") {
-			after, _ := strconv.ParseInt(request.Query["after"], 10, 64)
+			after, _ := strconv.ParseInt(request.Query["after_event_id"], 10, 64)
 			if request.Query["wait_millis"] != "" && after < 7 {
-				t.Fatalf("long-poll started at after=%s, before the cursor", request.Query["after"])
+				t.Fatalf("long-poll started at after_event_id=%s, before the cursor",
+					request.Query["after_event_id"])
 			}
 		}
 
@@ -652,57 +668,12 @@ func receive[T any](t *testing.T, values <-chan T) T {
 	}
 }
 
-func TestSessionSocket(t *testing.T) {
-	directory := t.TempDir()
-	t.Setenv("HOME", filepath.Join(directory, "user"))
-	t.Setenv("XDG_RUNTIME_DIR", filepath.Join(directory, "home"))
-	t.Setenv(SessionEnvironment, "")
-	configuration := filepath.Join(directory, "client.json")
-	previous := SystemConfigurationPath
-	SystemConfigurationPath = configuration
-	t.Cleanup(func() { SystemConfigurationPath = previous })
-
-	session, socket, err := SessionSocket("")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if session != DefaultSession ||
-		socket != filepath.Join(directory, "home", "litebackup", "default", "client.sock") {
-		t.Fatalf("session %s socket %s", session, socket)
-	}
-	content, err := json.Marshal(
-		map[string]any{
-			"format":            serviceFormat,
-			"user":              "app",
-			"uid":               os.Getuid(),
-			"state_directory":   "/var/lib/litebackup-client",
-			"runtime_directory": filepath.Join(directory, "run"),
-		},
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(configuration, content, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	_, socket, err = SessionSocket("reports")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if socket != filepath.Join(directory, "run", "reports", "client.sock") {
-		t.Fatalf("service socket %s", socket)
-	}
-	if _, _, err := SessionSocket("Bad Name"); err == nil {
-		t.Fatal("an invalid session name passed")
-	}
-}
-
-func TestBinaryInstallCommand(t *testing.T) {
+func TestResolveBinaryInstallCommand(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv(BinaryPathEnvironment, "")
 	t.Setenv("PATH", t.TempDir())
 	t.Setenv("HOME", home)
-	_, err := Binary()
+	_, err := resolveBinary("")
 	if err == nil ||
 		!strings.Contains(err.Error(), "curl -fsSL https://litebackup.com/cli.sh | bash") {
 		t.Fatalf("error %v", err)
@@ -714,7 +685,7 @@ func TestBinaryInstallCommand(t *testing.T) {
 	if err := os.WriteFile(local, []byte("#!/bin/sh\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	found, err := Binary()
+	found, err := resolveBinary("")
 	if err != nil || found != local {
 		t.Fatalf("a user install in ~/.local/bin: %s %v", found, err)
 	}
@@ -723,7 +694,7 @@ func TestBinaryInstallCommand(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv(BinaryPathEnvironment, override)
-	binary, err := Binary()
+	binary, err := resolveBinary("")
 	if err != nil || binary != override {
 		t.Fatalf("binary %s %v", binary, err)
 	}
@@ -735,7 +706,7 @@ func TestReplicatePrefix(t *testing.T) {
 		return http.StatusOK, map[string]any{
 			"prefix_replica": map[string]any{
 				"id":               "p1",
-				"prefix":           request.Body["prefix"],
+				"name_prefix":      request.Body["name_prefix"],
 				"directory":        request.Body["directory"],
 				"write_protection": "lock",
 				"database_count":   0,
@@ -743,7 +714,7 @@ func TestReplicatePrefix(t *testing.T) {
 		}
 	})
 	daemon.route("POST /v1/replicas/stop", func(request *fakeRequest) (int, any) {
-		if request.Body["prefix"] != "tenants" ||
+		if request.Body["name_prefix"] != "tenants" ||
 			request.Body["directory"] != filepath.Join(mustWorkingDirectory(t), "replicas") {
 			t.Errorf("stop body: %#v", request.Body)
 		}
@@ -754,10 +725,11 @@ func TestReplicatePrefix(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer client.Close()
-	prefixReplica, err := client.ReplicatePrefix(
+	prefixReplica, err := client.Replicas.StartPrefix(
 		t.Context(),
 		"tenants",
-		&ReplicatePrefixArgs{Directory: "replicas", WriteProtection: WriteProtectionLock},
+		"replicas",
+		&StartPrefixReplicaArgs{WriteProtection: WriteProtectionLock},
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -766,28 +738,20 @@ func TestReplicatePrefix(t *testing.T) {
 		prefixReplica.Directory != filepath.Join(mustWorkingDirectory(t), "replicas") {
 		t.Fatalf("prefix: %#v", prefixReplica)
 	}
-	if err := client.StopReplicaPrefix(
-		t.Context(),
-		"tenants",
-		&StopReplicaPrefixArgs{Directory: "replicas"},
-	); err != nil {
+	if err := client.Replicas.StopPrefix(t.Context(), "tenants", "replicas"); err != nil {
 		t.Fatal(err)
 	}
-	prefixReplica, err = client.ReplicatePrefix(
-		t.Context(),
-		"",
-		&ReplicatePrefixArgs{Directory: "all"},
-	)
+	prefixReplica, err = client.Replicas.StartPrefix(t.Context(), "", "all", nil)
 	if err != nil || prefixReplica.Prefix != "" {
 		t.Fatalf("all databases: %#v, %v", prefixReplica, err)
 	}
-	if _, err := client.ReplicatePrefix(t.Context(), "tenants", nil); !IsCode(
+	if _, err := client.Replicas.StartPrefix(t.Context(), "tenants", "", nil); !IsCode(
 		err,
 		"invalid_argument",
 	) {
 		t.Fatalf("empty directory: %v", err)
 	}
-	if err := client.StopReplicaPrefix(t.Context(), "tenants", nil); !IsCode(
+	if err := client.Replicas.StopPrefix(t.Context(), "tenants", ""); !IsCode(
 		err,
 		"invalid_argument",
 	) {
@@ -797,11 +761,7 @@ func TestReplicatePrefix(t *testing.T) {
 		"POST /v1/replicas/start",
 		func(*fakeRequest) (int, any) { return http.StatusOK, map[string]any{} },
 	)
-	if _, err := client.ReplicatePrefix(
-		t.Context(),
-		"tenants",
-		&ReplicatePrefixArgs{Directory: "replicas"},
-	); !IsCode(
+	if _, err := client.Replicas.StartPrefix(t.Context(), "tenants", "replicas", nil); !IsCode(
 		err,
 		"invalid_response",
 	) {
@@ -813,11 +773,7 @@ func TestReplicatePrefix(t *testing.T) {
 			"message": "namespace not allowed",
 		}
 	})
-	if _, err := client.ReplicatePrefix(
-		t.Context(),
-		"tenants",
-		&ReplicatePrefixArgs{Directory: "replicas"},
-	); !IsCode(
+	if _, err := client.Replicas.StartPrefix(t.Context(), "tenants", "replicas", nil); !IsCode(
 		err,
 		"forbidden",
 	) {
@@ -834,93 +790,16 @@ func mustWorkingDirectory(t *testing.T) string {
 	return path
 }
 
-func TestSessionSocketUsesUserService(t *testing.T) {
-	directory := t.TempDir()
-	t.Setenv("HOME", directory)
-	t.Setenv("XDG_RUNTIME_DIR", "")
-	t.Setenv(SessionEnvironment, "")
-	previous := SystemConfigurationPath
-	SystemConfigurationPath = filepath.Join(directory, "client.json")
-	t.Cleanup(func() { SystemConfigurationPath = previous })
-	serviceFile := filepath.Join(directory, ".config", "litebackup", "service.json")
-	if err := os.MkdirAll(filepath.Dir(serviceFile), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	content, err := json.Marshal(
-		map[string]any{
-			"format":            serviceFormat,
-			"session":           "default",
-			"state_directory":   "/var/lib/app/state/litebackup",
-			"runtime_directory": "/run/user/1000/litebackup",
-		},
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(serviceFile, content, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	_, socket, err := SessionSocket("")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if socket != "/run/user/1000/litebackup/default/client.sock" {
-		t.Fatalf("user service socket %s", socket)
-	}
-	for _, name := range []string{"..", ".", ".hidden"} {
-		if _, _, err := SessionSocket(name); err == nil {
-			t.Fatalf("session %q passed", name)
-		}
-	}
-}
-
-func TestUnsupportedServiceFormat(t *testing.T) {
-	directory := t.TempDir()
-	t.Setenv("HOME", directory)
-	t.Setenv("XDG_RUNTIME_DIR", directory)
-	previous := SystemConfigurationPath
-	SystemConfigurationPath = filepath.Join(directory, "client.json")
-	t.Cleanup(func() { SystemConfigurationPath = previous })
-	serviceFile := filepath.Join(directory, ".config", "litebackup", "service.json")
-	if err := os.MkdirAll(filepath.Dir(serviceFile), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	for _, path := range []string{SystemConfigurationPath, serviceFile} {
-		for _, content := range []string{
-			`{"runtime_directory":"/run/litebackup"}`,
-			`{"format":"1.10.0","uid":0,"runtime_directory":"/run/litebackup"}`,
-			`{"format":"1.12.0"}`,
-			`not JSON`,
-		} {
-			if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			_, socket, err := SessionSocket("")
-			if err == nil ||
-				!strings.Contains(err.Error(), "start a fresh installation of 1.12.0") {
-				t.Fatalf("%s holding %s: socket %q, error %v", path, content, socket, err)
-			}
-		}
-		// Connect refuses it before it starts a daemon with the credential.
-		t.Setenv(BinaryPathEnvironment, filepath.Join(directory, "missing"))
-		if _, err := Connect(t.Context(), nil); !IsCode(err, CodeInvalidArgument) {
-			t.Fatalf("connect with %s = %v, want invalid_argument", path, err)
-		}
-		if err := os.Remove(path); err != nil {
-			t.Fatal(err)
-		}
-	}
-}
-
-func TestIsCodeWalksJoinedErrors(t *testing.T) {
+// TestIsCodeChecksTheFirstError checks that IsCode finds the first *Error
+// through %w wrapping and errors.Join, as errors.As does, and compares only
+// its code.
+func TestIsCodeChecksTheFirstError(t *testing.T) {
 	joined := errors.Join(&Error{Code: CodeBusy}, &Error{Code: CodeLeaseCleanupFailed})
-	for _, code := range []string{CodeBusy, CodeLeaseCleanupFailed} {
-		if !IsCode(joined, code) {
-			t.Fatalf("IsCode missed %s in %v", code, joined)
-		}
-		if !IsCode(fmt.Errorf("outer: %w", joined), code) {
-			t.Fatalf("IsCode missed %s under a wrapped join", code)
-		}
+	if !IsCode(joined, CodeBusy) || !IsCode(fmt.Errorf("outer: %w", joined), CodeBusy) {
+		t.Fatalf("IsCode missed the first error's code in %v", joined)
+	}
+	if IsCode(joined, CodeLeaseCleanupFailed) {
+		t.Fatal("IsCode matched a joined error after the first")
 	}
 	if IsCode(joined, CodeClosed) {
 		t.Fatal("IsCode matched a code that is not there")
@@ -928,92 +807,22 @@ func TestIsCodeWalksJoinedErrors(t *testing.T) {
 	if !IsCode(fmt.Errorf("step: %w", &Error{Code: CodeTimeout}), CodeTimeout) {
 		t.Fatal("IsCode missed a wrapped error")
 	}
+	cleanup := &Error{
+		Code:         CodeLeaseCleanupFailed,
+		Err:          &Error{Code: CodeStillOpen},
+		LeaseCleanup: &LeaseCleanup{Step: LeaseCleanupStepRelease},
+	}
+	if !IsCode(cleanup, CodeLeaseCleanupFailed) || IsCode(cleanup, CodeStillOpen) {
+		t.Fatal("IsCode looked past the first error to its cause")
+	}
+	if !IsCode(&Error{Code: "future_code"}, "future_code") {
+		t.Fatal("IsCode missed a code this SDK does not list")
+	}
 	if IsCode(nil, CodeTimeout) {
 		t.Fatal("IsCode matched nil")
 	}
-}
-
-func TestPageArgs(t *testing.T) {
-	daemon := newFakeDaemon(t)
-	daemon.route("GET /v1/databases/list", func(*fakeRequest) (int, any) {
-		return http.StatusOK, map[string]any{"databases": []any{}}
-	})
-	client := daemon.connect(t)
-	if _, err := client.StatusPage(t.Context(), nil); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := client.DatabasesPage(t.Context(), nil); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := client.DatabasesPage(
-		t.Context(),
-		&DatabasesPageArgs{Cursor: "WyJhLnNxbGl0ZSJd", Limit: 7},
-	); err != nil {
-		t.Fatal(err)
-	}
-	statuses := daemon.received("/v1/status/show")
-	if last := statuses[len(statuses)-1].Query; last["limit"] != "100" || last["after"] != "" {
-		t.Fatalf("StatusPage(nil) sent %v", last)
-	}
-	pages := daemon.received("/v1/databases/list")
-	if len(pages) != 2 || pages[0].Query["limit"] != "100" || pages[1].Query["limit"] != "7" ||
-		pages[1].Query["cursor"] != "WyJhLnNxbGl0ZSJd" {
-		t.Fatalf("DatabasesPage sent %v", pages)
-	}
-	if _, err := client.StatusPage(t.Context(), &StatusPageArgs{Limit: -1}); !IsCode(
-		err,
-		CodeInvalidArgument,
-	) {
-		t.Fatalf("negative status limit: %v", err)
-	}
-	if _, err := client.DatabasesPage(t.Context(), &DatabasesPageArgs{Limit: -1}); !IsCode(
-		err,
-		CodeInvalidArgument,
-	) {
-		t.Fatalf("negative page limit: %v", err)
-	}
-	if got := len(daemon.received("/v1/databases/list")); got != 2 {
-		t.Fatalf("a refused page was sent: %d requests", got)
-	}
-}
-
-// TestPackageFunctionsValidateFirst checks that the package functions refuse
-// bad arguments before the shared client connects or launches a daemon.
-func TestPackageFunctionsValidateFirst(t *testing.T) {
-	t.Setenv("XDG_RUNTIME_DIR", shortDirectory(t))
-	t.Setenv(BinaryPathEnvironment, filepath.Join(shortDirectory(t), "missing"))
-	defaultClient.mutex.Lock()
-	previous := defaultClient.client
-	defaultClient.client = nil
-	defaultClient.mutex.Unlock()
-	t.Cleanup(func() {
-		defaultClient.mutex.Lock()
-		defaultClient.client = previous
-		defaultClient.mutex.Unlock()
-	})
-	ctx := t.Context()
-	checks := map[string]error{}
-	_, checks["Restore"] = Restore(ctx, "main.sqlite", nil)
-	_, checks["Restore version and time"] = Restore(
-		ctx,
-		"main.sqlite",
-		&RestoreArgs{Path: "x", Version: 1, Time: time.Now()},
-	)
-	_, checks["ReplicatePrefix"] = ReplicatePrefix(ctx, "tenants", &ReplicatePrefixArgs{})
-	_, checks["StartBackup"] = StartBackup(ctx, "", nil)
-	_, checks["StartBackup name and prefix"] = StartBackup(
-		ctx,
-		"a.db",
-		&StartBackupArgs{Name: "a", Prefix: "b"},
-	)
-	_, checks["StopBackup"] = StopBackup(ctx, "")
-	_, checks["StopBackupRule"] = StopBackupRule(ctx, "")
-	_, checks["Failover"] = StartFailover(ctx, "", nil)
-	_, checks["Failover timeout"] = StartFailover(ctx, "a.db", &FailoverArgs{Timeout: -time.Second})
-	for name, err := range checks {
-		if !IsCode(err, CodeInvalidArgument) {
-			t.Errorf("%s: got %v, want invalid_argument before connecting", name, err)
-		}
+	if IsCode(errors.New("plain"), CodeTimeout) {
+		t.Fatal("IsCode matched an error that is not an *Error")
 	}
 }
 
@@ -1035,7 +844,7 @@ func TestForegroundBackupErrors(t *testing.T) {
 	if err := closed.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if err := closed.Backup(ctx, "a.db", nil); !IsCode(err, CodeClosed) {
+	if err := closed.Backups.Once(ctx, "a.db", nil); !IsCode(err, CodeClosed) {
 		t.Fatalf("backup on a closed client: %v", err)
 	}
 
@@ -1062,7 +871,7 @@ func TestForegroundBackupErrors(t *testing.T) {
 	running := foregroundClient(t, "echo ready > '"+startedPath+"'; exec sleep 30")
 	defer running.Close()
 	finished := make(chan error, 1)
-	go func() { finished <- running.Backup(ctx, "a.db", nil) }()
+	go func() { finished <- running.Backups.Once(ctx, "a.db", nil) }()
 	select {
 	case err := <-notified:
 		if err != nil {
@@ -1086,9 +895,9 @@ func TestForegroundBackupErrors(t *testing.T) {
 	}
 
 	plain := foregroundClient(t, "echo 'disk on fire' >&2; exit 3")
-	err = plain.Backup(ctx, "a.db", nil)
+	err = plain.Backups.Once(ctx, "a.db", nil)
 	var answered *Error
-	if !errors.As(err, &answered) || answered.Code != "backup_failed" ||
+	if !errors.As(err, &answered) || answered.Code != CodeBackupFailed ||
 		answered.Message != "disk on fire" {
 		t.Fatalf("plain failure: %#v", err)
 	}
@@ -1102,7 +911,7 @@ func TestForegroundBackupErrors(t *testing.T) {
 			"b/app/b.sqlite: not a database\"}' >&2; "+
 			logs+`echo '{"code":"busy","message":"2 files could not be backed up"}' >&2; exit 1`,
 	)
-	err = diagnosed.Backup(ctx, "a.db", nil)
+	err = diagnosed.Backups.Once(ctx, "a.db", nil)
 	if !errors.As(err, &answered) || answered.Code != CodeBusy ||
 		answered.Message != "2 files could not be backed up\n"+
 			"/var/lib/app/a.sqlite: another session writes this database (host-b)\n"+
@@ -1119,7 +928,7 @@ func TestForegroundBackupErrors(t *testing.T) {
 			"b/app/b.sqlite: not a database\"}' >&2; "+
 			`echo '{"code":"busy","message":"2 files could not be backed up"}' >&2; exit 1`,
 	)
-	err = repeating.Backup(ctx, "a.db", nil)
+	err = repeating.Backups.Once(ctx, "a.db", nil)
 	if !errors.As(err, &answered) ||
 		answered.Message != "2 files could not be backed up\n"+
 			"/var/lib/app/a.sqlite: another session writes this database (host-b)\n"+
@@ -1129,11 +938,11 @@ func TestForegroundBackupErrors(t *testing.T) {
 	structured := foregroundClient(t,
 		`echo '{"code":"busy","message":"held","field":"path"}' >&2; exit 1`,
 	)
-	err = structured.Backup(ctx, "a.db", nil)
+	err = structured.Backups.Once(ctx, "a.db", nil)
 	if !errors.As(err, &answered) || answered.Code != CodeBusy || answered.Field != "path" {
 		t.Fatalf("structured failure = %#v, want busy with field path", err)
 	}
-	if err := plain.Backup(ctx, "a.db", &BackupArgs{Timeout: -time.Second}); !IsCode(
+	if err := plain.Backups.Once(ctx, "a.db", &BackupOnceArgs{Timeout: -time.Second}); !IsCode(
 		err,
 		CodeInvalidArgument,
 	) {
@@ -1141,7 +950,7 @@ func TestForegroundBackupErrors(t *testing.T) {
 	}
 	missing := foregroundClient(t, "exit 0")
 	missing.binaryPath = filepath.Join(t.TempDir(), "absent")
-	if err := missing.Backup(ctx, "a.db", nil); !IsCode(err, CodeBinaryNotFound) {
+	if err := missing.Backups.Once(ctx, "a.db", nil); !IsCode(err, CodeBinaryNotFound) {
 		t.Fatalf("missing binary: %v", err)
 	}
 	notExecutable := filepath.Join(t.TempDir(), "litebackup")
@@ -1149,7 +958,7 @@ func TestForegroundBackupErrors(t *testing.T) {
 		t.Fatal(err)
 	}
 	missing.binaryPath = notExecutable
-	if err := missing.Backup(ctx, "a.db", nil); !IsCode(err, CodeLaunchFailed) {
+	if err := missing.Backups.Once(ctx, "a.db", nil); !IsCode(err, CodeLaunchFailed) {
 		t.Fatalf("binary that cannot start: %v", err)
 	}
 }
@@ -1168,23 +977,15 @@ func (asBusy) As(target any) bool {
 	return false
 }
 
-func TestIsCodeEdgeCases(t *testing.T) {
+// TestIsCodeFollowsAsAndIgnoresTypedNils checks that IsCode follows an As
+// conversion and that a typed nil *Error matches no code.
+func TestIsCodeFollowsAsAndIgnoresTypedNils(t *testing.T) {
 	var absent *Error
-	if !IsCode(
-		errors.Join(&Error{Code: CodeBusy}, absent, &Error{Code: CodeTimeout}),
-		CodeTimeout,
-	) {
-		t.Fatal("a typed nil hid a later joined match")
-	}
 	if IsCode(absent, CodeTimeout) {
 		t.Fatal("a typed nil matched")
 	}
 	if !IsCode(asBusy{}, CodeBusy) || !IsCode(fmt.Errorf("wrapped: %w", asBusy{}), CodeBusy) {
 		t.Fatal("IsCode ignored an As conversion")
-	}
-	if !errors.Is(&Error{Code: CodeBusy}, ErrBusy) ||
-		!errors.Is(&Error{Code: CodeTimeout}, context.DeadlineExceeded) {
-		t.Fatal("the sentinel matches changed")
 	}
 }
 
@@ -1195,7 +996,7 @@ func TestForegroundBackupLocalDeadline(t *testing.T) {
 	// A job that ignores both its own timeout and SIGTERM.
 	stuck := foregroundClient(t, `trap "" TERM; while :; do sleep 0.05; done`)
 	started := time.Now()
-	err := stuck.Backup(t.Context(), "a.db", &BackupArgs{Timeout: 100 * time.Millisecond})
+	err := stuck.Backups.Once(t.Context(), "a.db", &BackupOnceArgs{Timeout: 100 * time.Millisecond})
 	if !IsCode(err, CodeTimeout) {
 		t.Fatalf("stuck job: %v, want timeout", err)
 	}
@@ -1207,7 +1008,7 @@ func TestForegroundBackupLocalDeadline(t *testing.T) {
 		t,
 		`echo '{"code":"timeout","message":"the job timed out"}' >&2; exit 1`,
 	)
-	err = answers.Backup(t.Context(), "a.db", &BackupArgs{Timeout: time.Minute})
+	err = answers.Backups.Once(t.Context(), "a.db", &BackupOnceArgs{Timeout: time.Minute})
 	var answered *Error
 	if !errors.As(err, &answered) || answered.Code != CodeTimeout ||
 		answered.Message != "the job timed out" {
@@ -1219,35 +1020,6 @@ func TestForegroundBackupLocalDeadline(t *testing.T) {
 // $XDG_RUNTIME_DIR the per-user directory under the temporary directory is
 // created with mode 0700, and that one open to others is refused, so another
 // user cannot answer as the daemon.
-func TestSessionSocketDeniesSharedRuntimeDirectory(t *testing.T) {
-	temporary := t.TempDir()
-	t.Setenv("HOME", filepath.Join(temporary, "user"))
-	t.Setenv("XDG_RUNTIME_DIR", "")
-	t.Setenv("TMPDIR", temporary)
-	t.Setenv(SessionEnvironment, "")
-	previous := SystemConfigurationPath
-	SystemConfigurationPath = filepath.Join(temporary, "client.json")
-	t.Cleanup(func() { SystemConfigurationPath = previous })
-	runtimeRoot := filepath.Join(temporary, "litebackup-"+strconv.Itoa(os.Getuid()))
-
-	_, socket, err := SessionSocket("")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if socket != filepath.Join(runtimeRoot, "litebackup", "default", "client.sock") {
-		t.Fatalf("socket %s", socket)
-	}
-	status, err := os.Lstat(runtimeRoot)
-	if err != nil || status.Mode().Perm() != 0o700 {
-		t.Fatalf("the created runtime directory: %v %v", status, err)
-	}
-	if err := os.Chmod(runtimeRoot, 0o777); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := SessionSocket(""); err == nil {
-		t.Fatal("a runtime directory open to others was used")
-	}
-}
 
 // closingDaemon answers the connect probe on a unix socket and closes the
 // connection, without an answer, on each other request that closes asks it
@@ -1296,9 +1068,9 @@ func (d *closingDaemon) serve(connection net.Conn) {
 		}
 		_, _ = io.Copy(io.Discard, request.Body)
 		answer := `{"rules":[]}`
-		if request.URL.Path == "/v1/status/show" {
-			answer = `{"session":"contract","server":"http://example","client_version":"1.19.0",` +
-				`"session_id":"s","watch":"inotify","databases":[]}`
+		if request.URL.Path == "/v1/status/get" {
+			answer = `{"session":"contract","server":"http://example","client_version":"2.0.0",` +
+				`"lease_id":"s","watch":"inotify","databases":[]}`
 		} else {
 			d.mutex.Lock()
 			d.received[request.URL.Path]++
@@ -1309,7 +1081,7 @@ func (d *closingDaemon) serve(connection net.Conn) {
 		}
 		response := fmt.Sprintf(
 			"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n%s: "+
-				"1.19.0\r\nContent-Length: %d\r\n\r\n%s",
+				"2.0.0\r\nContent-Length: %d\r\n\r\n%s",
 			clientVersionHeader,
 			len(answer),
 			answer,
@@ -1343,7 +1115,7 @@ func TestClosedPooledConnectionResend(t *testing.T) {
 	}
 	t.Run("get-on-reused-connection", func(t *testing.T) {
 		daemon := newClosingDaemon(t, func(reused bool) bool { return reused })
-		if _, err := connect(t, daemon).BackupRules(t.Context()); err != nil {
+		if _, err := readAll(connect(t, daemon).Backups.List(t.Context())); err != nil {
 			t.Fatal(err)
 		}
 		if received := daemon.count("/v1/backup-rules/list"); received != 2 {
@@ -1352,7 +1124,7 @@ func TestClosedPooledConnectionResend(t *testing.T) {
 	})
 	t.Run("get-on-new-connection", func(t *testing.T) {
 		daemon := newClosingDaemon(t, func(bool) bool { return true })
-		_, err := connect(t, daemon).BackupRules(t.Context())
+		_, err := readAll(connect(t, daemon).Backups.List(t.Context()))
 		if !IsCode(err, CodeConnectionFailed) {
 			t.Fatalf("got %v, want connection_failed", err)
 		}
@@ -1362,7 +1134,7 @@ func TestClosedPooledConnectionResend(t *testing.T) {
 	})
 	t.Run("post", func(t *testing.T) {
 		daemon := newClosingDaemon(t, func(bool) bool { return true })
-		err := connect(t, daemon).StopReplica(t.Context(), "main.sqlite")
+		err := connect(t, daemon).Replicas.Stop(t.Context(), "main.sqlite")
 		if !IsCode(err, CodeConnectionFailed) {
 			t.Fatalf("got %v, want connection_failed", err)
 		}
@@ -1370,4 +1142,209 @@ func TestClosedPooledConnectionResend(t *testing.T) {
 			t.Fatalf("the daemon received the POST %d times, want 1", received)
 		}
 	})
+}
+
+// TestListsStopOnARepeatedOrEmptyCursor checks that Databases.List,
+// Backups.List, and Replicas.List read no further page once a page's next
+// cursor is empty or the cursor it was read with, so a daemon that repeats
+// a cursor cannot make them loop.
+func TestListsStopOnARepeatedOrEmptyCursor(t *testing.T) {
+	for _, next := range []string{`""`, `"same"`} {
+		t.Run(next, func(t *testing.T) {
+			version := "2.0.0"
+			daemon := newMemoryContractDaemon(t, &version,
+				func(received receivedRequest) (int, string, []byte) {
+					cursor := `"same"`
+					if received.Query["cursor"] == "same" {
+						cursor = next
+					}
+					switch received.Path {
+					case "/v1/databases/list":
+						return http.StatusOK, "application/json",
+							[]byte(`{"databases":[],"next_cursor":` + cursor + `}`)
+					case "/v1/backup-rules/list":
+						return http.StatusOK, "application/json",
+							[]byte(`{"rules":[],"next_cursor":` + cursor + `}`)
+					default:
+						return http.StatusOK, "application/json",
+							[]byte(`{"prefixes":[],"replicas":[],"next_cursor":` + cursor + `}`)
+					}
+				})
+			client := daemon.connect(t)
+			if _, err := readAll(client.Databases.List(t.Context())); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := readAll(client.Backups.List(t.Context())); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := client.Replicas.List(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if sent := len(daemon.requests()); sent != 6 {
+				t.Fatalf("the lists sent %d requests, want two each", sent)
+			}
+		})
+	}
+}
+
+// TestEventsPageAfterWithCursorIsInvalid checks that Events.Page refuses After
+// and Cursor together before anything is sent, the connect probe of a
+// client that has not called the daemon yet included.
+func TestEventsPageAfterWithCursorIsInvalid(t *testing.T) {
+	version := "2.0.0"
+	daemon := newMemoryContractDaemon(t, &version, func(receivedRequest) (int, string, []byte) {
+		return http.StatusOK, "application/json", []byte(`{"events":[],"next_event_id":0}`)
+	})
+	client := unprobedPipeClient(t, daemon.listener.dial)
+	_, err := client.Events.Page(t.Context(), &EventPageArgs{After: new(int64(7)), Cursor: "8"})
+	if !IsCode(err, CodeInvalidArgument) {
+		t.Fatalf("Page = %v, want invalid_argument", err)
+	}
+	if sent := daemon.requestCount(); sent != 0 {
+		t.Fatalf("Page sent %d requests, the connect probe included, want none", sent)
+	}
+}
+
+// TestProbeOlderDaemonUnsupportedBeforeDecoding checks that a daemon at the
+// socket that answers the connect probe with 200 and a body that is no
+// status, and reports a 1.x version or none, is daemon_unsupported with the
+// install guidance, not invalid_response from decoding its answer.
+func TestProbeOlderDaemonUnsupportedBeforeDecoding(t *testing.T) {
+	for _, testCase := range []struct {
+		name         string
+		version      string
+		freshInstall bool
+	}{
+		{name: "1.x", version: "1.22.0", freshInstall: true},
+		{name: "no version"},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			socket := filepath.Join(shortDirectory(t), "client.sock")
+			listener, err := net.Listen("unix", socket)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var requests atomic.Int32
+			server := &http.Server{Handler: http.HandlerFunc(
+				func(writer http.ResponseWriter, request *http.Request) {
+					requests.Add(1)
+					if testCase.version != "" {
+						writer.Header().Set(clientVersionHeader, testCase.version)
+					}
+					writer.Header().Set("Content-Type", "application/json")
+					_, _ = writer.Write([]byte(`[]`))
+				})}
+			served := make(chan struct{})
+			go func() {
+				defer close(served)
+				_ = server.Serve(listener)
+			}()
+			t.Cleanup(func() {
+				_ = server.Close()
+				<-served
+			})
+			client, err := Connect(t.Context(), &ConnectArgs{SocketPath: socket})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer client.Close()
+			_, err = client.Session.Summary(t.Context())
+			if !IsCode(err, CodeDaemonUnsupported) {
+				t.Fatalf("summary from a daemon answering [] = %v, want daemon_unsupported", err)
+			}
+			if strings.Contains(err.Error(), "fresh installation") != testCase.freshInstall {
+				t.Fatalf("message %q, want fresh-install guidance %t", err, testCase.freshInstall)
+			}
+			if sent := requests.Load(); sent != 1 {
+				t.Fatalf("the daemon got %d requests, want only the probe", sent)
+			}
+		})
+	}
+}
+
+// TestProbeOlderDaemonUnsupportedWithoutReadingBody checks that a 1.x
+// daemon that answers the connect probe with its version header and then
+// holds the body open is daemon_unsupported at once: the version decides,
+// and nothing of the body is waited for.
+func TestProbeOlderDaemonUnsupportedWithoutReadingBody(t *testing.T) {
+	socket := filepath.Join(shortDirectory(t), "client.sock")
+	listener, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	release := make(chan struct{})
+	server := &http.Server{Handler: http.HandlerFunc(
+		func(writer http.ResponseWriter, request *http.Request) {
+			writer.Header().Set(clientVersionHeader, "1.22.0")
+			writer.Header().Set("Content-Type", "application/json")
+			_, _ = writer.Write([]byte(`{"session":`))
+			writer.(http.Flusher).Flush()
+			select {
+			case <-release:
+			case <-request.Context().Done():
+			}
+		})}
+	served := make(chan struct{})
+	go func() {
+		defer close(served)
+		_ = server.Serve(listener)
+	}()
+	t.Cleanup(func() {
+		close(release)
+		_ = server.Close()
+		<-served
+	})
+	client, err := Connect(t.Context(), &ConnectArgs{SocketPath: socket})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	// Far longer than a refusal from the headers takes; a read of the body
+	// would last until it ends.
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	_, err = client.Session.Summary(ctx)
+	if !IsCode(err, CodeDaemonUnsupported) {
+		t.Fatalf("Summary from a 1.x daemon holding its body open = %v, want daemon_unsupported",
+			err)
+	}
+	if ctx.Err() != nil {
+		t.Fatal("Summary from a 1.x daemon holding its body open waited until its deadline")
+	}
+}
+
+// TestConnectNewerServiceFormatInvalid checks that public Connect refuses
+// a system or user service file of a newer format as invalid_argument
+// naming the SDK upgrade, before it starts a daemon with the credential.
+func TestConnectNewerServiceFormatInvalid(t *testing.T) {
+	directory := shortDirectory(t)
+	t.Setenv("HOME", directory)
+	t.Setenv("XDG_RUNTIME_DIR", directory)
+	t.Setenv(SessionEnvironment, "")
+	previous := session.SystemConfigurationPath
+	session.SystemConfigurationPath = filepath.Join(directory, "client.json")
+	t.Cleanup(func() { session.SystemConfigurationPath = previous })
+	serviceFile := filepath.Join(directory, ".config", "litebackup", "service.json")
+	if err := os.MkdirAll(filepath.Dir(serviceFile), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// A binary that cannot run: Connect must refuse before it would launch.
+	t.Setenv(BinaryPathEnvironment, filepath.Join(directory, "missing"))
+	newer := `{"format":2,"uid":0,"runtime_directory":"/run/litebackup"}`
+	for _, path := range []string{session.SystemConfigurationPath, serviceFile} {
+		if err := os.WriteFile(path, []byte(newer), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		_, err := Connect(t.Context(), nil)
+		if !IsCode(err, CodeInvalidArgument) || !strings.Contains(err.Error(), "upgrade the SDK") {
+			t.Fatalf(
+				"connect with %s holding format 2 = %v, want invalid_argument to upgrade the SDK",
+				path,
+				err,
+			)
+		}
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+	}
 }

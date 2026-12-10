@@ -4,16 +4,18 @@
 declare(strict_types=1);
 
 /*
- * Writes src/Generated from the socket API spec, ../client-openapi.yaml: a
+ * Writes src/Internal/Generated from the socket API spec, ../client-openapi.yaml: a
  * readonly class with fromWire for each object schema, and a class of
  * string constants for each string enum, one class in each file, as
  * Composer's PSR-4 autoloading finds them. Properties are the wire names in
- * camelCase, as the TypeScript SDK spells them. The spec's ErrorCode enum
+ * camelCase, as the TypeScript SDK spells them. The classes are internal:
+ * the public results under Litebackup\ are written by hand, and
+ * Litebackup\Internal\Decode builds them from these. The spec's ErrorCode enum
  * is left to scripts/errorcodes, which writes ErrorCodes.php.
  * scripts/test generate runs it in the pinned PHP image; CI checks that the
  * committed files are current.
  *
- * Usage: scripts/generate [output directory] [alias directory]
+ * Usage: scripts/generate [output directory]
  */
 
 use Symfony\Component\Yaml\Yaml;
@@ -296,9 +298,9 @@ function classFile(array $classLines): string
         $imports[] = 'use DateTimeImmutable;';
     }
     if (str_contains($body, 'WireModel::')) {
-        $imports[] = 'use Litebackup\WireModel;';
+        $imports[] = 'use Litebackup\Internal\WireModel;';
     }
-    $head = "<?php\n\n" . GENERATED_NOTICE . "\n\ndeclare(strict_types=1);\n\nnamespace Litebackup\\Generated;\n\n";
+    $head = "<?php\n\n" . GENERATED_NOTICE . "\n\ndeclare(strict_types=1);\n\nnamespace Litebackup\\Internal\\Generated;\n\n";
     if ($imports !== []) {
         $head .= implode("\n", $imports) . "\n\n";
     }
@@ -306,7 +308,7 @@ function classFile(array $classLines): string
 }
 
 $sdkRoot = dirname(__DIR__);
-$outputDirectory = $argv[1] ?? $sdkRoot . '/src/Generated';
+$outputDirectory = $argv[1] ?? $sdkRoot . '/src/Internal/Generated';
 /** @var array{components: array{schemas: array<string, array<string, mixed>>}} $spec */
 $spec = Yaml::parseFile($sdkRoot . '/../client-openapi.yaml');
 $schemas = $spec['components']['schemas'];
@@ -325,20 +327,6 @@ foreach ($schemas as $name => $schema) {
     }
     file_put_contents($outputDirectory . '/' . className($name) . '.php', classFile($classLines));
     $written[className($name) . '.php'] = true;
-}
-// The contract's exported types are aliased under Litebackup\, each in its
-// own file, so Composer's autoloader finds the alias.
-$aliasDirectory = $argv[2] ?? $sdkRoot . '/src';
-$sdkNamesText = (string) file_get_contents($sdkRoot . '/../testdata/contract/names/sdk-names.json');
-/** @var array{types: list<string>} $sdkNames */
-$sdkNames = json_decode($sdkNamesText, true, 512, JSON_THROW_ON_ERROR);
-foreach ($sdkNames['types'] as $typeName) {
-    if (!isset($written[$typeName . '.php'])) {
-        continue;
-    }
-    $alias = "<?php\n\n" . GENERATED_NOTICE . "\n\ndeclare(strict_types=1);\n\nnamespace Litebackup;\n\n"
-        . "class_alias(Generated\\{$typeName}::class, 'Litebackup\\{$typeName}');\n";
-    file_put_contents($aliasDirectory . '/' . $typeName . '.php', $alias);
 }
 // A schema the spec dropped leaves no file behind; ErrorCodes.php is errorcodes'.
 foreach (glob($outputDirectory . '/*.php') ?: [] as $path) {

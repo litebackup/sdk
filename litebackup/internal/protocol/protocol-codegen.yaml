@@ -1,0 +1,17 @@
+# oapi-codegen configuration for protocol.gen.go: the socket API's schemas as Go
+# types with their wire names, without operations. Error and Failover are
+# decoded by hand in the litebackup package; Empty has no fields.
+package: protocol
+output: protocol.gen.go
+generate:
+  models: true
+compatibility:
+  always-prefix-enum-values: true
+output-options:
+  name-normalizer: ToCamelCaseWithInitialisms
+  # Optional request defaults stay values; nullable spec fields explicitly keep pointers.
+  prefer-skip-optional-pointer: true
+  prefer-skip-optional-pointer-with-omitzero: true
+  exclude-schemas: [Error, Failover, Empty]
+  exclude-operation-ids: [showStatus,listDatabases,showDatabaseStatus,listVersions,restoreDatabase,syncDatabase,acquireDatabase,releaseDatabase,offloadDatabase,showWriter,startBackup,listBackups,stopBackup,startFailover,startReplica,listReplicas,stopReplica,listEvents,restartSession,shutdownSession]
+  skip-prune: true

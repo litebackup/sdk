@@ -53,9 +53,7 @@ module ContractFixtures
     case operation
     when "session.summary"
       # No arguments.
-    when "session.status"
-      pass_keywords.call("after", "limit")
-    when "databases.page"
+    when "session.status", "databases.page"
       pass_keywords.call("cursor", "limit")
     when "session.shutdown"
       pass_keywords.call("durability")
@@ -66,8 +64,7 @@ module ContractFixtures
       positional = [args["name"]]
       pass_keywords.call("durability")
     when "databases.restore"
-      positional = [args["name"]]
-      keywords[:path] = path_argument(args["path"])
+      positional = [args["name"], path_argument(args["path"])]
       pass_keywords.call("version", "umask")
       pass_keywords.call("time", convert: time)
     when "databases.revert"
@@ -78,45 +75,51 @@ module ContractFixtures
       positional = [args["name"]]
       pass_keywords.call("path", convert: method(:path_argument))
       pass_keywords.call("maintenance", "offload_on_release", "offload_durability", "machine_label", "discard_local",
-                         "existing", "umask")
+                         "require_existing", "umask")
       pass_keywords.call("timeout", "lock_timeout", convert: method(:duration))
+    when "databases.writer_ready"
+      positional = [args["name"]]
+      pass_keywords.call("minimum_lease", "timeout", convert: method(:duration))
     when "databases.release"
       positional = [args["name"]]
       pass_keywords.call("durability", "offload")
       pass_keywords.call("timeout", convert: method(:duration))
     when "backups.start"
       positional = [path_argument(args["source"])]
-      pass_keywords.call("name", "prefix", "exclude", "maximum_local_databases",
+      pass_keywords.call("name", "prefix", "exclude", "watch", "maximum_local_databases",
                          "offload_durability", "offload_rollback_journal")
       pass_keywords.call("latency", convert: method(:duration))
-    when "rules.stop"
+    when "backups.stop_rule"
       positional = [args["id"]]
     when "replicas.start"
-      positional = [args["name"]]
-      pass_keywords.call("path", convert: method(:path_argument))
+      positional = [args["name"], path_argument(args["path"])]
       pass_keywords.call("write_protection")
       pass_keywords.call("timeout", convert: method(:duration))
-    when "replicas.start_prefix"
-      positional = [args["prefix"]]
-      keywords[:directory] = args["directory"]
+    when "replicas.start_prefix", "replicas.stop_prefix"
+      positional = [args["prefix"], args["directory"]]
       pass_keywords.call("write_protection")
-    when "replicas.stop_prefix"
-      positional = [args["prefix"]]
-      keywords[:directory] = args["directory"]
     when "events.page"
       pass_keywords.call("after", "cursor", "limit")
       pass_keywords.call("wait", convert: method(:duration))
-    when "rules.list", "replicas.list"
+    when "replicas.list"
       nil
+    when "backups.list"
+      return [group, "list", [], {}, :to_a]
+    when "databases.versions"
+      positional = [args["name"]]
+      pass_keywords.call("cursor", "limit")
+      return [group, method_name, positional, keywords, :to_a]
     else
       raise "no Ruby mapping for #{operation}"
     end
-    [group, method_name, positional, keywords]
+    [group, method_name, positional, keywords, nil]
   end
 
+  # Calls a fixture operation; an iterator is read to its end.
   def invoke(client, operation, args)
-    group, method_name, positional, keywords = operation_call(operation, args)
-    client.public_send(group).public_send(method_name, *positional, **keywords)
+    group, method_name, positional, keywords, reading = operation_call(operation, args)
+    answer = client.public_send(group).public_send(method_name, *positional, **keywords)
+    reading.nil? ? answer : answer.public_send(reading)
   end
 end
 
@@ -136,7 +139,7 @@ module ContractDaemons
     super
   end
 
-  def start_daemon(client_version: "1.19.0", &reply)
+  def start_daemon(client_version: "2.0.0", &reply)
     daemon = ContractDaemon.new(client_version: client_version, &reply)
     @daemons << daemon
     daemon
@@ -157,14 +160,21 @@ class RequestsContractTest < Minitest::Test
       daemon = start_daemon { [200, "application/json", JSON.generate(fixture.fetch("response", {}))] }
       client = client_to(daemon)
       begin
-        client.connect
+        # A fixture refused before anything is sent runs on a client that has
+        # not connected, so a connect probe sent first would be counted too.
+        client.connect if fixture.key?("request")
         if fixture.key?("error")
           raised = assert_raises(Litebackup::Error) { ContractFixtures.invoke(client, fixture["operation"], fixture["args"]) }
           assert_equal(fixture["error"]["code"], raised.code)
-          assert_empty(daemon.requests)
-          next
+          # An error with a request is the answer's: the request went out as given.
+          unless fixture.key?("request")
+            assert_equal(0, daemon.request_count)
+            next
+          end
+        else
+          answer = ContractFixtures.invoke(client, fixture["operation"], fixture["args"])
+          assert_equal(fixture["result"]["next_cursor"], answer.next_cursor) if fixture.key?("result")
         end
-        ContractFixtures.invoke(client, fixture["operation"], fixture["args"])
         assert_equal(1, daemon.requests.length)
         sent = daemon.requests.first
         expected = fixture["request"]
@@ -194,14 +204,33 @@ class ErrorsContractTest < Minitest::Test
       end
       client = client_to(daemon)
       begin
-        error = assert_raises(Litebackup::Error) { client.rules.list }
+        error = assert_raises(Litebackup::Error) { client.backups.list.to_a }
         expected = fixture["expect"]
+        # Attributes are not public; the fixture's are compared through the
+        # private reader, and the rule through its typed accessor.
         assert_equal(
           [expected["code"], expected["message"], expected["status"], expected["request_id"], expected["field"],
            expected["attributes"]],
-          [error.code, error.message, error.status, error.request_id, error.field, error.attributes]
+          [error.code, error.message, error.status, error.request_id, error.field, error.send(:attributes)]
         )
         assert_equal("#{expected["code"]}: #{expected["message"]}", error.detailed_message)
+        # One error class for every code; Ruby keeps every code as its string.
+        assert_equal(Litebackup::Error, error.class)
+        assert_nil(error.lease_cleanup)
+        if expected.key?("code_known")
+          assert_equal(expected["code_known"], Litebackup::ErrorCode.constants.any? do |constant|
+            Litebackup::ErrorCode.const_get(constant) == error.code
+          end)
+        end
+        expected.fetch("code_checks", []).each do |check|
+          assert_equal(check["matches"], error.code?(check["code"]), "code?(#{check["code"]})")
+        end
+        saved_rule = expected["attributes"]["rule"]
+        if saved_rule.nil?
+          assert_nil(error.rule)
+        else
+          assert_equal(Litebackup::BackupRule.from_wire(saved_rule), error.rule)
+        end
       ensure
         client.close
       end
@@ -227,8 +256,40 @@ class VersionContractTest < Minitest::Test
         assert_includes(error.message, Litebackup::MINIMUM_DAEMON_VERSION)
         assert_includes(error.message, "litebackup drain")
         fixture["expect"].fetch("message_contains", []).each { |phrase| assert_includes(error.message, phrase) }
+        fixture["expect"].fetch("message_excludes", []).each { |phrase| refute_includes(error.message, phrase) }
       ensure
         client.close
+      end
+    end
+  end
+end
+
+# The daemon version is checked on every answer, not only the connect probe's.
+class VersionEveryResponseContractTest < Minitest::Test
+  include ContractDaemons
+
+  ContractFixtures.names("version-every-response").each do |name|
+    fixture = ContractFixtures.read("version-every-response", name)
+    fixture["cases"].each do |later|
+      define_method("test_#{name.tr("-", "_")}_#{later["name"].tr("-", "_")}") do
+        response = later["response"]
+        daemon = start_daemon(client_version: fixture["connect_version"]) do
+          [response["status"], "application/json", JSON.generate(response["body"])]
+        end
+        daemon.later_version = later["client_version"]
+        client = client_to(daemon)
+        begin
+          client.connect
+          error = assert_raises(Litebackup::Error) { ContractFixtures.invoke(client, fixture["operation"], fixture["args"]) }
+          expected = fixture["request"]
+          assert_equal([[expected["method"], expected["path"], expected["query"]]],
+                       daemon.requests.map { |sent| [sent.http_method, sent.path, sent.query] })
+          assert_equal([later["expect"]["code"], later["expect"]["status"]], [error.code, error.status])
+          later["expect"].fetch("message_contains", []).each { |phrase| assert_includes(error.message, phrase) }
+          later["expect"].fetch("message_excludes", []).each { |phrase| refute_includes(error.message, phrase) }
+        ensure
+          client.close
+        end
       end
     end
   end
@@ -252,7 +313,10 @@ class PaginationContractTest < Minitest::Test
         next [500, "application/json", JSON.generate("code" => "unexpected", "message" => received.inspect)]
       end
 
-      [exchange["response"]["status"], "application/json", JSON.generate(exchange["response"]["body"])]
+      response = exchange["response"]
+      headers = {}
+      headers[ContractDaemon::VERSION_HEADER] = response["client_version"] if response.key?("client_version")
+      [response["status"], "application/json", JSON.generate(response["body"]), headers]
     end
   end
 
@@ -262,12 +326,13 @@ class PaginationContractTest < Minitest::Test
   def iteration(client, fixture)
     args = fixture["args"]
     case fixture["operation"]
-    when "databases.all" then client.databases.all
-    when "databases.versions" then client.databases.all_versions(args["name"], after: args.fetch("after", 0),
-                                                                               limit: args["limit"])
-    when "events.watch" then client.events.watch(after: args.fetch("after", 0),
-                                                 wait: ContractFixtures.duration(args["wait"]))
-    when "rules.list" then client.rules.list
+    when "databases.list" then client.databases.list
+    when "databases.versions" then client.databases.versions(args["name"], cursor: args["cursor"],
+                                                                           limit: args["limit"])
+    when "events.watch"
+      client.events.watch(after: args.fetch("after", 0), types: args["types"], name: args["name"],
+                          wait: ContractFixtures.duration(args["wait"]))
+    when "backups.list" then client.backups.list
     when "replicas.list"
       listing = client.replicas.list
       (listing.prefixes.map(&:prefix) + listing.replicas.map(&:name)).map { |name| ListedName.new(name) }
@@ -362,7 +427,7 @@ class LifecycleContractTest < Minitest::Test
              when "acquire" then fixture["acquire_response"]
              when "sync"
                { "name" => name, "path" => "/x", "role" => "origin", "state" => "synced", "acquired" => true,
-                 "synced_server" => { "version" => 3 }, "synced_cloud" => { "version" => 3 } }
+                 "synced_server" => { "version" => 3 }, "synced_bucket" => { "version" => 3 } }
              else
                { "database" => { "name" => name, "path" => "/x", "role" => "origin", "state" => "synced" },
                  "checkpointed" => false, "vacuumed" => false }
@@ -389,10 +454,15 @@ class LifecycleContractTest < Minitest::Test
       else
         assert(actual.is_a?(Litebackup::Error), actual.inspect)
         assert_equal(expected["code"], actual.code, actual.inspect)
-        assert_equal(expected["attributes"], actual.attributes) if expected.key?("attributes")
+        assert_equal(expected["attributes"], actual.send(:attributes)) if expected.key?("attributes")
         if expected.key?("step")
-          assert(actual.is_a?(Litebackup::LeaseCleanupError), actual.inspect)
-          assert_equal(expected["step"], actual.step)
+          refute_nil(actual.lease_cleanup, actual.inspect)
+          assert_equal(expected["step"], actual.lease_cleanup.step)
+          if expected.key?("attributes")
+            assert_equal(expected["attributes"]["acquired"] == true, actual.lease_cleanup.acquired?)
+          end
+        else
+          assert_nil(actual.lease_cleanup, actual.inspect)
         end
         assert_same(sources[:adapter].close_error, actual.cause) if expected["cause"] == "close"
         if expected["cause"] == "release"
@@ -586,7 +656,7 @@ end
 class CredentialsContractTest < Minitest::Test
   # The message repeats neither the credential, nor its ID part, nor its secret part.
   def refute_repeats_credential(message, api_key)
-    before, separator, after = Litebackup::Credential.trim_white_space(api_key).rpartition("@")
+    before, separator, after = Litebackup::Internal::Credential.trim_white_space(api_key).rpartition("@")
     credential = separator.empty? ? after : before
     parts = credential.split("_", 4)
     [credential, parts[2], parts[3]].each do |part|
@@ -599,16 +669,16 @@ class CredentialsContractTest < Minitest::Test
       fixture = ContractFixtures.read("credentials", name)
       expect = fixture["expect"]
       if expect
-        error = assert_raises(Litebackup::Error) { Litebackup::Credential.credential_type(fixture["api_key"]) }
+        error = assert_raises(Litebackup::Error) { Litebackup::Internal::Credential.credential_type(fixture["api_key"]) }
         assert_equal([expect["code"], expect["message"]], [error.code, error.message])
         refute_repeats_credential(error.message, fixture["api_key"])
         next
       end
       expected_type = fixture["type"]
       if expected_type.nil?
-        assert_nil(Litebackup::Credential.credential_type(fixture["api_key"]))
+        assert_nil(Litebackup::Internal::Credential.credential_type(fixture["api_key"]))
       else
-        assert_equal(expected_type, Litebackup::Credential.credential_type(fixture["api_key"]))
+        assert_equal(expected_type, Litebackup::Internal::Credential.credential_type(fixture["api_key"]))
       end
     end
   end
@@ -634,7 +704,7 @@ class BinaryContractTest < Minitest::Test
       when "environment" then search["LITEBACKUP_PATH"] = missing
       else flunk("unknown override #{override}")
       end
-      error = assert_raises(Litebackup::Error) { Litebackup::Binary.litebackup_binary(search, option) }
+      error = assert_raises(Litebackup::Error) { Litebackup::Internal::Binary.litebackup_binary(search, option) }
       assert_equal(FIXTURE["code"], error.code)
       assert_includes(error.message, FIXTURE["message_contains"])
       assert_includes(error.message, missing)
@@ -649,7 +719,7 @@ class BinaryContractTest < Minitest::Test
       File.chmod(0o755, denied)
       File.chmod(0, File.dirname(denied))
       begin
-        assert_equal(denied, Litebackup::Binary.litebackup_binary(environment, denied))
+        assert_equal(denied, Litebackup::Internal::Binary.litebackup_binary(environment, denied))
       ensure
         File.chmod(0o755, File.dirname(denied))
       end
@@ -671,28 +741,28 @@ class BinaryContractTest < Minitest::Test
       error = assert_raises(Litebackup::Error) { client.backups.once(File.join(@working_directory, "a.db")) }
       assert_equal(FIXTURE["code"], error.code)
     end
-    assert_equal(FIXTURE["code"], Litebackup::Foreground.start_failure(under_file, Errno::ENOTDIR.new).code)
+    assert_equal(FIXTURE["code"], Litebackup::Internal::Foreground.start_failure(under_file, Errno::ENOTDIR.new).code)
     existing = File.join(@working_directory, "litebackup")
     File.write(existing, "#!/bin/sh\n")
-    assert_equal(FIXTURE["interpreter_code"], Litebackup::Foreground.start_failure(existing, Errno::ENOTDIR.new).code)
+    assert_equal(FIXTURE["interpreter_code"], Litebackup::Internal::Foreground.start_failure(existing, Errno::ENOTDIR.new).code)
   end
 end
 
 class ModelContractTest < Minitest::Test
   # The databases-get answer carries the server time as synced_server.time
-  # and the archive time as synced_cloud.archived.
+  # and the archive time as synced_bucket.archived.
   def test_status_times
     status = Litebackup::DatabaseStatus.from_wire(ContractFixtures.read("requests", "databases-get")["response"])
     assert_equal(Time.iso8601("2026-11-15T09:31:00Z"), status.synced_server.time)
-    assert_equal(Time.iso8601("2026-11-15T09:30:00Z"), status.synced_cloud.archived)
+    assert_equal(Time.iso8601("2026-11-15T09:30:00Z"), status.synced_bucket.archived)
   end
 
-  # A rule's latency_millis decodes as its number, and null as nil when the rule uses the server's.
+  # A rule's latency_millis decodes as seconds, and null as nil when the rule uses the server's.
   def test_rule_latency
     rule = Litebackup::BackupRule.from_wire(ContractFixtures.read("requests", "backup-start-latency")["response"])
-    assert_equal(250, rule.latency_millis)
+    assert_in_delta(0.25, rule.latency_seconds)
     rule = Litebackup::BackupRule.from_wire(ContractFixtures.read("requests", "backup-start-name")["response"])
-    assert_nil(rule.latency_millis)
+    assert_nil(rule.latency_seconds)
   end
 
   # Each state's timestamp decodes: an offloaded database's, a retrying origin's, and a pending origin's.
@@ -726,7 +796,7 @@ class ModelContractTest < Minitest::Test
   # An acquired database's answer carries offload_durability, and one not acquired has none.
   def test_status_offload_durability
     acquired = Litebackup::AcquireResult.from_wire(ContractFixtures.read("requests", "acquire-all")["response"])
-    assert_equal("cloud", acquired.database.offload_durability)
+    assert_equal("bucket", acquired.database.offload_durability)
     status = Litebackup::DatabaseStatus.from_wire(ContractFixtures.read("requests", "databases-get")["response"])
     assert_nil(status.offload_durability)
   end
@@ -742,17 +812,18 @@ class ModelContractTest < Minitest::Test
                                                                             "shutdown-default")["response"]).failures)
   end
 
-  # Null remains distinct from zero and empty values in shared responses.
+  # Null remains distinct from zero and empty values in the wire models the
+  # results are read from.
   def test_nullable_values
     fixture = ContractFixtures.read("responses", "nullable-values")
-    absent = Litebackup::Writer.from_wire(fixture["null"]["writer"])
-    zero = Litebackup::Writer.from_wire(fixture["zero"]["writer"])
+    absent = Litebackup::Internal::Models::Writer.from_wire(fixture["null"]["writer"])
+    zero = Litebackup::Internal::Models::Writer.from_wire(fixture["zero"]["writer"])
     assert_nil(absent.lease_remaining_millis)
     assert_nil(absent.lock_acquired)
     assert_equal(0, zero.lease_remaining_millis)
     assert_equal(Time.iso8601("0001-01-01T00:00:00Z"), zero.lock_acquired)
-    absent_event = Litebackup::Event.from_wire(fixture["null"]["event"])
-    zero_event = Litebackup::Event.from_wire(fixture["zero"]["event"])
+    absent_event = Litebackup::Internal::Models::Event.from_wire(fixture["null"]["event"])
+    zero_event = Litebackup::Internal::Models::Event.from_wire(fixture["zero"]["event"])
     assert_equal([nil, nil, nil], [absent_event.name, absent_event.role, absent_event.path])
     assert_equal(["", "", ""], [zero_event.name, zero_event.role, zero_event.path])
   end
@@ -760,7 +831,7 @@ class ModelContractTest < Minitest::Test
   def test_nullable_response_families
     fixture = ContractFixtures.read("responses", "nullable-values")
     fixture["models"].each do |name, model_name|
-      model = Litebackup::Models.const_get(model_name)
+      model = Litebackup::Internal::Models.const_get(model_name)
       absent = model.from_wire(fixture["null"][name])
       zero = model.from_wire(fixture["zero"][name])
       fixture["null"][name].each do |field, absent_value|
@@ -777,14 +848,14 @@ class ModelContractTest < Minitest::Test
   end
 end
 
-# A 1.21 daemon leaves out the fields 1.22 added; both read as nil.
+# Answers without the nullable fields paused and full_scans read both as nil.
 class OlderDaemonContractTest < Minitest::Test
   include ContractDaemons
 
   def test_older_daemon_fills_absent_fields
     fixture = ContractFixtures.read("responses", "older-daemon")
-    daemon = start_daemon(client_version: "1.21.3") do |request|
-      answer = request.path == "/v1/status/show" ? fixture["status"] : fixture["database_status"]
+    daemon = start_daemon(client_version: "2.0.0") do |request|
+      answer = request.path == "/v1/status/get" ? fixture["status"] : fixture["database_status"]
       [200, "application/json", JSON.generate(answer)]
     end
     client = client_to(daemon)

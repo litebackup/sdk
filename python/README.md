@@ -17,6 +17,15 @@ client, which the SDK starts on first use. On other platforms pip installs
 the source package, which uses an installed `litebackup` command: install it
 with `curl -fsSL https://litebackup.com/cli.sh | bash`, or set `LITEBACKUP_PATH`.
 
+<!-- mdformat-toc start --slug=github --no-anchors --maxlevel=2 --minlevel=2 -->
+
+- [Back up an app's database](#back-up-an-apps-database)
+- [Lease a database that moves between machines](#lease-a-database-that-moves-between-machines)
+- [asyncio](#asyncio)
+- [Everything else](#everything-else)
+
+<!-- mdformat-toc end -->
+
 ## Back up an app's database
 
 ```python
@@ -53,8 +62,8 @@ with Litebackup() as litebackup:
 
 `backups.start` returns once the daemon saved the rule; uploads run in the
 background. Call it on every start: the same path and settings return the
-saved rule, and other settings raise `LitebackupError` with code `rule_exists` and
-the saved rule in `attributes["rule"]`.
+saved rule, and other settings raise a `LitebackupError` with code
+`ErrorCode.RULE_EXISTS` and the saved rule in `error.rule`.
 
 A change waits at most the rule's backup latency before the daemon sends it
 to your server. Pass `latency` (seconds or a `timedelta`), from 1 ms up to a
@@ -62,28 +71,31 @@ day, to set it for the rule; the server's, 10 s unless it sets another,
 applies otherwise. `databases.sync(name)` skips that wait: it backs the
 database up right away and returns once your server has it.
 
-Every failure is one `LitebackupError` with `code`, `message`, `status`,
-`request_id` (to quote when reporting a problem, or `None`), `field` (the
-request field at fault, or `None`), and `attributes`:
+Every failure is a `LitebackupError` with `code` (an `ErrorCode`, or the code
+as sent, a plain `str`, for one this release does not know), `message`,
+`status`, `request_id` (to quote when reporting a problem, or `None`), and
+`field` (the request field at fault, or `None`). Check a code with
+`error.is_code`:
 
 ```python
-from litebackup import Litebackup, LitebackupError
+from litebackup import ErrorCode, Litebackup, LitebackupError
 
 with Litebackup() as litebackup:
     try:
         litebackup.databases.get("missing")
     except LitebackupError as error:
+        if not error.is_code(ErrorCode.NOT_FOUND):
+            raise
         print(error.code, error.request_id, error.field)
 ```
 
-| Integration | Extra | Use |
-| --- | --- | --- |
-| `litebackup.integrations.sqlite3` | | `database_path(connection, schema="main")`, `adapter()` |
-| `litebackup.integrations.aiosqlite` | `aiosqlite` | `await database_path(connection)`, `adapter()` |
+| Integration                          | Extra        | Use                                                                                                                                                                   |
+| ------------------------------------ | ------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `litebackup.integrations.sqlite3`    |              | `database_path(connection, schema="main")`, `adapter()`                                                                                                               |
+| `litebackup.integrations.aiosqlite`  | `aiosqlite`  | `await database_path(connection)`, `adapter()`                                                                                                                        |
 | `litebackup.integrations.sqlalchemy` | `sqlalchemy` | `database_path(connection \| engine \| url)`, `await async_database_path(async_connection \| async_engine)`; for an engine with a custom `creator`, pass a connection |
-| `litebackup.integrations.django` | `django` | Add to `INSTALLED_APPS` and set `LITEBACKUP = {"databases": {"default": {}}}` |
-| `litebackup.integrations.fastapi` | | `FastAPI(lifespan=backup_lifespan("/var/lib/app/main.sqlite"))` |
-| `litebackup.release` | `release` | `find_release(metadata)` verifies signed release metadata |
+| `litebackup.integrations.django`     | `django`     | Add to `INSTALLED_APPS` and set `LITEBACKUP = {"databases": {"default": {}}}`                                                                                         |
+| `litebackup.integrations.fastapi`    |              | `FastAPI(lifespan=backup_lifespan("/var/lib/app/main.sqlite"))`                                                                                                       |
 
 The Django app and `backup_lifespan` also take `acquire`, databases to acquire
 at startup in order (a dict of name to path, or `(name, path)` pairs), and
@@ -99,17 +111,17 @@ as `LITEBACKUP` keys and drains from `atexit`, turning SIGTERM under the
 default disposition into an exit; `backup_lifespan` acquires before the
 wrapped `lifespan` starts and drains after it stops. Under `litebackup run`,
 which drains after the app exits, the second drain is harmless; with
-`--drain-durability cloud`, leave `drain_on_shutdown` off, because the SDK's
+`--drain-durability bucket`, leave `drain_on_shutdown` off, because the SDK's
 drain waits only for the server.
 
 ## Lease a database that moves between machines
 
 ```python
-from litebackup import Litebackup
+from litebackup import Durability, Litebackup
 from litebackup.integrations.sqlite3 import adapter
 
 with Litebackup() as litebackup, litebackup.databases.pool(adapter=adapter()) as pool:
-    with pool.lease("agents/42.sqlite", path="data/agents/42.sqlite", durability="server") as db:
+    with pool.lease("agents/42.sqlite", path="data/agents/42.sqlite", durability=Durability.SERVER) as db:
         db.execute("CREATE TABLE IF NOT EXISTS steps (body TEXT)")
         db.execute("INSERT INTO steps (body) VALUES (?)", ("tests passed",))
         db.commit()
@@ -117,7 +129,7 @@ with Litebackup() as litebackup, litebackup.databases.pool(adapter=adapter()) as
 
 The first lease acquires the database's write lock, creating an empty file at
 `path` when nothing is there, and opens it. With `require_existing=True` it
-creates nothing and acquires with `existing=True`, so a database neither the
+creates nothing, so a database neither the
 server nor this machine has fails with `not_found`. The pool keeps the lock and the
 open connection for later leases of the same name, which run one at a time,
 until no lease used it for `idle_release` (a minute by default; 0 keeps it), or
@@ -130,13 +142,13 @@ lease, another machine's lease fails with `lock_unavailable`, or with
 it. A lease on a database whose lock this machine lost meanwhile raises
 `lock_lost` before its block runs; the next lease acquires it again.
 
-With `durability="server"` a lease returns once your server has what the block
-committed; `"cloud"` waits for the bucket too. The adapter opens existing files
+With `Durability.SERVER` a lease returns once your server has what the block
+committed; `Durability.BUCKET` waits for the bucket too. The adapter opens existing files
 only and rolls back what the block did not commit; it never commits for you. A
 block that raises keeps the lease, and the release that ends it does not
-offload. A failed close does not release: the database stays acquired and the
-error is a `LeaseCleanupError` (`lease_cleanup_failed`). Several failures
-raise an `ExceptionGroup`.
+offload. A failed close does not release: the database stays acquired, and
+the error's code is `lease_cleanup_failed`, with `error.lease_cleanup` naming
+the step that failed. Several failures raise an `ExceptionGroup`.
 
 For a database a backup rule on this machine covers, `pool.use(name)` yields
 its connection, bringing back an offloaded copy first and keeping it open
@@ -158,7 +170,7 @@ from litebackup.integrations.aiosqlite import adapter
 
 async def main() -> None:
     async with AsyncLitebackup() as litebackup:
-        async for database in litebackup.databases.all():
+        async for database in litebackup.databases.list():
             print(database.name, database.state)
         async with (
             litebackup.databases.pool(adapter=adapter()) as pool,
@@ -179,11 +191,34 @@ the cancellation and returns still counts as cancelled. `close()` waits for
 active blocks, and a cancelled `close()` keeps releasing; await it again to
 see its result.
 
+## Take writes only while this machine holds the lock
+
+`failovers.start` returns a handle whose `writer_ready()` answers whether this
+machine may take a write now. It is truthy when ready; otherwise `reason` says
+why. It never starts the daemon and raises only for a bad argument, an
+untracked name, or a closed client: any other failure, such as a daemon that
+does not answer within the half-second timeout, is reason `unavailable` with
+the failure in `error`:
+
+```python
+from litebackup import Litebackup
+
+with Litebackup() as litebackup:
+    cluster = litebackup.failovers.start("data/app.sqlite", name="app.sqlite")
+    readiness = cluster.writer_ready()
+    print(200 if readiness else 503, readiness.reason)
+```
+
 ## Everything else
 
-The groups are `backups`, `rules`, `databases`, `replicas`,
-`events`, `session`, and `failovers`, with keyword-only arguments. Durations
-are seconds or `timedelta`. Results are frozen dataclasses with the API's
-field names. `close()` never stops the daemon. See the
+The groups are `backups`, `databases`, `failovers`, `replicas`, `events`, and
+`session`, exported as classes for annotations, with keyword-only options.
+Lists page one way: `page(cursor=None, limit=...)` returns a `Page` with
+`items` and `next_cursor`, and `list()` iterates every item. `events.watch`
+follows the event log, optionally only some `types` or one `name`. Durations
+are seconds or `timedelta`. Results are frozen dataclasses with `timedelta`
+durations, aware `datetime` times, and enums such as `Role` and
+`DatabaseState`, each with `UNKNOWN` for a value this release does
+not know. `close()` never stops the daemon. See the
 [SDK reference](https://github.com/litebackup/sdk/blob/main/docs/sdk-reference.md)
 and [integrations](https://github.com/litebackup/sdk/blob/main/docs/sqlite-integrations.md).

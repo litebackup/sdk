@@ -1,0 +1,39 @@
+{
+  "description": "A daemon older than the SDK, as a 1.x daemon put at the socket after the client connected, ends a watch with daemon_unsupported instead of retrying, and yields nothing from its answer.",
+  "operation": "events.watch",
+  "args": {},
+  "item_key": "id",
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "path": "/v1/events/list",
+        "query": {
+          "wait_millis": "30000"
+        }
+      },
+      "response": {
+        "status": 200,
+        "client_version": "1.22.0",
+        "body": {
+          "events": [
+            {
+              "id": 1,
+              "time": "2026-11-15T09:30:00Z",
+              "name": "main.sqlite",
+              "type": "synced",
+              "message": "version 1"
+            }
+          ],
+          "next_event_id": 1
+        }
+      }
+    }
+  ],
+  "expect": {
+    "items": [],
+    "error": {
+      "code": "daemon_unsupported"
+    }
+  }
+}

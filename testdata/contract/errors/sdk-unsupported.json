@@ -1,17 +1,28 @@
 {
   "description": "The daemon's sdk_unsupported passes through.",
-  "operation": "rules.list",
+  "operation": "backups.list",
   "response": {
     "status": 426,
     "content_type": "application/json",
-    "body": "{\"code\":\"sdk_unsupported\",\"message\":\"SDK version 1.16.0 is older than the minimum 1.17.0 this client supports; upgrade the SDK\"}"
+    "body": "{\"code\":\"sdk_unsupported\",\"message\":\"SDK version 1.22.0 is older than the minimum 2.0.0 this client supports, and Litebackup 2.0.0 does not serve 1.x SDKs; upgrade the SDK to 2.0.0 or later\"}"
   },
   "expect": {
     "code": "sdk_unsupported",
-    "message": "SDK version 1.16.0 is older than the minimum 1.17.0 this client supports; upgrade the SDK",
+    "message": "SDK version 1.22.0 is older than the minimum 2.0.0 this client supports, and Litebackup 2.0.0 does not serve 1.x SDKs; upgrade the SDK to 2.0.0 or later",
     "status": 426,
     "request_id": null,
     "field": null,
-    "attributes": {}
+    "attributes": {},
+    "code_known": true,
+    "code_checks": [
+      {
+        "code": "sdk_unsupported",
+        "matches": true
+      },
+      {
+        "code": "client_unsupported",
+        "matches": false
+      }
+    ]
   }
 }

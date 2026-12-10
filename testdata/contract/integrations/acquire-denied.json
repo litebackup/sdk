@@ -41,7 +41,7 @@
               "version": 0,
               "state_digest": "0000000000000000"
             },
-            "synced_cloud": {
+            "synced_bucket": {
               "version": 0
             },
             "journal_mode": "wal",
@@ -78,7 +78,7 @@
     {
       "request": {
         "method": "POST",
-        "path": "/v1/session/shutdown",
+        "path": "/v1/sessions/shutdown",
         "query": {},
         "body": {}
       },

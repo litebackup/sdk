@@ -9,7 +9,7 @@
     {
       "request": {
         "method": "GET",
-        "path": "/v1/databases/versions",
+        "path": "/v1/databases/list-versions",
         "query": {
           "name": "main.sqlite"
         }
@@ -36,7 +36,7 @@
               "archived": "2026-11-15T09:10:00Z"
             }
           ],
-          "next": 0
+          "next_cursor": null
         }
       }
     }

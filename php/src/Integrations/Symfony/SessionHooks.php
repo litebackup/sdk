@@ -6,8 +6,8 @@ namespace Litebackup\Integrations\Symfony;
 
 use Doctrine\DBAL\Connection;
 use Doctrine\Persistence\ManagerRegistry;
-use Litebackup\Integrations\BackupRegistration;
-use Litebackup\Integrations\SessionLifecycle;
+use Litebackup\Internal\BackupRegistration;
+use Litebackup\Internal\SessionLifecycle;
 use Symfony\Component\Console\Event\ConsoleCommandEvent;
 use Symfony\Component\Console\Event\ConsoleTerminateEvent;
 use Symfony\Component\HttpKernel\Event\RequestEvent;

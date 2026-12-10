@@ -4,6 +4,16 @@ An agent can keep memory, tasks, and results in a local SQLite file, hand it
 back at the end of a run, and continue on another machine. Set up a
 [server](litebackup-server.md) and [join each execution machine](litebackup-client.md) first.
 
+<!-- mdformat-toc start --slug=github --no-anchors --maxlevel=2 --minlevel=2 -->
+
+- [Lease the agent's database from a pool](#lease-the-agents-database-from-a-pool)
+- [When something fails](#when-something-fails)
+- [CLI equivalent](#cli-equivalent)
+- [Concurrency and retry rules](#concurrency-and-retry-rules)
+- [Offload to save disk](#offload-to-save-disk)
+
+<!-- mdformat-toc end -->
+
 ## Lease the agent's database from a pool
 
 A pool's `lease` runs your code with the agent's database. The first lease on
@@ -60,9 +70,9 @@ and `database/sql`; Python's `sqlite3` opens a transaction on the first write,
 so call `commit()`.
 
 **Wait for the server when a step must be safe before you go on.** A lease
-with `durability: "server"` (Python `durability="server"`, Go
+with `durability: Durability.server` (Python `durability=Durability.SERVER`, Go
 `Durability: litebackup.DurabilityServer`) returns once your server holds what
-the step committed, without releasing; `"cloud"` waits for the bucket too.
+the step committed, without releasing; `bucket` waits for the bucket too.
 Without it the step syncs in the background, and the release at the end waits
 for the server.
 
@@ -80,15 +90,16 @@ examples: [TypeScript](../typescript/examples/agent-state.ts),
   raised. Committed progress is saved; the release that ends the lease does
   not offload.
 - **The lock is lost** (it lapsed, or an admin broke it). The next step
-  checks the lock first and fails with `lock_lost` without running. The local file keeps its writes and
-  the copy is conflicted.
+  checks the lock first and fails with `lock_lost` without running. The local
+  file keeps its writes and the copy is conflicted.
 - **Closing fails when the lease ends.** The pool does not release: a
   connection may still be open, and another machine must not write while this
   one still can. The database stays acquired here and its file is left as it
-  is. The error is a `LeaseCleanupError` with `step` `"close"`; close every
-  connection, then call `pool.release(name)`.
+  is. The error's code is `lease_cleanup_failed`, and its lease cleanup's
+  `step` is `close`; close every connection, then call `pool.release(name)`.
 - **Releasing fails** (for example `still_open`, or the server is unreachable).
-  The error is a `LeaseCleanupError` with `step` `"release"`. The file is
+  The error's code is `lease_cleanup_failed`, and its lease cleanup's `step`
+  is `release`. The file is
   intact; release again before another machine needs it. A release the pool
   ran on its own goes to `onReleaseError` and is tried again at its next check
   and on `close()`.
@@ -139,7 +150,7 @@ Every database stays local by default, so the next step on the same machine
 needs no download. Offload removes the local file and suits agents that run
 rarely: the next lease downloads the whole database again. `offload: true` on
 a lease removes the file when the lease ends, once the server holds the
-released version, or the bucket with `cloud` durability, unless the last step
+released version, or the bucket with `bucket` durability, unless the last step
 failed. `release(name, { offload: true })` and `offload(name)` do the same for
 databases you acquire yourself.
 

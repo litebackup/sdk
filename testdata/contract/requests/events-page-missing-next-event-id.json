@@ -1,0 +1,16 @@
+{
+  "description": "An event page whose answer has no next_event_id, which the spec requires, is invalid_response after the request, never a cursor of 0.",
+  "operation": "events.page",
+  "args": {},
+  "request": {
+    "method": "GET",
+    "path": "/v1/events/list",
+    "query": {}
+  },
+  "response": {
+    "events": []
+  },
+  "error": {
+    "code": "invalid_response"
+  }
+}

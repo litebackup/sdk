@@ -9,17 +9,21 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/litebackup/sdk/v2/litebackup/internal/protocol"
 )
 
-// TestContractNullableValues preserves null separately from zero and empty values.
+// TestContractNullableValues reads null and zero wire values into the one
+// "none" each result field has, and keeps an empty event name or path apart
+// from an absent one.
 func TestContractNullableValues(t *testing.T) {
 	content, err := os.ReadFile(filepath.Join(contractRoot, "responses", "nullable-values.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	type nullableResponses struct {
-		Writer Writer `json:"writer"`
-		Event  Event  `json:"event"`
+		Writer protocol.Writer `json:"writer"`
+		Event  protocol.Event  `json:"event"`
 	}
 	var decoded struct {
 		Null nullableResponses `json:"null"`
@@ -28,21 +32,34 @@ func TestContractNullableValues(t *testing.T) {
 	if err := json.Unmarshal(content, &decoded); err != nil {
 		t.Fatal(err)
 	}
-	absent, zero := decoded.Null, decoded.Zero
-	if absent.Writer.LeaseRemainingMillis != nil || absent.Writer.LockAcquired != nil ||
-		absent.Event.Name != nil || absent.Event.Role != nil || absent.Event.Path != nil {
-		t.Fatalf("null values = %+v %+v, want nil fields", absent.Writer, absent.Event)
+	for _, variant := range []struct {
+		name      string
+		responses nullableResponses
+	}{
+		{name: "null", responses: decoded.Null},
+		{name: "zero", responses: decoded.Zero},
+	} {
+		writer := writerValue(&variant.responses.Writer)
+		if writer.LeaseRemaining != 0 || !writer.LockAcquired.IsZero() ||
+			writer.WriterMachineLabel != nil {
+			t.Errorf("%s writer = %+v, want zero fields", variant.name, writer)
+		}
+		event := eventValue(&variant.responses.Event)
+		if event.Role != "" {
+			t.Errorf("%s event role = %q, want empty", variant.name, event.Role)
+		}
 	}
-	if zero.Writer.LeaseRemainingMillis == nil || *zero.Writer.LeaseRemainingMillis != 0 ||
-		zero.Writer.LockAcquired == nil || !zero.Writer.LockAcquired.IsZero() ||
-		zero.Event.Name == nil || *zero.Event.Name != "" ||
-		zero.Event.Role == nil || *zero.Event.Role != "" ||
-		zero.Event.Path == nil || *zero.Event.Path != "" {
-		t.Fatalf("zero values = %+v %+v, want non-nil zero fields", zero.Writer, zero.Event)
+	absent, zero := eventValue(&decoded.Null.Event), eventValue(&decoded.Zero.Event)
+	if absent.Name != nil || absent.Path != nil {
+		t.Fatalf("null event = %+v, want nil name and path", absent)
+	}
+	if zero.Name == nil || *zero.Name != "" || zero.Path == nil || *zero.Path != "" {
+		t.Fatalf("zero event = %+v, want empty name and path", zero)
 	}
 }
 
-// TestNullableResponseFamilies decodes null and zero for every nullable response family.
+// TestNullableResponseFamilies decodes null and zero for every nullable
+// response family into the wire types the results are read from.
 func TestNullableResponseFamilies(t *testing.T) {
 	content, err := os.ReadFile("../testdata/contract/responses/nullable-values.json")
 	if err != nil {
@@ -53,20 +70,20 @@ func TestNullableResponseFamilies(t *testing.T) {
 		t.Fatal(err)
 	}
 	models := map[string]any{
-		"event":                Event{},
-		"synced_state":         SyncedState{},
-		"archived_version":     ArchivedVersion{},
-		"database_status":      DatabaseStatus{},
-		"status":               Status{},
-		"database_status_list": DatabaseStatusList{},
-		"restorable_version":   RestorableVersion{},
-		"version_list":         VersionList{},
-		"release_result":       ReleaseResult{},
-		"writer":               Writer{},
-		"backup_list":          BackupList{},
-		"replica_result":       ReplicaResult{},
-		"replica_list":         ReplicaList{},
-		"event_list":           EventList{},
+		"event":                protocol.Event{},
+		"synced_state":         protocol.SyncedState{},
+		"archived_version":     protocol.ArchivedVersion{},
+		"database_status":      protocol.DatabaseStatus{},
+		"status":               protocol.Status{},
+		"database_status_list": protocol.DatabaseStatusList{},
+		"restorable_version":   protocol.RestorableVersion{},
+		"version_list":         protocol.VersionList{},
+		"release_result":       protocol.ReleaseResult{},
+		"writer":               protocol.Writer{},
+		"backup_list":          protocol.BackupList{},
+		"replica_result":       protocol.ReplicaResult{},
+		"replica_list":         protocol.ReplicaList{},
+		"event_list":           protocol.EventList{},
 	}
 	for name, model := range models {
 		t.Run(name, func(t *testing.T) {
@@ -107,8 +124,8 @@ func TestNullableResponseFamilies(t *testing.T) {
 	}
 }
 
-// TestContractOlderDaemon reads a 1.21 daemon's answers, which leave out the
-// fields 1.22 added, as null.
+// TestContractOlderDaemon reads answers without the nullable fields paused
+// and full_scans, as a daemon gives before a release adds them, as null.
 func TestContractOlderDaemon(t *testing.T) {
 	content, err := os.ReadFile(filepath.Join(contractRoot, "responses", "older-daemon.json"))
 	if err != nil {
@@ -125,15 +142,15 @@ func TestContractOlderDaemon(t *testing.T) {
 	if err := json.Unmarshal(content, &fixture); err != nil {
 		t.Fatal(err)
 	}
-	version := "1.21.3"
+	version := "2.0.0"
 	answer := func(request receivedRequest) (int, string, []byte) {
-		if request.Path == "/v1/status/show" {
+		if request.Path == "/v1/status/get" {
 			return http.StatusOK, "application/json", fixture.Status
 		}
 		return http.StatusOK, "application/json", fixture.DatabaseStatus
 	}
 	client := newMemoryContractDaemon(t, &version, answer).connect(t)
-	status, err := client.Status(t.Context())
+	status, err := client.Session.Status(t.Context(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -144,11 +161,11 @@ func TestContractOlderDaemon(t *testing.T) {
 		status.Databases[0].FullScans != nil {
 		t.Fatalf("status = %+v, want paused and full scans nil", status)
 	}
-	database, err := client.Database(t.Context(), "app.sqlite")
+	database, err := client.Databases.Get(t.Context(), "app.sqlite")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if database.FullScans != nil {
-		t.Fatalf("full scans = %+v, want nil", *database.FullScans)
+		t.Fatalf("full scans = %+v, want nil", database.FullScans)
 	}
 }

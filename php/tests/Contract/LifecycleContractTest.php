@@ -5,8 +5,8 @@ declare(strict_types=1);
 namespace Litebackup\Tests\Contract;
 
 use Litebackup\ErrorGroup;
-use Litebackup\LeaseCleanupError;
-use Litebackup\LitebackupError;
+use Litebackup\LeaseCleanup;
+use Litebackup\LitebackupException;
 use Litebackup\Tests\Support\ContractFixtures;
 use Litebackup\Tests\Support\DaemonTestCase;
 use Litebackup\Tests\Support\FakeDaemon;
@@ -67,7 +67,7 @@ final class LifecycleContractTest extends DaemonTestCase
                         }
                     },
                     path: $lease['path'] ?? null,
-                    durability: $lease['durability'] ?? null,
+                    durability: isset($lease['durability']) ? ContractFixtures::argument('durability', $lease['durability']) : null, // @phpstan-ignore argument.type
                     offload: $lease['offload'] ?? false,
                     requireExisting: $lease['require_existing'] ?? false,
                 );
@@ -124,7 +124,7 @@ final class LifecycleContractTest extends DaemonTestCase
             'acquire' => $fixture['acquire_response'],
             'sync' => [
                 'name' => $name, 'path' => '/x', 'role' => 'origin', 'state' => 'synced', 'acquired' => true,
-                'synced_server' => ['version' => 3], 'synced_cloud' => ['version' => 3],
+                'synced_server' => ['version' => 3], 'synced_bucket' => ['version' => 3],
             ],
             'release' => [
                 'database' => ['name' => $name, 'path' => '/x', 'role' => 'origin', 'state' => 'synced'],
@@ -177,6 +177,23 @@ final class LifecycleContractTest extends DaemonTestCase
         return $body;
     }
 
+    /**
+     * A cleanup error's fields as the fixture's attributes name them.
+     *
+     * @return array<string, mixed>
+     */
+    private static function cleanupAttributes(LeaseCleanup $cleanup): array
+    {
+        $attributes = ['step' => $cleanup->step->value, 'name' => $cleanup->name, 'path' => $cleanup->path];
+        if ($cleanup->acquired !== null) {
+            $attributes['acquired'] = $cleanup->acquired;
+        }
+        if ($cleanup->durability !== null) {
+            $attributes['durability'] = $cleanup->durability->value;
+        }
+        return $attributes;
+    }
+
     /** @return list<Throwable> */
     private static function flatten(?Throwable $error): array
     {
@@ -202,22 +219,23 @@ final class LifecycleContractTest extends DaemonTestCase
                 self::assertSame($adapter->openError, $actual, $call);
                 continue;
             }
-            self::assertInstanceOf(LitebackupError::class, $actual, $actual->getMessage());
-            self::assertSame($expected['code'], $actual->errorCode, $actual->getMessage());
-            if (array_key_exists('attributes', $expected)) {
-                self::assertEquals($expected['attributes'], $actual->attributes);
+            self::assertInstanceOf(LitebackupException::class, $actual, $actual->getMessage());
+            self::assertSame($expected['code'], $actual->errorCode->value, $actual->getMessage());
+            self::assertSame($expected['code'] === 'lease_cleanup_failed', $actual->leaseCleanup !== null, $actual->getMessage());
+            if (is_array($expected['attributes'] ?? null)) {
+                self::assertNotNull($actual->leaseCleanup);
+                self::assertEquals($expected['attributes'], self::cleanupAttributes($actual->leaseCleanup));
             }
             if (array_key_exists('step', $expected)) {
-                self::assertInstanceOf(LeaseCleanupError::class, $actual);
-                self::assertSame($expected['step'], $actual->step);
+                self::assertSame($expected['step'], $actual->leaseCleanup?->step->value);
             }
             if (($expected['cause'] ?? null) === 'close') {
                 self::assertSame($adapter->closeError, $actual->getPrevious());
             }
             if (($expected['cause'] ?? null) === 'release') {
                 $cause = $actual->getPrevious();
-                self::assertInstanceOf(LitebackupError::class, $cause);
-                self::assertSame('unavailable', $cause->errorCode);
+                self::assertInstanceOf(LitebackupException::class, $cause);
+                self::assertSame('unavailable', $cause->errorCode->value);
             }
         }
     }

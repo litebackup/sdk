@@ -2,14 +2,10 @@ package litebackup
 
 import "testing"
 
-// callerCode is a caller's own string type for error codes.
-type callerCode string
-
-// TestErrorCodesAreUntyped checks that the Code* constants taken from the
-// spec stay untyped, so callers may assign them to their own string types,
-// and keep their wire values.
-func TestErrorCodesAreUntyped(t *testing.T) {
-	codes := map[callerCode]string{
+// TestErrorCodeWireValues checks that the ErrorCode constants keep the wire
+// values the daemon answers with.
+func TestErrorCodeWireValues(t *testing.T) {
+	codes := map[ErrorCode]string{
 		CodeBusy:            "busy",
 		CodeCancelled:       "cancelled",
 		CodeFileExists:      "file_exists",

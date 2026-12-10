@@ -22,6 +22,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/litebackup/sdk/v2/litebackup/internal/session"
 )
 
 // integrationLease is the test server's session lease: short, so a failover
@@ -93,9 +95,9 @@ func startDevelopmentServer(t *testing.T) *developmentServer {
 		"1s",
 		"--backup-latency",
 		"100ms",
-		"--session-lease",
+		"--lease-duration",
 		integrationLease.String(),
-		"--session-heartbeat",
+		"--lease-renewal-interval",
 		(integrationLease / 3).String(),
 		// The loopback health listener's default port would collide with
 		// another server on the machine.
@@ -113,11 +115,11 @@ func startDevelopmentServer(t *testing.T) *developmentServer {
 		// Stop the daemons before the server, because their shutdown ends their sessions on it.
 		for _, client := range server.clients {
 			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-			if _, err := client.Shutdown(
+			if _, err := client.Session.Shutdown(
 				ctx,
 				&ShutdownArgs{Durability: DurabilityNone},
 			); err != nil {
-				t.Logf("shutting down %s: %v", client.Session(), err)
+				t.Logf("shutting down %s: %v", client.Session.Name(), err)
 			}
 			cancel()
 			if err := client.Close(); err != nil {
@@ -152,19 +154,21 @@ func startDevelopmentServer(t *testing.T) *developmentServer {
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
+	bucketDirectory := filepath.Join(directory, "bucket")
+	if err := os.Mkdir(bucketDirectory, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	server.admin(
 		"bucket",
 		"create",
 		"--provider",
-		"s3",
-		"--endpoint",
-		"file://"+filepath.Join(directory, "bucket"),
-		"--bucket",
-		"bucket",
+		"local",
+		"--bucket-directory",
+		bucketDirectory,
 		"--name",
 		"local",
 	)
-	server.admin("setup", "complete", "key_backup")
+	server.admin("setup", "complete", "recovery_key_backup")
 	server.admin("setup", "complete", "backups")
 	return server
 }
@@ -310,7 +314,7 @@ func (s *developmentServer) joinToken(name string) (string, error) {
 }
 
 // connect starts a session's daemon with its own join token, as an app on
-// another machine would.
+// another machine would: Connect asks nothing, and the first call starts it.
 func (s *developmentServer) connect(session string) *Client {
 	s.t.Helper()
 	session = s.session(session)
@@ -323,6 +327,9 @@ func (s *developmentServer) connect(session string) *Client {
 		s.t.Fatalf("connecting %s: %v", session, err)
 	}
 	s.clients = append(s.clients, client)
+	if _, err := client.Session.Summary(s.t.Context()); err != nil {
+		s.t.Fatalf("starting %s: %v", session, err)
+	}
 	return client
 }
 
@@ -335,6 +342,9 @@ func (s *developmentServer) reconnect(session string) *Client {
 		s.t.Fatalf("reconnecting %s: %v", session, err)
 	}
 	s.clients = append(s.clients, client)
+	if _, err := client.Session.Summary(s.t.Context()); err != nil {
+		s.t.Fatalf("restarting %s: %v", session, err)
+	}
 	return client
 }
 
@@ -436,37 +446,37 @@ func TestIntegration(t *testing.T) {
 	web1 := server.connect("web-1")
 	web2 := server.connect("web-2")
 	reader := server.connect("reader")
-	if web1.ClientVersion() == "" {
+	if web1.DaemonVersion() == "" {
 		t.Fatal("the daemon did not report its version")
 	}
 
 	// Backups and name collisions.
 	mainPath := server.path("web-1", "main.db")
 	addItems(t, mainPath, 10)
-	backup, err := web1.StartBackup(ctx, mainPath, nil)
+	backup, err := web1.Backups.Start(ctx, mainPath, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if backup.Name != "main.db" {
 		t.Fatalf("backup name %q", backup.Name)
 	}
-	if _, err := web1.Sync(ctx, backup.Name); err != nil {
+	if _, err := web1.Databases.Sync(ctx, backup.Name, nil); err != nil {
 		t.Fatal(err)
 	}
 	web2Path := server.path("web-2", "main.db")
 	addItems(t, web2Path, 3)
-	err = web2.Backup(ctx, web2Path, nil)
+	err = web2.Backups.Once(ctx, web2Path, nil)
 	if !IsCode(err, "busy") {
 		t.Fatalf("a second machine backing up main.db got %v, want busy", err)
 	}
-	prefixed, err := web2.StartBackup(ctx, web2Path, &StartBackupArgs{Prefix: "web-2/"})
+	prefixed, err := web2.Backups.Start(ctx, web2Path, &StartBackupArgs{Prefix: "web-2/"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if prefixed.Name != "web-2/main.db" {
 		t.Fatalf("prefixed name %q", prefixed.Name)
 	}
-	backups, err := web2.BackupRules(ctx)
+	backups, err := readAll(web2.Backups.List(ctx))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -476,10 +486,10 @@ func TestIntegration(t *testing.T) {
 
 	// Versions and restore.
 	addItems(t, mainPath, 5)
-	if _, err := web1.Sync(ctx, backup.Name); err != nil {
+	if _, err := web1.Databases.Sync(ctx, backup.Name, nil); err != nil {
 		t.Fatal(err)
 	}
-	versions, err := web1.Versions(ctx, "main.db", nil)
+	versions, err := readAll(web1.Databases.Versions(ctx, "main.db", nil))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -487,10 +497,11 @@ func TestIntegration(t *testing.T) {
 		t.Fatalf("versions %+v", versions)
 	}
 	restoredPath := server.path("restored", "main.db")
-	restored, err := web2.Restore(
+	restored, err := web2.Databases.Restore(
 		ctx,
 		"main.db",
-		&RestoreArgs{Path: restoredPath, Version: versions[0].Version},
+		restoredPath,
+		&RestoreArgs{Version: versions[0].Version},
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -498,24 +509,29 @@ func TestIntegration(t *testing.T) {
 	if restored.Version != versions[0].Version || countItems(t, restoredPath) != 10 {
 		t.Fatalf("restored %+v with %d rows", restored, countItems(t, restoredPath))
 	}
-	_, err = web2.Restore(ctx, "main.db", &RestoreArgs{Path: restoredPath})
+	_, err = web2.Databases.Restore(ctx, "main.db", restoredPath, nil)
 	if !IsCode(err, CodeFileExists) {
 		t.Fatalf("restoring over a file got %v, want file_exists", err)
 	}
 	headPath := server.path("restored", "head.db")
-	// The package functions share a client of LITEBACKUP_SESSION.
+	// Default shares a client of LITEBACKUP_SESSION.
 	t.Setenv(SessionEnvironment, server.session("web-2"))
-	headVersions, err := Versions(ctx, "main.db", nil)
+	shared, err := Default(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	headVersions, err := readAll(shared.Databases.Versions(ctx, "main.db", nil))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(headVersions) != len(versions) {
-		t.Fatalf("package Versions %d, client Versions %d", len(headVersions), len(versions))
+		t.Fatalf("shared Versions %d, client Versions %d", len(headVersions), len(versions))
 	}
-	if _, err := Restore(
+	if _, err := shared.Databases.Restore(
 		ctx,
 		"main.db",
-		&RestoreArgs{Path: headPath, Time: time.Now()},
+		headPath,
+		&RestoreArgs{Time: time.Now()},
 	); err != nil {
 		t.Fatal(err)
 	}
@@ -525,11 +541,11 @@ func TestIntegration(t *testing.T) {
 
 	// A replica on a readonly machine.
 	replicaPath := server.path("reader", "main.db")
-	replica, err := reader.Replicate(ctx, "main.db", &ReplicateArgs{Path: replicaPath})
+	replica, err := reader.Replicas.Start(ctx, "main.db", replicaPath, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	head, err := web1.Database(ctx, "main.db")
+	head, err := web1.Databases.Get(ctx, "main.db")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -542,7 +558,7 @@ func TestIntegration(t *testing.T) {
 	if _, err := sqlite(t, replicaPath, "DELETE FROM items;"); err == nil {
 		t.Fatal("a write to the replica passed")
 	}
-	replicas, err := reader.Replicas(ctx)
+	replicas, err := reader.Replicas.List(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -553,7 +569,7 @@ func TestIntegration(t *testing.T) {
 	// Acquire and release move a database between machines.
 	tenantPath := server.path("web-1", "42.db")
 	addItems(t, tenantPath, 4)
-	acquired, err := web1.Acquire(
+	acquired, err := web1.Databases.Acquire(
 		ctx,
 		"tenants/42.db",
 		&AcquireArgs{Path: tenantPath, Maintenance: true},
@@ -564,7 +580,7 @@ func TestIntegration(t *testing.T) {
 	if acquired.Decision != "created" || !acquired.Database.Acquired {
 		t.Fatalf("acquired %+v", acquired)
 	}
-	writer, err := web1.Writer(ctx, "tenants/42.db")
+	writer, err := web1.Databases.Writer(ctx, "tenants/42.db")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -572,7 +588,11 @@ func TestIntegration(t *testing.T) {
 		t.Fatalf("writer %+v", writer)
 	}
 	addItems(t, tenantPath, 2)
-	released, err := web1.Release(ctx, "tenants/42.db", &ReleaseArgs{Durability: DurabilityServer})
+	released, err := web1.Databases.Release(
+		ctx,
+		"tenants/42.db",
+		&ReleaseArgs{Durability: DurabilityServer},
+	)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -580,14 +600,14 @@ func TestIntegration(t *testing.T) {
 		t.Fatalf("released %+v", released)
 	}
 	movedPath := server.path("web-2", "42.db")
-	moved, err := web2.Acquire(ctx, "tenants/42.db", &AcquireArgs{Path: movedPath})
+	moved, err := web2.Databases.Acquire(ctx, "tenants/42.db", &AcquireArgs{Path: movedPath})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if moved.Decision != "downloaded" || countItems(t, movedPath) != 6 {
 		t.Fatalf("moved %+v with %d rows", moved, countItems(t, movedPath))
 	}
-	if _, err := web2.Release(
+	if _, err := web2.Databases.Release(
 		ctx,
 		"tenants/42.db",
 		&ReleaseArgs{Durability: DurabilityServer},
@@ -611,18 +631,18 @@ func TestIntegrationFailover(t *testing.T) {
 
 	firstPath := server.path("first", "shared.db")
 	addItems(t, firstPath, 5)
-	firstFailover, err := first.StartFailover(ctx, firstPath, &FailoverArgs{Name: name})
+	firstFailover, err := first.Failovers.Start(ctx, firstPath, &FailoverArgs{Name: name})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !firstFailover.IsOrigin() {
 		t.Fatalf("the first machine is %s", firstFailover.Role())
 	}
-	if _, err := first.Sync(ctx, name); err != nil {
+	if _, err := first.Databases.Sync(ctx, name, nil); err != nil {
 		t.Fatal(err)
 	}
 	roles := make(chan Role, 8)
-	secondFailover, err := second.StartFailover(
+	secondFailover, err := second.Failovers.Start(
 		ctx,
 		server.path("second", "shared.db"),
 		&FailoverArgs{
@@ -634,7 +654,7 @@ func TestIntegrationFailover(t *testing.T) {
 		t.Fatal(err)
 	}
 	thirdPath := server.path("third", "shared.db")
-	thirdFailover, err := third.StartFailover(ctx, thirdPath, &FailoverArgs{
+	thirdFailover, err := third.Failovers.Start(ctx, thirdPath, &FailoverArgs{
 		Name:         name,
 		OnRoleChange: func(role Role) { roles <- role },
 	})
@@ -698,24 +718,28 @@ func TestIntegrationFailover(t *testing.T) {
 	// resumes the failover rule on its own and may refuse the file before
 	// this call, which then answers conflict.
 	restarted := server.reconnect("first")
-	_, err = restarted.StartFailover(ctx, firstPath, &FailoverArgs{Name: name})
-	if err != nil && !IsCode(err, string(ErrorCodeConflict)) {
+	_, err = restarted.Failovers.Start(ctx, firstPath, &FailoverArgs{Name: name})
+	if err != nil && !IsCode(err, CodeConflict) {
 		t.Fatal(err)
 	}
 	eventually(t, 60*time.Second, func() error {
 		cursor := ""
 		for {
-			page, err := restarted.Events(ctx, &EventsArgs{Limit: 1000, Cursor: cursor})
+			page, err := restarted.Events.Page(
+				ctx,
+				&EventPageArgs{Limit: 1000, Cursor: cursor},
+			)
 			if err != nil {
 				return err
 			}
-			for _, event := range page.Events {
-				if event.Type == EventTypeDenied && event.Name != nil && *event.Name == name &&
+			for _, event := range page.Items {
+				if event.Type == EventDenied && event.Name != nil && *event.Name == name &&
 					event.Path != nil && *event.Path == firstPath {
 					return nil
 				}
 			}
-			if page.NextCursor == nil {
+			// An event page always has a next cursor; an empty page is the end of the log.
+			if len(page.Items) == 0 {
 				break
 			}
 			cursor = *page.NextCursor
@@ -752,7 +776,7 @@ func TestIntegrationPrefixReplica(t *testing.T) {
 	reader := server.connect("prefix-reader")
 	firstPath := server.path("prefix-origin", "first.db")
 	addItems(t, firstPath, 2)
-	_, err := origin.StartBackup(ctx, firstPath, &StartBackupArgs{Prefix: "tenants/"})
+	_, err := origin.Backups.Start(ctx, firstPath, &StartBackupArgs{Prefix: "tenants/"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -760,7 +784,7 @@ func TestIntegrationPrefixReplica(t *testing.T) {
 	if err := os.MkdirAll(directory, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	_, err = reader.ReplicatePrefix(ctx, "tenants", &ReplicatePrefixArgs{Directory: directory})
+	_, err = reader.Replicas.StartPrefix(ctx, "tenants", directory, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -783,62 +807,60 @@ func TestIntegrationPrefixReplica(t *testing.T) {
 	waitItems(filepath.Join(directory, "first.db"), 2)
 	secondPath := server.path("prefix-origin", "second.db")
 	addItems(t, secondPath, 3)
-	_, err = origin.StartBackup(ctx, secondPath, &StartBackupArgs{Prefix: "tenants/"})
+	_, err = origin.Backups.Start(ctx, secondPath, &StartBackupArgs{Prefix: "tenants/"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	waitItems(filepath.Join(directory, "second.db"), 3)
 
-	page, err := origin.StatusPage(ctx, &StatusPageArgs{Limit: 1})
+	page, err := origin.Session.Status(ctx, &SessionStatusArgs{Limit: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(page.Databases) != 1 || (page.Next == nil || *page.Next != "tenants/first.db") {
+	// The cursor is opaque, so the page is checked by the database it holds.
+	if len(page.Databases) != 1 || page.Databases[0].Name != "tenants/first.db" ||
+		page.NextCursor == nil {
 		t.Fatalf("first page: %+v", page)
 	}
-	first, err := origin.DatabasesPage(ctx, &DatabasesPageArgs{Limit: 1})
+	first, err := origin.Databases.Page(ctx, &PageArgs{Limit: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(first.Databases) != 1 || first.Databases[0].Name != "tenants/first.db" ||
+	if len(first.Items) != 1 || first.Items[0].Name != "tenants/first.db" ||
 		first.NextCursor == nil {
 		t.Fatalf("first database page: %+v", first)
 	}
-	last, err := origin.DatabasesPage(ctx, &DatabasesPageArgs{Cursor: *first.NextCursor, Limit: 1})
+	last, err := origin.Databases.Page(ctx, &PageArgs{Cursor: *first.NextCursor, Limit: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(last.Databases) != 1 || last.Databases[0].Name != "tenants/second.db" ||
+	if len(last.Items) != 1 || last.Items[0].Name != "tenants/second.db" ||
 		last.NextCursor != nil {
 		t.Fatalf("last page: %+v", last)
 	}
 	// Names and rule IDs keep their meaning even after a source is renamed.
-	rules, err := origin.BackupRules(ctx)
+	rules, err := readAll(origin.Backups.List(ctx))
 	if err != nil || len(rules) != 2 {
 		t.Fatalf("backup rules: %v %v", rules, err)
 	}
 	if err := os.Rename(firstPath, firstPath+".moved"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := origin.StopBackup(ctx, "tenants/first.db"); err != nil {
+	if _, err := origin.Backups.Stop(ctx, "tenants/first.db"); err != nil {
 		t.Fatal(err)
 	}
-	remaining, err := origin.BackupRules(ctx)
+	remaining, err := readAll(origin.Backups.List(ctx))
 	if err != nil || len(remaining) != 1 || remaining[0].Name != "tenants/second.db" {
 		t.Fatalf("remaining rule: %v %v", remaining, err)
 	}
-	if _, err := origin.StopBackupRule(ctx, remaining[0].ID); err != nil {
+	if _, err := origin.Backups.StopRule(ctx, remaining[0].ID); err != nil {
 		t.Fatal(err)
 	}
 
-	if err := reader.StopReplicaPrefix(
-		ctx,
-		"tenants",
-		&StopReplicaPrefixArgs{Directory: directory},
-	); err != nil {
+	if err := reader.Replicas.StopPrefix(ctx, "tenants", directory); err != nil {
 		t.Fatal(err)
 	}
-	replicas, err := reader.Replicas(ctx)
+	replicas, err := reader.Replicas.List(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -855,18 +877,26 @@ func TestIntegrationPrefixReplica(t *testing.T) {
 	}
 }
 
-// TestForegroundJobs exercises the package-level entry point on a machine with
-// credentials but no daemon. The reader uses an independent machine identity.
+// TestForegroundJobs runs foreground backups on a machine with credentials
+// but no daemon. The reader uses an independent machine identity.
 func TestForegroundJobs(t *testing.T) {
 	server := startDevelopmentServer(t)
 	reader := server.connect("verify")
-	session := server.session("cron")
-	token, err := server.joinToken(session)
+	cron := server.session("cron")
+	token, err := server.joinToken(cron)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv(APIKeyEnvironment, token)
-	t.Setenv(SessionEnvironment, session)
+	t.Setenv(SessionEnvironment, cron)
+	// A fresh client of the cron session runs foreground jobs and never
+	// starts its daemon; the end of the test checks no socket was left.
+	worker, err := Connect(t.Context(), &ConnectArgs{Session: cron})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer worker.Close()
+	backupOnce := worker.Backups.Once
 	source := server.path("exports", "Å Team", "42.sqlite")
 	addItems(t, source, 2)
 	top := server.path("exports", "My DB.sqlite")
@@ -877,14 +907,14 @@ func TestForegroundJobs(t *testing.T) {
 	}
 	ctx := t.Context()
 	var missing *Error
-	err = Backup(ctx, server.path("exports", "*.absent"), nil)
+	err = backupOnce(ctx, server.path("exports", "*.absent"), nil)
 	if !errors.As(err, &missing) || missing.Code != "invalid_argument" {
 		t.Fatalf("empty selection: %v", err)
 	}
-	err = Backup(
+	err = backupOnce(
 		ctx,
 		server.path("exports", "**", "*.sqlite"),
-		&BackupArgs{Prefix: "租户/", Durability: DurabilityServer},
+		&BackupOnceArgs{Prefix: "租户/", Durability: DurabilityServer},
 	)
 	var failure *Error
 	if !errors.As(err, &failure) || !strings.Contains(failure.Message, "could not be backed up") ||
@@ -892,7 +922,7 @@ func TestForegroundJobs(t *testing.T) {
 		t.Fatalf("partial failure: %v", err)
 	}
 	for _, name := range []string{"租户/My DB.sqlite", "租户/Å Team/42.sqlite"} {
-		versions, err := reader.Versions(ctx, name, nil)
+		versions, err := readAll(reader.Databases.Versions(ctx, name, nil))
 		if err != nil || len(versions) != 1 {
 			t.Fatalf("%s versions %v: %v", name, versions, err)
 		}
@@ -901,10 +931,10 @@ func TestForegroundJobs(t *testing.T) {
 	if err := os.Symlink(top, link); err != nil {
 		t.Fatal(err)
 	}
-	if err := Backup(ctx, link, nil); err != nil {
+	if err := backupOnce(ctx, link, nil); err != nil {
 		t.Fatal(err)
 	}
-	versions, err := reader.Versions(ctx, "Linked.db", nil)
+	versions, err := readAll(reader.Databases.Versions(ctx, "Linked.db", nil))
 	if err != nil || len(versions) != 1 {
 		t.Fatalf("link versions %v: %v", versions, err)
 	}
@@ -913,10 +943,10 @@ func TestForegroundJobs(t *testing.T) {
 	done := make(chan error, 1)
 	const exact = "Tenant/ E\u0301.sqlite "
 	go func() {
-		done <- Backup(job, source, &BackupArgs{Name: exact, Durability: DurabilityCloud})
+		done <- backupOnce(job, source, &BackupOnceArgs{Name: exact, Durability: DurabilityBucket})
 	}()
 	eventually(t, 3*time.Second, func() error {
-		writer, err := reader.Writer(ctx, exact)
+		writer, err := reader.Databases.Writer(ctx, exact)
 		if err != nil {
 			return err
 		}
@@ -925,39 +955,39 @@ func TestForegroundJobs(t *testing.T) {
 		}
 		return nil
 	})
-	if err := Backup(ctx, top, &BackupArgs{Name: exact}); !errors.Is(err, ErrBusy) {
+	if err := backupOnce(ctx, top, &BackupOnceArgs{Name: exact}); !IsCode(err, CodeBusy) {
 		t.Fatalf("overlap: %v", err)
 	}
 	cancel()
 	if err := <-done; !errors.Is(err, context.Canceled) {
 		t.Fatalf("cancel: %v", err)
 	}
-	writer, err := reader.Writer(ctx, exact)
+	writer, err := reader.Databases.Writer(ctx, exact)
 	if err != nil || writer.Active {
 		t.Fatalf("writer after cancellation %v: %v", writer, err)
 	}
 	// Cancellation can land on either side of the server commit. Finish the
 	// original backup, then try the same name with a different file.
-	if err := Backup(
+	if err := backupOnce(
 		ctx,
 		source,
-		&BackupArgs{Name: exact, Durability: DurabilityCloud},
+		&BackupOnceArgs{Name: exact, Durability: DurabilityBucket},
 	); err != nil {
 		t.Fatal(err)
 	}
-	err = reader.Backup(ctx, top, &BackupArgs{Name: exact})
-	if !IsCode(err, specCodeConflict) {
+	err = reader.Backups.Once(ctx, top, &BackupOnceArgs{Name: exact})
+	if !IsCode(err, CodeConflict) {
 		t.Fatalf("backing up a different file over the head: %v", err)
 	}
 	restored := server.path("restored", "exact.sqlite")
-	if _, err := reader.Restore(ctx, exact, &RestoreArgs{Path: restored}); err != nil {
+	if _, err := reader.Databases.Restore(ctx, exact, restored, nil); err != nil {
 		t.Fatal(err)
 	}
 	count, err := sqlite(t, restored, "SELECT COUNT(*) FROM items")
 	if err != nil || count != "2" {
 		t.Fatalf("the restored backup contains %q rows: %v", count, err)
 	}
-	_, socket, err := SessionSocket(session)
+	_, socket, err := session.Socket(cron)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1002,7 +1032,7 @@ func TestIntegrationSyncToServer(t *testing.T) {
 			writer := server.connect("writer")
 			path := server.path("writer", "app.db")
 			addItems(t, path, 1)
-			if _, err := writer.StartBackup(t.Context(), path, nil); err != nil {
+			if _, err := writer.Backups.Start(t.Context(), path, nil); err != nil {
 				t.Fatal(err)
 			}
 			if olderUpload {
@@ -1023,7 +1053,7 @@ func TestIntegrationSyncToServer(t *testing.T) {
 					},
 				})
 			}
-			ack, err := writer.Sync(ctx, "app.db")
+			ack, err := writer.Databases.Sync(ctx, "app.db", nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1032,9 +1062,12 @@ func TestIntegrationSyncToServer(t *testing.T) {
 				t.Fatal(err)
 			}
 			dest := server.path("reader", "app.db")
-			restored, err := reader.Restore(t.Context(), "app.db", &RestoreArgs{
-				Path: dest, Version: ack.SyncedServer.Version,
-			})
+			restored, err := reader.Databases.Restore(
+				t.Context(),
+				"app.db",
+				dest,
+				&RestoreArgs{Version: ack.SyncedServer.Version},
+			)
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -1,7 +1,7 @@
-import { LitebackupError } from "./types.js";
+import { LitebackupError } from "./errors.js";
 import { lstatSync, mkdirSync, readFileSync } from "node:fs";
 import { homedir, tmpdir, userInfo } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 
 /** The session used when neither the caller nor LITEBACKUP_SESSION names one. */
 export const defaultSession = "default";
@@ -12,19 +12,23 @@ export const systemConfigurationPath = "/etc/litebackup/client.json";
 /** Matches litebackup's session names, which start with a letter or digit. */
 const sessionPattern = /^[a-z0-9][a-z0-9._-]*$/;
 
-/** The only format of a service install this SDK reads. */
-const serviceFormat = "1.12.0";
+/**
+ * The newest format of a service install this SDK reads; Litebackup 2.0.0 wrote the first, 1.
+ * It is the service records' own number, not the daemon's state format, and rises only when these records change.
+ */
+const serviceFormat = 1;
 
 /** A service install: who runs it, if the system's, and where its sessions live. */
 interface ServiceConfiguration {
-  format: string;
+  format: number;
   uid?: number;
   runtime_directory: string;
 }
 
 /**
- * Reads a service install, or undefined when there is none. A file of any
- * other format is refused, so a caller never reaches another socket.
+ * Reads a service install, or undefined when there is none. A file of a
+ * format before Litebackup 2.0.0's or newer than this SDK reads is refused,
+ * so a caller never reaches another socket.
  */
 function serviceConfiguration(path: string): ServiceConfiguration | undefined {
   let text: string;
@@ -41,8 +45,17 @@ function serviceConfiguration(path: string): ServiceConfiguration | undefined {
   } catch {
     // Refused below.
   }
-  if (parsed?.format !== serviceFormat || typeof parsed.runtime_directory !== "string" || !parsed.runtime_directory) {
-    throw new LitebackupError("invalid_argument", `${path} is not a ${serviceFormat} service configuration; start a fresh installation of ${serviceFormat}`, 0);
+  const notService = `${path} is not a Litebackup 2.0.0 service configuration; start a fresh installation of Litebackup 2.0.0`;
+  // The format is checked first: a newer one may change every other field.
+  const format = parsed?.format;
+  if (!Number.isSafeInteger(format) || (format as number) < 1) {
+    throw new LitebackupError("invalid_argument", notService, 0);
+  }
+  if ((format as number) > serviceFormat) {
+    throw new LitebackupError("invalid_argument", `${path} has service format ${String(format)}, newer than this SDK reads (${String(serviceFormat)}); upgrade the SDK`, 0);
+  }
+  if (typeof parsed?.runtime_directory !== "string" || !parsed.runtime_directory) {
+    throw new LitebackupError("invalid_argument", notService, 0);
   }
   return parsed as ServiceConfiguration;
 }
@@ -70,13 +83,31 @@ export function sessionSocket(
   if (system && (uid === 0 || uid === system.uid)) {
     return { session: name, socketPath: join(system.runtime_directory, name, "client.sock") };
   }
-  const user = serviceConfiguration(join(environment.HOME || homedir(), ".config", "litebackup", "service.json"));
+  const home = environment.HOME || homedir();
+  // A relative HOME is refused, as the litebackup command refuses it.
+  if (!isAbsolute(home)) {
+    throw new LitebackupError(
+      "invalid_argument",
+      `no home directory to keep Litebackup's files in (HOME is ${JSON.stringify(home)}); set HOME to an absolute directory`,
+      0,
+    );
+  }
+  const user = serviceConfiguration(join(home, ".config", "litebackup", "service.json"));
   if (user) {
     return { session: name, socketPath: join(user.runtime_directory, name, "client.sock") };
   }
+  // A relative XDG_RUNTIME_DIR is ignored, as the litebackup command does.
   let runtimeRoot = environment.XDG_RUNTIME_DIR;
-  if (!runtimeRoot) {
-    runtimeRoot = join(environment.TMPDIR || tmpdir(), `litebackup-${uid}`);
+  if (!runtimeRoot || !isAbsolute(runtimeRoot)) {
+    const temporary = environment.TMPDIR || tmpdir();
+    if (!isAbsolute(temporary)) {
+      throw new LitebackupError(
+        "invalid_argument",
+        `no temporary directory for the client socket (TMPDIR is ${JSON.stringify(temporary)}); set XDG_RUNTIME_DIR or TMPDIR to an absolute directory`,
+        0,
+      );
+    }
+    runtimeRoot = join(temporary, `litebackup-${uid}`);
     privateRuntimeDirectory(runtimeRoot, uid);
   }
   return { session: name, socketPath: join(runtimeRoot, "litebackup", name, "client.sock") };

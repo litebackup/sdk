@@ -18,7 +18,7 @@ final class StartCommandTest extends BundleTestCase
         ]);
         $kernel = $this->startApp([
             'socket_path' => $daemon->socketPath,
-            'connections' => ['default' => ['name' => 'app/main.sqlite', 'maximum_local_databases' => 3, 'offload_durability' => 'cloud']],
+            'connections' => ['default' => ['name' => 'app/main.sqlite', 'maximum_local_databases' => 3, 'offload_durability' => 'bucket']],
         ]);
         self::assertFileDoesNotExist($this->databasePath());
 
@@ -36,7 +36,7 @@ final class StartCommandTest extends BundleTestCase
                 'path' => $this->databasePath(),
                 'name' => 'app/main.sqlite',
                 'maximum_local_databases' => 3,
-                'offload_durability' => 'cloud',
+                'offload_durability' => 'bucket',
             ],
             self::requestBody($requests[0]),
         );

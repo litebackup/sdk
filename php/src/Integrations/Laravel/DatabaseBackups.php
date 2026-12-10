@@ -7,11 +7,11 @@ namespace Litebackup\Integrations\Laravel;
 use Illuminate\Contracts\Config\Repository;
 use Illuminate\Contracts\Foundation\Application;
 use Illuminate\Support\ConfigurationUrlParser;
-use Litebackup\Generated\BackupRule;
-use Litebackup\Integrations\BackupRegistration;
+use Litebackup\BackupRule;
 use Litebackup\Integrations\ConfigurationError;
 use Litebackup\Integrations\SqliteFile;
-use Litebackup\LitebackupError;
+use Litebackup\Internal\BackupRegistration;
+use Litebackup\LitebackupException;
 
 /**
  * The continuous backups of the database connections config/litebackup.php
@@ -116,7 +116,7 @@ final class DatabaseBackups
             }
             try {
                 $files[] = SqliteFile::databaseFile($database, $this->app->basePath());
-            } catch (LitebackupError $error) {
+            } catch (LitebackupException $error) {
                 throw new ConfigurationError('litebackup.connections: ' . $connection . ': ' . $error->getMessage(), 0, $error);
             }
         }

@@ -1,10 +1,10 @@
 {
-  "description": "An offload durability other than server or cloud sends nothing.",
+  "description": "An offload durability other than server or bucket sends nothing.",
   "operation": "databases.acquire",
   "args": {
     "name": "agents/42.sqlite",
     "offload_on_release": true,
-    "offload_durability": "Cloud"
+    "offload_durability": "Bucket"
   },
   "error": {
     "code": "invalid_argument"

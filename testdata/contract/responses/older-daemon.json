@@ -1,11 +1,11 @@
 {
-  "description": "Answers of a 1.21 daemon, which leaves out the fields 1.22 added: Status.paused and DatabaseStatus.full_scans. An SDK reads both as null.",
+  "description": "Answers that leave out the nullable fields Status.paused and DatabaseStatus.full_scans, as a daemon leaves out fields a later release adds. An SDK reads both as null.",
   "status": {
-    "next": null,
+    "next_cursor": null,
     "session": "default",
     "server": "https://litebackup.example",
-    "client_version": "1.21.3",
-    "session_id": "s",
+    "client_version": "2.0.0",
+    "lease_id": "s",
     "lease_expires": null,
     "watch": "inotify",
     "open_file_limit": null,
@@ -25,7 +25,7 @@
           "state_digest": "0000000000000000",
           "time": null
         },
-        "synced_cloud": {
+        "synced_bucket": {
           "version": 0,
           "archived": null
         },
@@ -66,7 +66,7 @@
       "state_digest": "0000000000000000",
       "time": null
     },
-    "synced_cloud": {
+    "synced_bucket": {
       "version": 0,
       "archived": null
     },

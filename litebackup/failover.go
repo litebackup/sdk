@@ -4,12 +4,15 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"runtime"
 	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/litebackup/sdk/v2/litebackup/internal/protocol"
 )
 
 // eventPage is how many events one failover long-poll reads.
@@ -21,8 +24,8 @@ const eventPage = 1000
 var failoverEventWait = 10 * time.Second
 
 // roleConfirmationLimit is the longest a failover keeps reporting a role the
-// daemon has not confirmed: 15 s, the default client heartbeat interval and a
-// quarter of the default 60 s session lease another machine waits out before
+// daemon has not confirmed: 15 s, the default lease renewal interval and a
+// quarter of the default 60 s lease duration another machine waits out before
 // it takes over. A read the daemon has not answered by then, or a run of
 // failed reads that lasts that long, makes the role RoleUnknown.
 var roleConfirmationLimit = 15 * time.Second
@@ -54,14 +57,23 @@ type FailoverArgs struct {
 	OnDenied func(message string)
 	// OnError is called when reading the daemon's events fails; watching retries.
 	// An expired cursor (cursor_expired) is reported too, and following
-	// resumes at the log's end after re-reading the role.
+	// resumes at the log's end after re-reading the role. A panic in
+	// OnRoleChange or OnDenied is recovered and reported here as an error;
+	// following goes on, and a panic in OnError itself is dropped.
 	OnError func(err error)
 }
 
-// Failover runs a database on several identical machines: one origin
-// backs it up, and the others keep live readonly replicas at the same path.
-// Each replica asks for the write lock about once a second, so one of them
-// takes over once the origin's lease runs out.
+// Failovers runs databases on several machines, one writer at a time:
+// Client.Failovers.
+type Failovers struct {
+	client *Client
+}
+
+// Failover is the handle of a database run on several identical machines:
+// one origin backs it up, and the others keep live readonly replicas at the
+// same path. Each replica asks for the write lock about once a second, so
+// one of them takes over once the origin's lease runs out. Failovers.Start
+// returns it; it follows the database's role until Stop or Client.Close.
 type Failover struct {
 	now    func() time.Time
 	client *Client
@@ -85,7 +97,7 @@ type Failover struct {
 	follower atomic.Uint64
 }
 
-// validateFailover checks what Failover needs before anything connects.
+// validateFailover checks what Failovers.Start needs before anything is sent.
 func validateFailover(path string, args *FailoverArgs) error {
 	if path == "" {
 		return invalidArgument("failover needs a path")
@@ -96,15 +108,16 @@ func validateFailover(path string, args *FailoverArgs) error {
 	return nil
 }
 
-// StartFailover starts a failover of the database at path, the same path on every
+// Start starts a failover of the database at path, the same path on every
 // machine, and returns once this machine is the origin or holds a replica.
 // Callbacks run on one goroutine per failover, in event order; the first is
 // OnRoleChange with the role the start answered.
-func (c *Client) StartFailover(
+func (fo *Failovers) Start(
 	ctx context.Context,
 	path string,
 	args *FailoverArgs,
 ) (*Failover, error) {
+	c := fo.client
 	if args == nil {
 		args = &FailoverArgs{}
 	}
@@ -117,27 +130,28 @@ func (c *Client) StartFailover(
 	}
 	// Events after the log's end as of now are this failover's, including
 	// those the start request itself records.
-	end, err := c.Events(ctx, &EventsArgs{After: -1})
+	end, err := c.eventList(ctx, &EventPageArgs{After: new(int64(-1))})
 	if err != nil {
 		return nil, err
 	}
 	timeout, _ := millis(args.Timeout, "the failover timeout")
-	body := FailoverRequest{
+	body := protocol.FailoverRequest{
 		Path:          absolute,
 		Name:          args.Name,
 		TimeoutMillis: timeout,
 		DiscardLocal:  args.DiscardLocal,
 	}
-	var failoverStatus FailoverStatus
+	var answer failoverAnswer
 	if err := c.call(ctx, &callArgs{
 		method:        http.MethodPost,
 		path:          "/v1/failovers/start",
 		body:          body,
-		answer:        &failoverStatus,
+		answer:        &answer,
 		serverTimeout: args.Timeout,
 	}); err != nil {
 		return nil, err
 	}
+	failoverStatus := failoverStatusValue(&answer)
 	watchContext, cancel := context.WithCancel(context.Background())
 	failover := &Failover{
 		now:               time.Now,
@@ -150,7 +164,7 @@ func (c *Client) StartFailover(
 		eventWait:         failoverEventWait,
 		confirmationLimit: roleConfirmationLimit,
 	}
-	if !c.startFollowing(watchContext, failover, end.Next) {
+	if !c.startFollowing(watchContext, failover, end.NextEventID) {
 		cancel()
 		return nil, closedError()
 	}
@@ -175,9 +189,14 @@ func (f *Failover) Role() Role {
 // while the role is RoleUnknown.
 func (f *Failover) IsOrigin() bool { return f.Role() == RoleOrigin }
 
-// Writer returns which machine writes the database and how long its lease runs.
+// Writer reads which machine writes the database and how long its lease runs.
 func (f *Failover) Writer(ctx context.Context) (*Writer, error) {
-	return f.client.Writer(ctx, f.name)
+	return f.client.Databases.Writer(ctx, f.name)
+}
+
+// Database reads the database's status on this machine.
+func (f *Failover) Database(ctx context.Context) (*DatabaseStatus, error) {
+	return f.client.Databases.Get(ctx, f.name)
 }
 
 // Stop stops the failover and releases its write lock. The file stays, and
@@ -185,7 +204,7 @@ func (f *Failover) Writer(ctx context.Context) (*Writer, error) {
 // No callback runs once Stop returns, nor while it waits for the daemon.
 func (f *Failover) Stop(ctx context.Context) error {
 	f.stopFollowing()
-	_, err := f.client.StopBackup(ctx, f.name)
+	_, err := f.client.Backups.Stop(ctx, f.name)
 	return err
 }
 
@@ -208,8 +227,10 @@ func (f *Failover) cancelFollowing() {
 	f.cancel()
 }
 
-// notify runs a callback unless the failover stopped.
-func (f *Failover) notify(callback func()) {
+// notify runs a callback unless the failover stopped. A callback that
+// panics does not stop following: the panic goes to OnError as an error,
+// and one OnError raises itself is dropped.
+func (f *Failover) notify(name string, callback func()) {
 	f.mutex.Lock()
 	if f.stopped {
 		f.mutex.Unlock()
@@ -218,7 +239,29 @@ func (f *Failover) notify(callback func()) {
 	f.callbacks.Add(1)
 	f.mutex.Unlock()
 	defer f.callbacks.Done()
+	recovered, panicked := callbackPanic(callback)
+	if !panicked || name == "OnError" || f.args.OnError == nil {
+		return
+	}
+	failure := fmt.Errorf("the failover's %s callback panicked: %v", name, recovered)
+	err, isError := recovered.(error)
+	if isError {
+		failure = fmt.Errorf("the failover's %s callback panicked: %w", name, err)
+	}
+	_, _ = callbackPanic(func() { f.args.OnError(failure) })
+}
+
+// callbackPanic calls callback and recovers a panic in it, returning the
+// panic's value and whether it panicked.
+func callbackPanic(callback func()) (recovered any, panicked bool) {
+	panicked = true
+	defer func() {
+		if panicked {
+			recovered = recover()
+		}
+	}()
 	callback()
+	return nil, false
 }
 
 // goroutineID returns the running goroutine's ID from its stack header,
@@ -247,7 +290,7 @@ func (f *Failover) changeRole(role Role) bool {
 	}
 	f.mutex.Unlock()
 	if changed && f.args.OnRoleChange != nil {
-		f.notify(func() { f.args.OnRoleChange(role) })
+		f.notify("OnRoleChange", func() { f.args.OnRoleChange(role) })
 	}
 	return changed
 }
@@ -257,7 +300,7 @@ func (f *Failover) changeRole(role Role) bool {
 func (f *Failover) reportStartRole() {
 	role := f.Role()
 	if f.args.OnRoleChange != nil {
-		f.notify(func() { f.args.OnRoleChange(role) })
+		f.notify("OnRoleChange", func() { f.args.OnRoleChange(role) })
 	}
 }
 
@@ -265,21 +308,21 @@ func (f *Failover) reportStartRole() {
 // older than the last role read changes no role, because that read holds it;
 // a refusal among them is still reported.
 func (f *Failover) applyEvent(event *Event, olderThanRoleRead bool) {
-	if olderThanRoleRead && event.Type != EventTypeDenied {
+	if olderThanRoleRead && event.Type != EventDenied {
 		return
 	}
 	switch event.Type {
-	case EventTypeRoleChanged:
-		if event.Role == nil {
-			return
+	case EventRoleChanged:
+		// An event without a role is ignored: a role never comes from the
+		// message, and the role stays as it was.
+		if event.Role != "" {
+			f.changeRole(event.Role)
 		}
-		role := Role(*event.Role)
-		f.changeRole(role)
-	case EventTypeDraining:
+	case EventDraining:
 		// The daemon drains: it stops being the origin before it releases the
 		// lock, so the app stops writing while no machine may take over yet.
 		f.changeRole(RoleUnknown)
-	case EventTypeDenied:
+	case EventDenied:
 		// The daemon refused this machine's file and the failover stays
 		// conflicted there: this machine neither writes nor follows the database.
 		if !olderThanRoleRead {
@@ -287,7 +330,7 @@ func (f *Failover) applyEvent(event *Event, olderThanRoleRead bool) {
 		}
 		message := event.Message
 		if f.args.OnDenied != nil {
-			f.notify(func() { f.args.OnDenied(message) })
+			f.notify("OnDenied", func() { f.args.OnDenied(message) })
 		}
 	}
 }
@@ -296,8 +339,7 @@ func (f *Failover) applyEvent(event *Event, olderThanRoleRead bool) {
 // drains the origin, as after a draining event, and while the failover's file
 // is refused (conflicted), as after a denied event.
 func statusRole(status *DatabaseStatus) Role {
-	if (status.Draining != nil && *status.Draining) ||
-		status.State == DatabaseStatusStateConflicted {
+	if status.Draining || status.State == StateConflicted {
 		return RoleUnknown
 	}
 	return status.Role
@@ -316,8 +358,8 @@ func startRole(failoverStatus *FailoverStatus) Role {
 // changesRole reports an event type that sets a failover's role: role_changed,
 // and draining and refused, which make it RoleUnknown.
 func changesRole(eventType EventType) bool {
-	return eventType == EventTypeRoleChanged || eventType == EventTypeDraining ||
-		eventType == EventTypeDenied
+	return eventType == EventRoleChanged || eventType == EventDraining ||
+		eventType == EventDenied
 }
 
 // followProgress is what a failover's follower carries from one read to the next.
@@ -378,22 +420,22 @@ func (f *Failover) readDaemon(ctx context.Context, progress *followProgress) err
 	f.loseUnconfirmedRole(progress)
 	if progress.roleReadPending {
 		if progress.logEndPending {
-			var end *EventList
+			var end *protocol.EventList
 			err := f.deadlineRead(ctx, progress, func(readContext context.Context) error {
 				var endErr error
-				end, endErr = f.client.Events(readContext, &EventsArgs{After: -1})
+				end, endErr = f.client.eventList(readContext, &EventPageArgs{After: new(int64(-1))})
 				return endErr
 			})
 			if err != nil {
 				return err
 			}
-			progress.roleReadLogEnd = end.Next
+			progress.roleReadLogEnd = end.NextEventID
 			progress.logEndPending = false
 		}
 		var status *DatabaseStatus
 		err := f.deadlineRead(ctx, progress, func(readContext context.Context) error {
 			var statusErr error
-			status, statusErr = f.client.Database(readContext, f.name)
+			status, statusErr = f.client.Databases.Get(readContext, f.name)
 			return statusErr
 		})
 		if err != nil {
@@ -415,28 +457,28 @@ func (f *Failover) readDaemon(ctx context.Context, progress *followProgress) err
 		}
 		return nil
 	}
-	var page *EventList
+	var page *protocol.EventList
 	err := f.deadlineRead(ctx, progress, func(readContext context.Context) error {
 		var pageErr error
-		page, pageErr = f.client.Events(
+		page, pageErr = f.client.eventList(
 			readContext,
-			&EventsArgs{After: progress.cursor, Wait: f.eventWait, Limit: eventPage},
+			&EventPageArgs{After: new(progress.cursor), Wait: f.eventWait, Limit: eventPage},
 		)
 		return pageErr
 	})
 	if err != nil && IsCode(err, CodeCursorExpired) && ctx.Err() == nil {
 		f.reportError(err)
-		var end *EventList
+		var end *protocol.EventList
 		err = f.deadlineRead(ctx, progress, func(readContext context.Context) error {
 			var endErr error
-			end, endErr = f.client.Events(readContext, &EventsArgs{After: -1})
+			end, endErr = f.client.eventList(readContext, &EventPageArgs{After: new(int64(-1))})
 			return endErr
 		})
 		if err != nil {
 			return err
 		}
-		progress.cursor = end.Next
-		progress.roleReadLogEnd = end.Next
+		progress.cursor = end.NextEventID
+		progress.roleReadLogEnd = end.NextEventID
 		progress.roleReadPending = true
 		progress.logEndPending = false
 		return nil
@@ -447,17 +489,17 @@ func (f *Failover) readDaemon(ctx context.Context, progress *followProgress) err
 	progress.confirmed = f.now()
 	roleEvents := 0
 	for index := range page.Events {
-		event := &page.Events[index]
+		event := eventValue(&page.Events[index])
 		progress.cursor = max(progress.cursor, event.ID)
 		olderThanRoleRead := changesRole(event.Type) && event.ID <= progress.roleReadLogEnd
 		if event.Name != nil && *event.Name == f.name && ctx.Err() == nil {
-			f.applyEvent(event, olderThanRoleRead)
+			f.applyEvent(&event, olderThanRoleRead)
 			if changesRole(event.Type) && !olderThanRoleRead {
 				roleEvents++
 			}
 		}
 	}
-	progress.cursor = max(progress.cursor, page.Next)
+	progress.cursor = max(progress.cursor, page.NextEventID)
 	if roleEvents == 0 && f.Role() == RoleUnknown {
 		// A role unknown since a draining event is read again after every
 		// long-poll that brought no role change: a drain that failed says
@@ -478,23 +520,23 @@ func (f *Failover) roleSuperseded(
 	ctx context.Context,
 	progress *followProgress,
 ) (bool, error) {
-	var end *EventList
+	var end *protocol.EventList
 	err := f.deadlineRead(ctx, progress, func(readContext context.Context) error {
 		var endErr error
-		end, endErr = f.client.Events(readContext, &EventsArgs{After: -1})
+		end, endErr = f.client.eventList(readContext, &EventPageArgs{After: new(int64(-1))})
 		return endErr
 	})
 	if err != nil {
 		return false, err
 	}
 	superseded := false
-	for progress.roleReadLogEnd < end.Next {
-		var page *EventList
+	for progress.roleReadLogEnd < end.NextEventID {
+		var page *protocol.EventList
 		err := f.deadlineRead(ctx, progress, func(readContext context.Context) error {
 			var pageErr error
-			page, pageErr = f.client.Events(
+			page, pageErr = f.client.eventList(
 				readContext,
-				&EventsArgs{After: progress.roleReadLogEnd, Limit: eventPage},
+				&EventPageArgs{After: new(progress.roleReadLogEnd), Limit: eventPage},
 			)
 			return pageErr
 		})
@@ -507,10 +549,10 @@ func (f *Failover) roleSuperseded(
 		}
 		for index := range page.Events {
 			event := &page.Events[index]
-			if event.ID > end.Next {
+			if event.ID > end.NextEventID {
 				break
 			}
-			if event.Name != nil && *event.Name == f.name && changesRole(event.Type) {
+			if event.Name != nil && *event.Name == f.name && changesRole(EventType(event.Type)) {
 				superseded = true
 			}
 		}
@@ -521,10 +563,10 @@ func (f *Failover) roleSuperseded(
 		// and the long-poll applies it.
 		progress.roleReadLogEnd = max(
 			progress.roleReadLogEnd,
-			min(page.Events[len(page.Events)-1].ID, end.Next),
+			min(page.Events[len(page.Events)-1].ID, end.NextEventID),
 		)
 	}
-	progress.roleReadLogEnd = max(progress.roleReadLogEnd, end.Next)
+	progress.roleReadLogEnd = max(progress.roleReadLogEnd, end.NextEventID)
 	return superseded, nil
 }
 
@@ -543,7 +585,9 @@ func (f *Failover) deadlineRead(
 	readContext, cancel := context.WithDeadline(ctx, start.Add(f.confirmationLimit))
 	defer cancel()
 	err := read(readContext)
-	if err != nil && ctx.Err() == nil && readContext.Err() != nil {
+	var failed *Error
+	if ctx.Err() == nil && readContext.Err() != nil && errors.As(err, &failed) &&
+		failed.Status == 0 && failed.Code == CodeCancelled {
 		return &Error{
 			Code: CodeTimeout,
 			Message: "the daemon did not answer within " + f.confirmationLimit.String() +
@@ -589,13 +633,13 @@ func unanswered(err error) bool {
 // or following ends, reports the failed read to OnError, and waits out the
 // backoff, doubling it; while the role is known, the wait ends when the
 // confirmation limit passes. It returns false when following ends: ctx
-// ended, or the error is sdk_unsupported or closed.
+// ended, or the error is sdk_unsupported, daemon_unsupported, or closed.
 func (f *Failover) retryAfterError(ctx context.Context, err error, progress *followProgress) bool {
 	if ctx.Err() != nil {
 		return false
 	}
 	closed := IsCode(err, CodeClosed)
-	ending := closed || IsCode(err, CodeSDKUnsupported)
+	ending := closed || IsCode(err, CodeSDKUnsupported) || IsCode(err, CodeDaemonUnsupported)
 	switch {
 	case closed:
 		// The client is closing and stops following next: no role callback.
@@ -623,6 +667,6 @@ func (f *Failover) retryAfterError(ctx context.Context, err error, progress *fol
 // reportError hands a failed read to OnError.
 func (f *Failover) reportError(err error) {
 	if f.args.OnError != nil {
-		f.notify(func() { f.args.OnError(err) })
+		f.notify("OnError", func() { f.args.OnError(err) })
 	}
 }

@@ -1,16 +1,19 @@
 import { existsSync } from "node:fs";
 import { mkdir, open } from "node:fs/promises";
 import { dirname } from "node:path";
-import { setTimeout as delay } from "node:timers/promises";
 
-import type { Litebackup, SignalOptions } from "./client.js";
+import type { SignalOptions } from "./arguments.js";
+import type { Backups } from "./backups.js";
+import { DatabaseState, Durability, ErrorCode, LeaseCleanupStep, Role } from "./closed-sets.js";
+import type { Databases } from "./databases.js";
 import { milliseconds, type Duration } from "./duration.js";
+import { LitebackupError, invalidArgument, type LeaseCleanup } from "./errors.js";
 import { absolutePath, type PathSource } from "./location.js";
+import type { BackupRule } from "./results.js";
 import { timeable } from "./timers.js";
-import { DatabaseStates, Durabilities, ErrorCode, JournalModes, LitebackupError, Roles, type BackupRule, type Durability, type LitebackupErrorOptions } from "./types.js";
 
 /** Bounds closing and releasing a leased database unless cleanupTimeout says otherwise. */
-export const defaultCleanupTimeout = "10m";
+const defaultCleanupTimeout = "10m";
 
 /**
  * How long a database whose backup rule offloads (maximumLocalDatabases)
@@ -18,39 +21,20 @@ export const defaultCleanupTimeout = "10m";
  * unless idleClose says otherwise. It is well inside the client's 10-minute
  * idle window.
  */
-export const defaultOffloadIdleClose = "2m";
+const defaultOffloadIdleClose = "2m";
 
 /** How long a lease stays unused before the pool releases it, unless idleRelease says otherwise. */
-export const defaultIdleRelease = "1m";
+const defaultIdleRelease = "1m";
 
-/** How often a lease with cloud durability asks whether the bucket holds its version yet. */
-const cloudDurabilityPollMillis = 1000;
+/** The journal mode DatabaseStatus.journalMode reports for a rollback-journal database. */
+const rollbackJournalMode = "rollback";
 
 /** How often a pool looks for idle databases; tests shorten it. @internal */
 export const poolTiming = { idleCheckMillis: 15_000 };
 
-/** The step of a lease release that failed. */
-export type LeaseCleanupStep = "close" | "release";
-
-/**
- * A failed release of a leased database, with code lease_cleanup_failed and
- * the failure as its cause. step close means closing the handle failed, so
- * the database was not released: it stays acquired by this machine with its
- * file as it is; close every connection, then call pool.release() again.
- * step release means the release itself failed, as with still_open or an
- * unreachable server; the file is intact, so call pool.release() again
- * before another machine needs the database. attributes holds step, name,
- * path, and acquired (close) or durability (release).
- */
-export class LeaseCleanupError extends LitebackupError {
-  /** The step that failed. */
-  readonly step: LeaseCleanupStep;
-
-  constructor(step: LeaseCleanupStep, message: string, options: LitebackupErrorOptions = {}) {
-    super(ErrorCode.leaseCleanupFailed, message, 0, options);
-    this.name = "LeaseCleanupError";
-    this.step = step;
-  }
+/** A lease_cleanup_failed error for a failed close or release, with the failure as its cause. */
+function leaseCleanupFailed(message: string, leaseCleanup: LeaseCleanup, cause: unknown): LitebackupError {
+  return new LitebackupError(ErrorCode.leaseCleanupFailed, message, 0, { cause, leaseCleanup });
 }
 
 /**
@@ -76,7 +60,7 @@ export interface PoolOptions<DB> {
   /**
    * Close a backup rule's database after this long without a call, to cap
    * open files. Unset keeps it open, except under a rule with
-   * maximumLocalDatabases, where it is defaultOffloadIdleClose so the rule
+   * maximumLocalDatabases, where it is 2 minutes so the rule
    * can offload it. A rollback-journal database under a rule saved with
    * offloadRollbackJournal closes as soon as no use() call runs, because
    * that rule offloads it on the word that nothing keeps it open.
@@ -97,11 +81,12 @@ export interface PoolOptions<DB> {
   /**
    * Called with each failed release the pool started on its own, because
    * idleRelease ran out, and with each failed close of a rollback-journal
-   * database after its last use() call (step close). The database stays
+   * database after its last use() call (step close), each a lease_cleanup_failed
+   * error whose leaseCleanup names the database and step. The database stays
    * leased with its file intact, and the pool tries again the next time it
    * is asked.
    */
-  onReleaseError?: (error: LeaseCleanupError) => void;
+  onReleaseError?: (error: LitebackupError) => void;
 }
 
 /** Options for pool.lease(). */
@@ -116,7 +101,7 @@ export interface LeaseOptions {
   /** Skip creating path and acquire with existing, so a database neither the server nor this machine has fails with not_found. */
   requireExisting?: boolean;
   /**
-   * Resolve only once the server, or the bucket with "cloud", holds the
+   * Resolve only once the server, or the bucket with "bucket", holds the
    * version the work committed, without releasing. Unset resolves once the
    * work returns and syncs in the background. The release that ends the
    * lease waits for the same durability, the server when unset.
@@ -127,7 +112,7 @@ export interface LeaseOptions {
   /** How long the first call's acquire keeps trying while another machine holds the write lock; unset fails at once with lock_unavailable. */
   lockTimeout?: Duration;
   /** Bound on downloading the head. */
-  acquireTimeout?: Duration;
+  timeout?: Duration;
   /** Checkpoint on release and VACUUM past the freelist threshold. */
   maintenance?: boolean;
   /** Aborts the acquire and the durability wait, and is handed to the work. Aborted by the time the work returns, the call rejects with cancelled and keeps the lease. */
@@ -198,11 +183,6 @@ function optionalMillis(duration: Duration | undefined): number {
   return duration === undefined ? 0 : milliseconds(duration);
 }
 
-/** An invalid_argument error the SDK raises itself. */
-function invalidArgument(message: string): LitebackupError {
-  return new LitebackupError(ErrorCode.invalidArgument, message, 0);
-}
-
 /** The message of a thrown value. */
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -259,10 +239,11 @@ function throwFailures(failures: unknown[], message: string): void {
  * Close the pool when done: it releases every lease.
  */
 export class Pool<DB> {
-  readonly #client: Litebackup;
+  readonly #databases: Databases;
+  readonly #backups: Backups;
   readonly #adapter: Adapter<DB>;
   readonly #machineLabel?: string;
-  readonly #onReleaseError?: (error: LeaseCleanupError) => void;
+  readonly #onReleaseError?: (error: LitebackupError) => void;
   readonly #cleanupMillis: number;
   readonly #idleCloseMillis: number;
   readonly #idleReleaseMillis: number;
@@ -277,9 +258,9 @@ export class Pool<DB> {
   #callsFinished?: () => void;
   #closed = false;
 
-  /** Use litebackup.databases.pool(), which creates one. */
-  constructor(client: Litebackup, options: PoolOptions<DB>) {
-    if (!client || !options?.adapter || typeof options.adapter.open !== "function" || typeof options.adapter.close !== "function") {
+  /** Use litebackup.databases.pool(), which creates one. @internal */
+  constructor(databases: Databases, backups: Backups, options: PoolOptions<DB>) {
+    if (!options?.adapter || typeof options.adapter.open !== "function" || typeof options.adapter.close !== "function") {
       throw invalidArgument("a pool needs an adapter with open and close");
     }
     this.#cleanupMillis = milliseconds(options.cleanupTimeout ?? defaultCleanupTimeout);
@@ -288,7 +269,8 @@ export class Pool<DB> {
     }
     this.#idleCloseMillis = optionalMillis(options.idleClose);
     this.#idleReleaseMillis = milliseconds(options.idleRelease ?? defaultIdleRelease);
-    this.#client = client;
+    this.#databases = databases;
+    this.#backups = backups;
     this.#adapter = options.adapter;
     this.#machineLabel = options.machineLabel;
     this.#onReleaseError = options.onReleaseError;
@@ -346,10 +328,10 @@ export class Pool<DB> {
         await this.#closeDatabase(entry.db as DB, entry.name);
       } catch (error) {
         this.#reportReleaseError(
-          new LeaseCleanupError(
-            "close",
+          leaseCleanupFailed(
             `closing ${entry.name} after its last use failed: ${errorText(error)}. Its rule may offload it while it is open; the pool tries again at its next idle check`,
-            { attributes: { step: "close", name: entry.name, path: entry.path, acquired: false }, cause: error },
+            { step: LeaseCleanupStep.close, name: entry.name, path: entry.path, acquired: false, durability: null },
+            error,
           ),
         );
         return;
@@ -367,12 +349,12 @@ export class Pool<DB> {
   /** Opens a rule's database, bringing an offloaded copy back first, and tries once more when the copy was offloaded between the two. */
   async #openRuleDatabase(entry: PoolEntry<DB>, signal: AbortSignal | undefined): Promise<void> {
     for (let attempt = 0; ; attempt++) {
-      const status = await this.#client.databases.get(entry.name, { signal });
-      if (status.role !== Roles.origin || status.acquired || status.failover || !status.backupRuleId) {
+      const status = await this.#databases.get(entry.name, { signal });
+      if (status.role !== Role.origin || status.acquired || status.failover || !status.backupRuleId) {
         throw invalidArgument(`${entry.name} is not a backup rule's database on this machine; use lease for a database that moves between machines`);
       }
-      if (status.state === DatabaseStates.offloaded || status.state === DatabaseStates.offloading) {
-        await this.#client.databases.acquire(entry.name, { signal });
+      if (status.state === DatabaseState.offloaded || status.state === DatabaseState.offloading) {
+        await this.#databases.acquire(entry.name, { signal });
       }
       let db: DB;
       try {
@@ -384,7 +366,7 @@ export class Pool<DB> {
       entry.db = db;
       entry.path = status.path;
       entry.opened = true;
-      const rollbackJournal = status.journalMode === JournalModes.rollback;
+      const rollbackJournal = status.journalMode === rollbackJournalMode;
       // The pool reads the rule when it decides something: the idle close, or a rollback-journal database's offload.
       const rule = this.#idleCloseMillis === 0 || rollbackJournal ? await this.#backupRule(status.backupRuleId, signal) : undefined;
       entry.closeAfterUse = rollbackJournal && rule?.offloadRollbackJournal === true;
@@ -394,10 +376,10 @@ export class Pool<DB> {
     }
   }
 
-  /** The backup rule with this ID, from rules.list(), which the pool reads once per rule it does not know yet. */
+  /** The backup rule with this ID, from backups.list(), which the pool reads once per rule it does not know yet. */
   async #backupRule(ruleId: string, signal: AbortSignal | undefined): Promise<BackupRule | undefined> {
     if (!this.#rules.has(ruleId)) {
-      for (const listed of await this.#client.rules.list({ signal })) {
+      for await (const listed of this.#backups.list({ signal })) {
         this.#rules.set(listed.id, listed);
       }
     }
@@ -429,11 +411,11 @@ export class Pool<DB> {
     if (typeof work !== "function") {
       throw invalidArgument("lease needs a function to run");
     }
-    if (options.durability !== undefined && options.durability !== Durabilities.server && options.durability !== Durabilities.cloud) {
-      throw invalidArgument("a lease's durability must be server or cloud");
+    if (options.durability !== undefined && options.durability !== Durability.server && options.durability !== Durability.bucket) {
+      throw invalidArgument("a lease's durability must be server or bucket");
     }
     optionalMillis(options.lockTimeout);
-    optionalMillis(options.acquireTimeout);
+    optionalMillis(options.timeout);
     if (options.signal?.aborted) {
       throw new LitebackupError(ErrorCode.cancelled, "the lease was cancelled before it started", 0, { cause: options.signal.reason });
     }
@@ -493,8 +475,8 @@ export class Pool<DB> {
 
   /** Rejects with lock_lost, after closing the handle and dropping the lease, when this machine no longer has the database acquired or its copy is conflicted. */
   async #requireLeaseLock(entry: PoolEntry<DB>, signal: AbortSignal | undefined): Promise<void> {
-    const status = await this.#client.databases.get(entry.name, { signal });
-    if (status.acquired && status.state !== DatabaseStates.conflicted) return;
+    const status = await this.#databases.get(entry.name, { signal });
+    if (status.acquired && status.state !== DatabaseState.conflicted) return;
     await this.#dropLostLease(entry);
     throw new LitebackupError(
       ErrorCode.lockLost,
@@ -510,12 +492,12 @@ export class Pool<DB> {
     if (requestedPath && !options.requireExisting) {
       await createEmptyFile(requestedPath);
     }
-    const acquired = await this.#client.databases.acquire(entry.name, {
+    const acquired = await this.#databases.acquire(entry.name, {
       path: options.path,
       maintenance: options.maintenance,
-      existing: options.requireExisting,
+      requireExisting: options.requireExisting,
       machineLabel: this.#machineLabel,
-      timeout: options.acquireTimeout,
+      timeout: options.timeout,
       lockTimeout: options.lockTimeout,
       signal: options.signal,
     });
@@ -546,26 +528,16 @@ export class Pool<DB> {
     entry.leased = true;
   }
 
-  /** Syncs the database now and resolves once the server, or the bucket with cloud, holds the version the sync reached. */
+  /** Syncs the database now and resolves once the server, or the bucket with bucket durability, holds the version the sync reached. */
   async #waitDurable(name: string, durability: Durability, signal: AbortSignal | undefined): Promise<void> {
-    let status = await this.#client.databases.sync(name, { signal });
-    if (durability !== Durabilities.cloud) return;
-    const target = status.syncedServer?.version ?? 0;
-    while ((status.syncedCloud?.version ?? 0) < target) {
-      try {
-        await delay(cloudDurabilityPollMillis, undefined, { signal });
-      } catch {
-        throw new LitebackupError(ErrorCode.cancelled, "the lease was cancelled while it waited for the bucket", 0, { cause: signal?.reason });
-      }
-      status = await this.#client.databases.get(name, { signal });
-    }
+    await this.#databases.sync(name, { durability, signal });
   }
 
   /**
    * Ends the lease of a database: closes the handle and releases the write
    * lock once the final version reaches the lease's durability, the server
-   * when unset, after a running call returns. Rejects with a
-   * LeaseCleanupError when closing or releasing fails, and with
+   * when unset, after a running call returns. Rejects with
+   * lease_cleanup_failed when closing or releasing fails, and with
    * invalid_argument for a database the pool does not lease.
    */
   async release(name: string): Promise<void> {
@@ -592,29 +564,29 @@ export class Pool<DB> {
       try {
         await this.#closeDatabase(entry.db as DB, entry.name);
       } catch (error) {
-        throw new LeaseCleanupError(
-          "close",
+        throw leaseCleanupFailed(
           `closing ${entry.name} failed, so it was not released and stays acquired by this machine: ${errorText(error)}. Close every connection to ${entry.path}, then call release(${JSON.stringify(entry.name)}) again`,
-          { attributes: { step: "close", name: entry.name, path: entry.path, acquired: true }, cause: error },
+          { step: LeaseCleanupStep.close, name: entry.name, path: entry.path, acquired: true, durability: null },
+          error,
         );
       }
       entry.db = undefined;
       entry.opened = false;
     }
-    const durability = entry.leaseOptions.durability ?? Durabilities.server;
+    const durability = entry.leaseOptions.durability ?? Durability.server;
     // At least 1 ms, since a release timeout of 0 means the daemon's default.
     const timeout = Math.max(Math.round(deadline - Date.now()), 1);
     try {
-      await this.#client.databases.release(entry.name, {
+      await this.#databases.release(entry.name, {
         durability,
         offload: entry.leaseOptions.offload === true && !entry.lastCallFailed,
         timeout,
       });
     } catch (error) {
-      throw new LeaseCleanupError(
-        "release",
+      throw leaseCleanupFailed(
         `releasing ${entry.name} failed: ${errorText(error)}. Its file at ${entry.path} is intact and this machine may still hold its write lock; call release(${JSON.stringify(entry.name)}) again`,
-        { attributes: { step: "release", name: entry.name, path: entry.path, durability }, cause: error },
+        { step: LeaseCleanupStep.release, name: entry.name, path: entry.path, acquired: null, durability },
+        error,
       );
     }
     entry.leased = false;
@@ -643,7 +615,7 @@ export class Pool<DB> {
    * Refuses new calls with closed, waits for every running use(), lease(),
    * and release() call, then releases every leased database and closes every
    * open one. Rejects with the one failure, or an AggregateError of all of
-   * them; a LeaseCleanupError names a database that stays acquired.
+   * them; a lease_cleanup_failed error's leaseCleanup names a database that stays acquired.
    */
   async close(): Promise<void> {
     if (this.#closed) return;
@@ -753,6 +725,6 @@ export class Pool<DB> {
   /** Hands a failed background release or close to onReleaseError on a later tick, outside the entry's turn. */
   #reportReleaseError(error: unknown): void {
     const report = this.#onReleaseError;
-    if (report && error instanceof LeaseCleanupError) setImmediate(() => report(error));
+    if (report && error instanceof LitebackupError && error.leaseCleanup) setImmediate(() => report(error));
   }
 }

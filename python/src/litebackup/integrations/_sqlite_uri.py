@@ -6,7 +6,8 @@ import os
 from collections.abc import Iterable
 from urllib.parse import quote, unquote
 
-from ..errors import ErrorCode, LitebackupError, invalid_argument
+from ..enums import ErrorCode
+from ..errors import invalid_argument, new_error
 
 NO_FILE = "an in-memory or temporary database has no file to back up; open it from a path"
 
@@ -64,4 +65,4 @@ def existing_file_uri(path: str) -> str:
 def require_existing_file(path: str) -> None:
     """Raises not_found unless something is at path: a pool's adapter opens existing databases only."""
     if not os.path.exists(path):
-        raise LitebackupError(ErrorCode.NOT_FOUND, f"{path} does not exist; the adapter opens existing databases only")
+        raise new_error(ErrorCode.NOT_FOUND, f"{path} does not exist; the adapter opens existing databases only")

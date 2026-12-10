@@ -72,7 +72,7 @@ async fn the_readme_example_runs() {
     let readme = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("README.md")).expect("README.md");
     let example = built_example(&readme).await;
     let rule = json!({
-        "id": "01a1-rule", "path": "/work/data/app.sqlite", "name": "app.sqlite", "prefix": "", "watch": "inotify",
+        "id": "01a1-rule", "path": "/work/data/app.sqlite", "name": "app.sqlite", "name_prefix": "", "watch": "inotify",
         "maximum_local_databases": 0, "offload_durability": "server", "offload_rollback_journal": false,
         "failover": false
     });

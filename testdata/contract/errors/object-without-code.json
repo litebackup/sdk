@@ -1,6 +1,6 @@
 {
   "description": "A JSON object without a string code still gives its request_id and field.",
-  "operation": "rules.list",
+  "operation": "backups.list",
   "response": {
     "status": 500,
     "content_type": "application/json",

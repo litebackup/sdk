@@ -20,7 +20,7 @@ RULE = {
     "id": "rule-1",
     "path": "",
     "name": "main.sqlite",
-    "prefix": "",
+    "name_prefix": "",
     "watch": "inotify",
     "maximum_local_databases": 0,
     "failover": False,
@@ -35,7 +35,7 @@ def daemon() -> Iterator[ContractDaemon]:
         if received.path == "/v1/databases/acquire":
             database = {"name": body["name"], "path": body["path"], "role": "origin", "state": "syncing", "acquired": True}
             return 200, "application/json", json.dumps({"database": database, "decision": "created"}).encode()
-        if received.path == "/v1/session/shutdown":
+        if received.path == "/v1/sessions/shutdown":
             return 200, "application/json", json.dumps({"released_count": 1, "failures": []}).encode()
         return 200, "application/json", json.dumps({**RULE, "path": body["path"]}).encode()
 
@@ -80,7 +80,7 @@ def test_django_registers_on_startup_and_again(cwd: str, daemon: ContractDaemon)
         assert completed.returncode == 0, completed.stderr
         assert "ready" in completed.stdout
     starts = [received.json() for received in daemon.received if received.path == "/v1/backup-rules/start"]
-    assert starts == [{"path": os.path.join(cwd, "data", "app.sqlite"), "prefix": "web/"}] * 2
+    assert starts == [{"path": os.path.join(cwd, "data", "app.sqlite"), "name_prefix": "web/"}] * 2
     # Before the first migrate, the app created the empty database file SQLite would.
     assert os.path.getsize(os.path.join(cwd, "data", "app.sqlite")) == 0
 
@@ -116,7 +116,7 @@ def test_django_acquires_on_startup_and_drains_on_sigterm(cwd: str, daemon: Cont
     assert [(received.path, received.json()) for received in daemon.received] == [
         ("/v1/databases/acquire", {"name": "jobs.sqlite", "path": jobs, "umask": umask, "lock_timeout_millis": 300000}),
         ("/v1/backup-rules/start", {"path": path}),
-        ("/v1/session/shutdown", {}),
+        ("/v1/sessions/shutdown", {}),
     ]
 
 
@@ -130,7 +130,7 @@ def test_django_leaves_a_servers_sigterm_trap_in_place(cwd: str, daemon: Contrac
     completed = setup_django(cwd, django_settings(daemon, "'app.sqlite'", '{"drain_on_shutdown": True}'), script)
     assert completed.returncode == 0, completed.stderr
     assert completed.stdout.split() == ["server", "exiting"]
-    assert [received.path for received in daemon.received] == ["/v1/session/shutdown"]
+    assert [received.path for received in daemon.received] == ["/v1/sessions/shutdown"]
 
 
 def free_port() -> int:
@@ -203,5 +203,5 @@ def test_fastapi_lifespan_acquires_registers_and_drains(cwd: str, daemon: Contra
     assert [received.path for received in daemon.received] == [
         "/v1/databases/acquire",
         "/v1/backup-rules/start",
-        "/v1/session/shutdown",
+        "/v1/sessions/shutdown",
     ]

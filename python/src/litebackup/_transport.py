@@ -11,7 +11,8 @@ import time
 import h11
 
 from ._wire import CLIENT_VERSION_HEADER, REQUEST_ID_HEADER, RESPONSE_LIMIT, SDK_VERSION_HEADER, SDK_VERSION_VALUE
-from .errors import ErrorCode, LitebackupError
+from .enums import ErrorCode
+from .errors import LitebackupError, new_error
 
 POOL_SIZE = 4
 READ_SIZE = 65536
@@ -20,11 +21,11 @@ READ_SIZE = 65536
 class Answer:
     """A whole answer read from the socket."""
 
-    __slots__ = ("body", "client_version", "request_id", "status")
+    __slots__ = ("body", "daemon_version", "request_id", "status")
 
-    def __init__(self, status: int, client_version: str, body: bytes, request_id: str = "") -> None:
+    def __init__(self, status: int, daemon_version: str, body: bytes, request_id: str = "") -> None:
         self.status = status
-        self.client_version = client_version
+        self.daemon_version = daemon_version
         self.body = body
         self.request_id = request_id
 
@@ -46,7 +47,7 @@ class AnswerReader:
 
     def __init__(self) -> None:
         self.status = 0
-        self.client_version = ""
+        self.daemon_version = ""
         self.request_id = ""
         self.chunks: list[bytes] = []
         self.size = 0
@@ -59,7 +60,7 @@ class AnswerReader:
             self.status = event.status_code
             for name, value in event.headers:
                 if name.decode("latin-1").lower() == CLIENT_VERSION_HEADER:
-                    self.client_version = value.decode("latin-1")
+                    self.daemon_version = value.decode("latin-1")
                 elif name.decode("latin-1").lower() == REQUEST_ID_HEADER:
                     self.request_id = value.decode("latin-1")
         elif isinstance(event, h11.Data):
@@ -74,7 +75,7 @@ class AnswerReader:
         return False
 
     def answer(self) -> Answer:
-        return Answer(self.status, self.client_version, b"".join(self.chunks), self.request_id)
+        return Answer(self.status, self.daemon_version, b"".join(self.chunks), self.request_id)
 
 
 class _Connection:
@@ -148,7 +149,7 @@ class SyncTransport:
                 if self.closed:
                     raise LitebackupError(ErrorCode.CLOSED, "the client is closed") from error
                 if isinstance(error, TimeoutError) and deadline is not None and time.monotonic() >= deadline:
-                    raise LitebackupError(
+                    raise new_error(
                         ErrorCode.TIMEOUT, "the daemon did not answer within the call's timeout; it may still finish the operation"
                     ) from error
                 if reused and method == "GET" and not reader.started and not resent:

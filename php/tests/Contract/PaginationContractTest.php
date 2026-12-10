@@ -8,7 +8,8 @@ use DateTimeInterface;
 use DateTimeZone;
 use Generator;
 use Litebackup\Client;
-use Litebackup\LitebackupError;
+use Litebackup\EventType;
+use Litebackup\LitebackupException;
 use Litebackup\Tests\Support\ContractFixtures;
 use Litebackup\Tests\Support\DaemonTestCase;
 use PHPUnit\Framework\Attributes\DataProvider;
@@ -37,13 +38,20 @@ final class PaginationContractTest extends DaemonTestCase
         if ($skipReason !== null) {
             self::markTestSkipped($skipReason);
         }
-        /** @var list<array{request: array<string, mixed>, response: array{status: int, body: mixed}}> $exchanges */
+        /** @var list<array{request: array<string, mixed>, response: array{status: int, body: mixed, client_version?: string|null}}> $exchanges */
         $exchanges = $fixture['exchanges'];
-        $answers = array_map(static fn(array $exchange): array => [
-            'match' => $exchange['request'],
-            'status' => $exchange['response']['status'],
-            'json' => $exchange['response']['body'],
-        ], $exchanges);
+        $answers = array_map(static function (array $exchange): array {
+            $answer = [
+                'match' => $exchange['request'],
+                'status' => $exchange['response']['status'],
+                'json' => $exchange['response']['body'],
+            ];
+            // An answer from a daemon other than the SDK's own version.
+            if (array_key_exists('client_version', $exchange['response'])) {
+                $answer['client_version'] = $exchange['response']['client_version'];
+            }
+            return $answer;
+        }, $exchanges);
         $daemon = $this->startDaemon($answers, ['ordered' => true]);
         $client = $this->clientTo($daemon);
         $itemLimit = is_int($fixture['item_limit'] ?? null) ? $fixture['item_limit'] : null;
@@ -57,7 +65,7 @@ final class PaginationContractTest extends DaemonTestCase
                     break;
                 }
             }
-        } catch (LitebackupError $error) {
+        } catch (LitebackupException $error) {
             $ended = $error;
         }
         /** @var array{items: list<mixed>, error?: array{code: string}} $expected */
@@ -65,7 +73,7 @@ final class PaginationContractTest extends DaemonTestCase
         self::assertSame($expected['items'], $items);
         if (isset($expected['error'])) {
             self::assertNotNull($ended);
-            self::assertSame($expected['error']['code'], $ended->errorCode);
+            self::assertSame($expected['error']['code'], $ended->errorCode->value);
         } elseif ($ended !== null) {
             throw $ended;
         }
@@ -78,13 +86,18 @@ final class PaginationContractTest extends DaemonTestCase
      */
     private function iteration(Client $client, array $fixture): Generator
     {
-        /** @var array{name: string, after?: int, limit?: int, wait?: string} $args */
+        /** @var array{cursor?: string, after?: int, limit?: int, wait?: string, types?: list<string>, name?: string} $args */
         $args = $fixture['args'];
         return match ($fixture['operation']) {
-            'databases.all' => $client->databases->all(),
-            'databases.versions' => $client->databases->allVersions($args['name'], $args['after'] ?? 0, $args['limit'] ?? null),
-            'events.watch' => $client->events->watch($args['after'] ?? 0, ContractFixtures::duration($args['wait'] ?? null)),
-            'rules.list' => self::listed(static fn(): array => $client->rules->list()),
+            'databases.list' => $client->databases->list(),
+            'databases.versions' => $client->databases->versions($args['name'] ?? '', $args['cursor'] ?? null, $args['limit'] ?? null),
+            'events.watch' => $client->events->watch(
+                $args['after'] ?? 0,
+                types: isset($args['types']) ? array_map(EventType::from(...), $args['types']) : null,
+                name: $args['name'] ?? null,
+                wait: ContractFixtures::duration($args['wait'] ?? null),
+            ),
+            'backups.list' => $client->backups->list(),
             'replicas.list' => self::listed(static function () use ($client): array {
                 $listing = $client->replicas->list();
                 $names = array_merge(

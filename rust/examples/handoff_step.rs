@@ -23,7 +23,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let added: i64 = added.parse()?;
     let client = Client::builder().connect().await?;
     let stepped = lease_and_add(&client, name, path, expected, added).await;
-    let shutdown = client.session().shutdown(ShutdownOptions::default().durability(Durability::SERVER)).await;
+    let shutdown = client.session().shutdown(ShutdownOptions::default().durability(Durability::Server)).await;
     client.close();
     stepped?;
     let shutdown = shutdown?;
@@ -43,7 +43,7 @@ async fn lease_and_add(
     added: i64,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let pool = client.databases().pool(RusqliteAdapter::default(), PoolOptions::default())?;
-    let options = LeaseOptions::default().path(path).durability(Durability::SERVER);
+    let options = LeaseOptions::default().path(path).durability(Durability::Server);
     let leased = pool
         .lease(name, options, async |db| {
             db.call(move |db| {

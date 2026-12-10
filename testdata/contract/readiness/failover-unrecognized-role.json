@@ -1,0 +1,14 @@
+{
+  "description": "A handle holding a role this SDK does not recognize is unknown_role without a request.",
+  "operation": "failover.writer_ready",
+  "role": "observer",
+  "args": {},
+  "request": null,
+  "response": null,
+  "expect": {
+    "ready": false,
+    "reason": "unknown_role",
+    "lease_remaining": null,
+    "error": false
+  }
+}

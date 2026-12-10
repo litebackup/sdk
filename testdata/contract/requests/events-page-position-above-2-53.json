@@ -1,0 +1,24 @@
+{
+  "description": "A position above 2^53 comes back as its exact decimal, not rounded to the nearest float.",
+  "operation": "events.page",
+  "args": {
+    "after": -1
+  },
+  "request": {
+    "method": "GET",
+    "path": "/v1/events/list",
+    "query": {
+      "after_event_id": "-1"
+    }
+  },
+  "response": {
+    "events": [],
+    "next_event_id": 9007199254740993
+  },
+  "result": {
+    "next_cursor": "9007199254740993"
+  },
+  "skip": {
+    "typescript": "TypeScript event positions are numbers: a next_event_id above Number.MAX_SAFE_INTEGER is invalid_response, never rounded (test/client.test.ts)"
+  }
+}

@@ -1,0 +1,21 @@
+{
+  "description": "An event page with a wait of 2.5 milliseconds rounds half up, to wait_millis=3, never truncated or rounded to even.",
+  "operation": "events.page",
+  "args": {
+    "wait": "2.5ms"
+  },
+  "request": {
+    "method": "GET",
+    "path": "/v1/events/list",
+    "query": {
+      "wait_millis": "3"
+    }
+  },
+  "response": {
+    "events": [],
+    "next_event_id": 0
+  },
+  "result": {
+    "next_cursor": "0"
+  }
+}

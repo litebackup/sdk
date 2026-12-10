@@ -11,12 +11,12 @@ use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use futures_util::StreamExt as _;
+use futures_util::{StreamExt as _, TryStreamExt as _};
 use litebackup::integrations::rusqlite::{RusqliteAdapter, RusqliteConnection};
 use litebackup::{
-    AcquireOptions, Adapter, BackupOptions, BoxError, Client, CloseError, Durability, ErrorCode, EventsOptions,
-    FailoverNotice, FailoverOptions, LeaseOptions, PoolOptions, ReleaseOptions, ReplicaOptions, RestoreOptions, Role,
-    ShutdownOptions, VersionsOptions,
+    AcquireOptions, Adapter, BoxError, Client, CloseError, Durability, ErrorCode, EventPageOptions, FailoverNotice,
+    FailoverOptions, LeaseOptions, PoolOptions, ReadinessReason, ReleaseOptions, RestoreOptions, Role, ShutdownOptions,
+    StartBackupOptions, StartReplicaOptions, SyncOptions, VersionsOptions, WriterReadyOptions,
 };
 
 /// A development server, its data, and the sessions' environment, removed
@@ -84,7 +84,7 @@ impl Server {
         let child = Command::new(&binary)
             .args(["server", "run", "--development", "--data-directory", &format!("{root}/server")])
             .args(["--listen-address", &address, "--archive-delay", "1s", "--backup-latency", "100ms"])
-            .args(["--session-lease", "3s", "--session-heartbeat", "1s", "--health-address", &health_address])
+            .args(["--lease-duration", "3s", "--lease-renewal-interval", "1s", "--health-address", &health_address])
             .env_clear()
             .envs(environment.iter().cloned())
             .stdin(Stdio::null())
@@ -103,20 +103,10 @@ impl Server {
             clients: Vec::new(),
         };
         eventually(Duration::from_secs(30), || started.join_token("probe")).await;
-        let bucket = format!("file://{root}/bucket");
-        started.admin(&[
-            "bucket",
-            "create",
-            "--provider",
-            "s3",
-            "--endpoint",
-            &bucket,
-            "--bucket",
-            "bucket",
-            "--name",
-            "local",
-        ]);
-        started.admin(&["setup", "complete", "key_backup"]);
+        let bucket = format!("{root}/bucket");
+        std::fs::create_dir(&bucket).unwrap();
+        started.admin(&["bucket", "create", "--provider", "local", "--bucket-directory", &bucket, "--name", "local"]);
+        started.admin(&["setup", "complete", "recovery_key_backup"]);
         started.admin(&["setup", "complete", "backups"]);
         Some(started)
     }
@@ -233,7 +223,7 @@ impl Server {
     /// their sessions on it.
     async fn stop(mut self) {
         for client in std::mem::take(&mut self.clients) {
-            let _ = client.session().shutdown(ShutdownOptions::default().durability(Durability::NONE)).await;
+            let _ = client.session().shutdown(ShutdownOptions::default().durability(Durability::None)).await;
             client.close();
         }
     }
@@ -287,21 +277,22 @@ async fn backs_up_registers_again_restores_replicates_acquires_and_releases() {
     let web1 = server.connect("web-1").await;
     let web2 = server.connect("web-2").await;
     let reader = server.connect("reader").await;
-    assert_ne!(web1.client_version(), "");
+    assert_ne!(web1.daemon_version(), "");
 
     let main_path = server.path(&["web-1", "main.db"]);
     add_items(&main_path, 10);
-    let rule = web1.backups().start(&main_path, BackupOptions::default()).await.unwrap();
+    let rule = web1.backups().start(&main_path, StartBackupOptions::default()).await.unwrap();
     assert_eq!(rule.name, "main.db");
-    assert_eq!(web1.backups().start(&main_path, BackupOptions::default()).await.unwrap().id, rule.id);
-    let changed = web1.backups().start(&main_path, BackupOptions::default().maximum_local_databases(4)).await;
+    assert_eq!(web1.backups().start(&main_path, StartBackupOptions::default()).await.unwrap().id, rule.id);
+    let changed = web1.backups().start(&main_path, StartBackupOptions::default().maximum_local_databases(4)).await;
     let changed = changed.expect_err("changed settings were saved");
-    assert_eq!(changed.code(), ErrorCode::RULE_EXISTS);
-    assert_eq!(changed.attributes()["rule"]["id"], rule.id.as_str());
-    web1.databases().sync(&rule.name).await.unwrap();
+    assert_eq!(changed.code(), &ErrorCode::RuleExists);
+    assert_eq!(changed.rule().map(|saved| saved.id.as_str()), Some(rule.id.as_str()));
+    web1.databases().sync(&rule.name, SyncOptions::default()).await.unwrap();
     add_items(&main_path, 5);
-    let synced = web1.databases().sync(&rule.name).await.unwrap();
-    let versions = web1.databases().versions("main.db", VersionsOptions::default()).await.unwrap();
+    let synced = web1.databases().sync(&rule.name, SyncOptions::default()).await.unwrap();
+    let versions: Vec<_> =
+        web1.databases().versions("main.db", VersionsOptions::default()).try_collect().await.unwrap(); // vocabulary:allow futures' name
     assert!(versions.len() >= 2);
     assert_eq!(versions.last().unwrap().version, synced.synced_server.version);
     let restored_path = server.path(&["restored", "main.db"]);
@@ -313,7 +304,7 @@ async fn backs_up_registers_again_restores_replicates_acquires_and_releases() {
     assert_eq!(restored.version, versions[0].version);
     assert_eq!(count_items(&restored_path), 10);
     let existing = web2.databases().restore("main.db", &restored_path, RestoreOptions::default()).await;
-    assert_eq!(existing.expect_err("an existing file was overwritten").code(), ErrorCode::FILE_EXISTS);
+    assert_eq!(existing.expect_err("an existing file was overwritten").code(), &ErrorCode::FileExists);
     let head_path = server.path(&["restored", "head.db"]);
     web2.databases()
         .restore("main.db", &head_path, RestoreOptions::default().time(jiff::Timestamp::now()))
@@ -322,8 +313,8 @@ async fn backs_up_registers_again_restores_replicates_acquires_and_releases() {
     assert_eq!(count_items(&head_path), 15);
 
     let replica_path = server.path(&["reader", "main.db"]);
-    let replica = reader.replicas().start("main.db", ReplicaOptions::default().path(&replica_path)).await.unwrap();
-    assert_eq!(replica.role, Role::REPLICA);
+    let replica = reader.replicas().start("main.db", StartReplicaOptions::default().path(&replica_path)).await.unwrap();
+    assert_eq!(replica.role, Role::Replica);
     assert_eq!(count_items(&replica_path), 15);
     assert_eq!(reader.replicas().list().await.unwrap().replicas.len(), 1);
 
@@ -338,20 +329,20 @@ async fn backs_up_registers_again_restores_replicates_acquires_and_releases() {
     assert!(web1.databases().writer("tenants/42.db").await.unwrap().this_machine);
     add_items(&tenant_path, 2);
     let released =
-        web1.databases().release("tenants/42.db", ReleaseOptions::default().durability(Durability::SERVER)).await;
+        web1.databases().release("tenants/42.db", ReleaseOptions::default().durability(Durability::Server)).await;
     assert!(released.unwrap().database.synced_server.version >= 2);
     let moved_path = server.path(&["web-2", "42.db"]);
     let moved = web2.databases().acquire("tenants/42.db", AcquireOptions::default().path(&moved_path)).await.unwrap();
     assert_eq!(moved.decision.as_str(), "downloaded");
     assert_eq!(count_items(&moved_path), 6);
     add_items(&moved_path, 1);
-    web2.databases().release("tenants/42.db", ReleaseOptions::default().durability(Durability::SERVER)).await.unwrap();
+    web2.databases().release("tenants/42.db", ReleaseOptions::default().durability(Durability::Server)).await.unwrap();
 
     // Writes the head never saw, made after web-2 moved the head on, diverge:
     // the copy is refused and left as it is, unless discard_local.
     add_items(&tenant_path, 3);
     let diverged = web1.databases().acquire("tenants/42.db", AcquireOptions::default().path(&tenant_path)).await;
-    assert_eq!(diverged.expect_err("a diverged copy was acquired").code(), ErrorCode::CONFLICT);
+    assert_eq!(diverged.expect_err("a diverged copy was acquired").code(), &ErrorCode::Conflict);
     assert_eq!(count_items(&tenant_path), 9);
     let replaced = web1
         .databases()
@@ -360,7 +351,7 @@ async fn backs_up_registers_again_restores_replicates_acquires_and_releases() {
         .unwrap();
     assert_eq!(replaced.decision.as_str(), "replaced");
     assert_eq!(count_items(&tenant_path), 7);
-    web1.databases().release("tenants/42.db", ReleaseOptions::default().durability(Durability::SERVER)).await.unwrap();
+    web1.databases().release("tenants/42.db", ReleaseOptions::default().durability(Durability::Server)).await.unwrap();
     server.stop().await;
 }
 
@@ -373,7 +364,7 @@ async fn a_pool_lease_writes_rolls_back_what_it_did_not_commit_and_offloads_on_r
     let worker = server.connect("worker").await;
     let path = server.path(&["worker", "7.sqlite"]);
     let pool = worker.databases().pool(RusqliteAdapter::default(), PoolOptions::default()).unwrap();
-    let options = LeaseOptions::default().path(&path).durability(Durability::CLOUD).offload(true);
+    let options = LeaseOptions::default().path(&path).durability(Durability::Bucket).offload(true);
     pool.lease("agents/7.sqlite", options, async |db| {
         db.call(|db| {
             db.execute_batch("CREATE TABLE items (id INTEGER PRIMARY KEY, body BLOB)")?;
@@ -389,7 +380,7 @@ async fn a_pool_lease_writes_rolls_back_what_it_did_not_commit_and_offloads_on_r
     pool.close().await.unwrap();
     let status = worker.databases().get("agents/7.sqlite").await.unwrap();
     assert_eq!(status.state.as_str(), "offloaded");
-    assert_eq!(status.synced_server.version, status.synced_cloud.version);
+    assert_eq!(status.synced_server.version, status.synced_bucket.version);
     let back = server.path(&["back", "7.sqlite"]);
     worker.databases().restore("agents/7.sqlite", &back, RestoreOptions::default()).await.unwrap();
     assert_eq!(count_items(&back), 3);
@@ -428,7 +419,7 @@ async fn a_failed_close_leaves_the_database_acquired_until_release() {
     let path = server.path(&["close", "9.sqlite"]);
     let adapter = FirstCloseFails { adapter: RusqliteAdapter::default(), failed: false.into() };
     let pool = worker.databases().pool(adapter, PoolOptions::default()).unwrap();
-    let options = LeaseOptions::default().path(&path).durability(Durability::SERVER);
+    let options = LeaseOptions::default().path(&path).durability(Durability::Server);
     pool.lease("agents/9.sqlite", options, async |db| {
         db.call(|db| db.execute_batch("CREATE TABLE items (id INTEGER PRIMARY KEY, body BLOB)")).await
     })
@@ -436,10 +427,13 @@ async fn a_failed_close_leaves_the_database_acquired_until_release() {
     .unwrap();
     let error = pool.close().await.expect_err("the pool closed");
     let cleanup = &error.errors[0];
-    assert_eq!(cleanup.code(), ErrorCode::LEASE_CLEANUP_FAILED);
+    assert_eq!(cleanup.code(), &ErrorCode::LeaseCleanupFailed);
     assert_eq!(cleanup.lease_cleanup().map(|cleanup| cleanup.step.as_str()), Some("close"));
-    let attributes = serde_json::json!({"step": "close", "name": "agents/9.sqlite", "path": path, "acquired": true});
-    assert_eq!(serde_json::Value::Object(cleanup.attributes().clone()), attributes);
+    let left = cleanup.lease_cleanup().expect("what the cleanup left");
+    assert_eq!(
+        (left.name.as_str(), left.path.as_path(), left.acquired),
+        ("agents/9.sqlite", path.as_path(), Some(true))
+    );
     assert!(worker.databases().writer("agents/9.sqlite").await.unwrap().this_machine);
     pool.release("agents/9.sqlite").await.unwrap();
     assert!(!worker.databases().writer("agents/9.sqlite").await.unwrap().this_machine);
@@ -459,20 +453,40 @@ async fn fails_over_and_denies_the_old_origins_diverged_file() {
     let first_failover =
         first.failovers().start(&first_path, FailoverOptions::default().name("shared.db")).await.unwrap();
     assert!(first_failover.is_origin());
-    first.databases().sync("shared.db").await.unwrap();
+    first.databases().sync("shared.db", SyncOptions::default()).await.unwrap();
     let second_path = server.path(&["second", "shared.db"]);
     let second_failover =
         second.failovers().start(&second_path, FailoverOptions::default().name("shared.db")).await.unwrap();
     let mut second_notices = second_failover.notices().unwrap();
-    assert_eq!(second_failover.role(), Role::REPLICA);
+    assert_eq!(second_failover.role(), Role::Replica);
     eventually(Duration::from_secs(30), || if count_items(&second_path) == 5 { Ok(()) } else { Err("not replicated") })
         .await;
+
+    // The origin's daemon answers ready once its lease, 3 s here, is longer
+    // than the minimum; the replica's daemon answers not_origin.
+    let minimum =
+        WriterReadyOptions::default().minimum_lease(Duration::from_millis(500)).timeout(Duration::from_secs(2));
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let ready = loop {
+        let readiness = first_failover.writer_ready(minimum.clone()).await.unwrap();
+        if readiness.ready || Instant::now() > deadline {
+            break readiness;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    };
+    assert!(ready.ready, "the origin never answered ready: {ready:?}");
+    assert_eq!((ready.name.as_str(), ready.reason.as_ref(), ready.error.is_none()), ("shared.db", None, true));
+    assert!(ready.lease_remaining.is_some_and(|lease| lease > jiff::SignedDuration::from_millis(500)), "{ready:?}");
+    let replica = second.databases().writer_ready("shared.db", minimum.clone()).await.unwrap();
+    assert_eq!((replica.ready, replica.reason.clone()), (false, Some(ReadinessReason::NotOrigin)), "{replica:?}");
+    let missing = first.databases().writer_ready("missing.db", minimum).await.expect_err("an untracked name");
+    assert!(missing.is_code(ErrorCode::NotFound), "{missing}");
 
     server.kill("first");
     let killed = Instant::now();
     let promoted = tokio::time::timeout(Duration::from_secs(30), async {
         while let Some(notice) = second_notices.next().await {
-            if matches!(&notice, FailoverNotice::Role(role) if *role == Role::ORIGIN) {
+            if matches!(&notice, FailoverNotice::Role(role) if *role == Role::Origin) {
                 return true;
             }
         }
@@ -484,7 +498,7 @@ async fn fails_over_and_denies_the_old_origins_diverged_file() {
     assert!(second_failover.is_origin());
     // The old origin's follower lost its daemon, so its role is unknown.
     eventually(Duration::from_secs(5), || {
-        if first_failover.role() == Role::UNKNOWN { Ok(()) } else { Err("still known") }
+        if first_failover.role() == Role::Unknown { Ok(()) } else { Err("still known") }
     })
     .await;
     // The old origin's app kept writing while its daemon was gone.
@@ -497,22 +511,23 @@ async fn fails_over_and_denies_the_old_origins_diverged_file() {
     loop {
         let mut cursor = None;
         let denied = loop {
-            let mut options = EventsOptions::default().limit(1000);
+            let mut options = EventPageOptions::default().limit(1000);
             if let Some(next) = cursor {
                 options = options.cursor(next);
             }
             let page = restarted.events().page(options).await.unwrap();
-            if page.events.iter().any(|event| {
+            if page.items.iter().any(|event| {
                 event.r#type.as_str() == "denied"
                     && event.name.as_deref() == Some("shared.db")
                     && event.path.as_deref() == Some(denied_path.as_str())
             }) {
                 break true;
             }
-            cursor = page.next_cursor;
-            if cursor.is_none() {
+            // An event page always has a next cursor; an empty page is the end.
+            if page.items.is_empty() {
                 break false;
             }
+            cursor = page.next_cursor;
         };
         if denied {
             break;

@@ -1,0 +1,26 @@
+{
+  "description": "Any other error answer raises, as not_found for an untracked name.",
+  "operation": "databases.writer_ready",
+  "args": {
+    "name": "main.sqlite"
+  },
+  "request": {
+    "method": "GET",
+    "path": "/v1/databases/check-writer-readiness",
+    "query": {
+      "name": "main.sqlite"
+    }
+  },
+  "response": {
+    "status": 404,
+    "body": {
+      "code": "not_found",
+      "message": "no database is tracked as \"main.sqlite\" on this machine"
+    }
+  },
+  "expect": {
+    "raises": {
+      "code": "not_found"
+    }
+  }
+}

@@ -10,14 +10,14 @@
     "path": "/v1/replicas/start",
     "query": {},
     "body": {
-      "prefix": "tenants",
+      "name_prefix": "tenants",
       "directory": "{cwd}/replicas"
     }
   },
   "response": {
     "prefix_replica": {
       "id": "p1",
-      "prefix": "tenants",
+      "name_prefix": "tenants",
       "directory": "{cwd}/replicas",
       "write_protection": "lock",
       "database_count": 0

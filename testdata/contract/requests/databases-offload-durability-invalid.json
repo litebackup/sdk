@@ -1,5 +1,5 @@
 {
-  "description": "A durability other than server or cloud sends nothing.",
+  "description": "A durability other than server or bucket sends nothing.",
   "operation": "databases.offload",
   "args": {
     "name": "main.sqlite",

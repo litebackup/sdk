@@ -14,7 +14,7 @@ case "${server}" in
   *) server="https://${server}" ;;
 esac
 curl -fsS -H "Authorization: Bearer ${LITEBACKUP_API_KEY%@*}" \
-  "${server%/}/v1/settings/show"
+  "${server%/}/v1/server/negotiate"
 ```
 
 The same `LITEBACKUP_API_KEY` sets up the SDKs and the client, which use the

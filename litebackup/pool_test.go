@@ -31,10 +31,20 @@ type leaseDaemon struct {
 	rules []map[string]any
 }
 
+// firstLeaseCleanup is the LeaseCleanup of the first *Error in err's chain, or
+// nil.
+func firstLeaseCleanup(err error) *LeaseCleanup {
+	var failed *Error
+	if !errors.As(err, &failed) || failed == nil {
+		return nil
+	}
+	return failed.LeaseCleanup
+}
+
 func newLeaseDaemon(t *testing.T, status map[string]any) *leaseDaemon {
 	t.Helper()
 	daemon := &leaseDaemon{steps: &scopeSteps{}, status: status}
-	version := "1.19.0"
+	version := "2.0.0"
 	daemon.contractDaemon = newMemoryContractDaemon(t, &version, daemon.answer)
 	return daemon
 }
@@ -42,7 +52,7 @@ func newLeaseDaemon(t *testing.T, status map[string]any) *leaseDaemon {
 func (d *leaseDaemon) answer(received receivedRequest) (int, string, []byte) {
 	if received.Path == "/v1/events/list" {
 		time.Sleep(20 * time.Millisecond)
-		return d.encode(map[string]any{"events": []map[string]any{}, "next": 0})
+		return d.encode(map[string]any{"events": []map[string]any{}, "next_event_id": 0})
 	}
 	if received.Path == "/v1/backup-rules/list" {
 		d.mutex.Lock()
@@ -81,8 +91,9 @@ func acquiredStatus(path string) map[string]any {
 	return map[string]any{
 		"name": "agents/7.sqlite", "path": path, "role": "origin", "state": "synced",
 		"acquired": true, "failover": false, "local_changed": false,
-		"synced_server": map[string]any{"version": 3}, "synced_cloud": map[string]any{"version": 3},
-		"journal_mode": "wal", "page_count": 2, "sync_count": 3, "hint_misses": 0,
+		"synced_server": map[string]any{"version": 3},
+		"synced_bucket": map[string]any{"version": 3},
+		"journal_mode":  "wal", "page_count": 2, "sync_count": 3, "hint_misses": 0,
 	}
 }
 
@@ -120,10 +131,10 @@ func TestLeaseHoldsLockBetweenCalls(t *testing.T) {
 		"acquire",
 		"open",
 		"work",
-		"status",
+		"get",
 		"work",
 		"sync",
-		"status",
+		"get",
 		"work",
 		"close",
 		"release",
@@ -156,7 +167,7 @@ func TestLeaseDetectsLostLock(t *testing.T) {
 		t.Fatal(err)
 	}
 	daemon.mutex.Lock()
-	daemon.status["state"] = string(DatabaseStatusStateConflicted)
+	daemon.status["state"] = string(StateConflicted)
 	daemon.mutex.Unlock()
 	if err := pool.Lease(t.Context(), "agents/7.sqlite", &LeaseArgs{Path: path}, work); !IsCode(
 		err,
@@ -167,7 +178,7 @@ func TestLeaseDetectsLostLock(t *testing.T) {
 	if err := pool.Lease(t.Context(), "agents/7.sqlite", &LeaseArgs{Path: path}, work); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"acquire", "open", "work", "status", "close", "acquire", "open", "work"}
+	want := []string{"acquire", "open", "work", "get", "close", "acquire", "open", "work"}
 	if got := daemon.steps.all(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("steps %v, want %v", got, want)
 	}
@@ -197,10 +208,9 @@ func TestLeaseReopensAfterFailedRelease(t *testing.T) {
 		t.Fatal(err)
 	}
 	daemon.failRelease.Store(true)
-	var cleanup *LeaseCleanupError
-	if err := pool.Release(t.Context(), "agents/7.sqlite"); !errors.As(err, &cleanup) ||
-		cleanup.Step != LeaseCleanupStepRelease {
-		t.Fatalf("a failed release: %v, want a release LeaseCleanupError", err)
+	if err := pool.Release(t.Context(), "agents/7.sqlite"); firstLeaseCleanup(err) == nil ||
+		firstLeaseCleanup(err).Step != LeaseCleanupStepRelease {
+		t.Fatalf("a failed release: %v, want a release lease cleanup", err)
 	}
 	daemon.failRelease.Store(false)
 	if err := pool.Lease(t.Context(), "agents/7.sqlite", &LeaseArgs{Path: path}, work); err != nil {
@@ -209,7 +219,7 @@ func TestLeaseReopensAfterFailedRelease(t *testing.T) {
 	if !reflect.DeepEqual(handles, []string{"connection", "connection"}) {
 		t.Fatalf("the calls got handles %q, want an open one each time", handles)
 	}
-	want := []string{"acquire", "open", "close", "release", "status", "open"}
+	want := []string{"acquire", "open", "close", "release", "get", "open"}
 	if got := daemon.steps.all(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("steps %v, want %v", got, want)
 	}
@@ -416,8 +426,8 @@ func ruleStatus(path string, databaseState string) map[string]any {
 // goroutines: the pool brings it back once, opens it once, and keeps it open,
 // and refuses Use for an acquired database and Lease for the rule's one.
 func TestUseBringsBackAndHoldsOpen(t *testing.T) {
-	for _, databaseState := range []DatabaseStatusState{
-		DatabaseStatusStateOffloaded, DatabaseStatusStateOffloading,
+	for _, databaseState := range []DatabaseState{
+		StateOffloaded, StateOffloading,
 	} {
 		t.Run(string(databaseState), func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "42.sqlite")
@@ -562,7 +572,7 @@ func TestUseClosesRollbackJournalAfterUse(t *testing.T) {
 			daemon.rules = []map[string]any{
 				{
 					"id": "rule-1", "path": filepath.Dir(path) +
-						"/*.sqlite", "name": "", "prefix": "tenants/",
+						"/*.sqlite", "name": "", "name_prefix": "tenants/",
 					"watch":                    "inotify",
 					"maximum_local_databases":  10,
 					"offload_durability":       "server",
@@ -717,9 +727,8 @@ func TestReleaseCallbackCloseSharesCleanupError(t *testing.T) {
 		synctest.Wait()
 		close(proceed)
 		insideError := <-closedInside
-		var cleanupError *LeaseCleanupError
-		if !errors.As(insideError, &cleanupError) {
-			t.Fatalf("callback Close = %v, want LeaseCleanupError", insideError)
+		if firstLeaseCleanup(insideError) == nil {
+			t.Fatalf("callback Close = %v, want lease_cleanup_failed", insideError)
 		}
 		for caller, err := range map[string]error{
 			"outside": <-closedOutside,

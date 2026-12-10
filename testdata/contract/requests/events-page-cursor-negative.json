@@ -1,0 +1,10 @@
+{
+  "description": "A cursor with a negative number is no cursor a page returned, and sends nothing.",
+  "operation": "events.page",
+  "args": {
+    "cursor": "-1"
+  },
+  "error": {
+    "code": "invalid_argument"
+  }
+}

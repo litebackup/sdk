@@ -8,16 +8,20 @@
 //! let client = litebackup::Client::builder().connect().await?;
 //! client
 //!     .backups()
-//!     .start("/var/lib/app/main.sqlite", litebackup::BackupOptions::default())
+//!     .start("/var/lib/app/main.sqlite", litebackup::StartBackupOptions::default())
 //!     .await?;
 //! # Ok(())
 //! # }
 //! ```
 //!
-//! Every call is async on tokio. Dropping a call's future stops waiting for
-//! the daemon, which may still finish the operation. Optional settings are
-//! options structs built from `Default` with setters, so new settings never
-//! break a caller:
+//! The client groups its calls: [`backups`](Client::backups),
+//! [`databases`](Client::databases), [`failovers`](Client::failovers),
+//! [`replicas`](Client::replicas), [`events`](Client::events), and
+//! [`session`](Client::session). Every call is async on tokio, and a call
+//! made outside a tokio runtime fails with `invalid_argument` instead of
+//! panicking. Dropping a call's future stops waiting for the daemon, which
+//! may still finish the operation. Optional settings are options structs
+//! built from `Default` with setters, so new settings never break a caller:
 //!
 //! ```no_run
 //! # async fn example(client: &litebackup::Client) -> litebackup::Result<()> {
@@ -31,6 +35,12 @@
 //! # }
 //! ```
 //!
+//! Results are values: durations are [`std::time::Duration`] (a lease that
+//! may run out, [`jiff::SignedDuration`]), times [`jiff::Timestamp`], and
+//! every field with a fixed set of values an enum to `match`, such as
+//! [`Role`] and [`DatabaseState`], whose `Unrecognized` variant holds a value a
+//! newer daemon sends.
+//!
 //! The crate bundles no litebackup binary. It finds one through
 //! `LITEBACKUP_PATH`, then `litebackup` on `PATH`, then
 //! `~/.local/bin/litebackup`; install it with
@@ -39,6 +49,7 @@
 
 mod adapter;
 mod binary;
+mod cancellation;
 mod child;
 mod client;
 #[cfg(test)]
@@ -54,10 +65,10 @@ pub mod integrations;
 mod launch;
 mod model_fields;
 mod options;
+mod page;
 mod paths;
 mod pool;
-#[cfg(feature = "release")]
-pub mod release;
+mod readiness;
 pub mod startup;
 mod transport;
 mod umask;
@@ -66,26 +77,27 @@ mod wire;
 pub(crate) use generated::models;
 
 pub use adapter::{Adapter, CloseError};
+pub use cancellation::Cancellation;
 pub use client::{Client, ClientBuilder};
-pub use error::{BoxError, Error, ErrorCode, LeaseCleanupError, LeaseCleanupStep, Result};
+pub use error::{BoxError, Error, LeaseCleanup, LeaseCleanupStep, Result};
 pub use failover::{Failover, FailoverNotice, FailoverNotices, FailoverOptions, Failovers};
 pub use generated::models::{
-    AcquireDecision, AcquireResult, ArchivedVersion, BackupRule, DatabaseState, DatabaseStatus, DatabaseStatusList,
-    DrainFailure, Durability, Event, EventList, EventType, FailoverStatus, PrefixReplica, ReleaseResult, ReplicaList,
-    RestorableVersion, RestoreResult, RevertResult, Role, ShutdownResult, Status, StatusSummary, StopBackupResult,
-    SyncedState, VersionList, WriteProtection, Writer,
+    AcquireDecision, AcquireResult, ArchivedVersion, BackupRule, DatabaseState, DatabaseStatus, DrainFailure,
+    Durability, ErrorCode, Event, EventType, FailoverStatus, FullScanCount, PrefixReplica, ReadinessReason,
+    ReleaseResult, ReplicaList, RestorableVersion, RestoreResult, RevertResult, Role, ShutdownResult, Status,
+    StatusSummary, StopBackupResult, SyncedState, WatchMethod, WriteProtection, Writer,
 };
 pub use groups::{
-    AcquireOptions, BackupOptions, Backups, DatabasePageOptions, Databases, Events, EventsOptions, MAXIMUM_LATENCY,
-    OffloadOptions, OnceOptions, PageOptions, PrefixReplicaOptions, ReleaseOptions, ReplicaOptions, Replicas,
-    RestoreOptions, RevertOptions, Rules, Session, ShutdownOptions, VersionsOptions, WatchOptions,
+    AcquireOptions, BackupOnceOptions, Backups, Databases, EventPageOptions, Events, MAXIMUM_LATENCY, OffloadOptions,
+    ReleaseOptions, Replicas, RestoreOptions, RevertOptions, Session, ShutdownOptions, StartBackupOptions,
+    StartPrefixReplicaOptions, StartReplicaOptions, SyncOptions, VersionsOptions, WatchOptions,
 };
+pub use page::{Page, PageOptions};
 pub use pool::{
     DEFAULT_CLEANUP_TIMEOUT, DEFAULT_IDLE_RELEASE, DEFAULT_OFFLOAD_IDLE_CLOSE, LeaseError, LeaseOptions, Pool,
     PoolCloseError, PoolOptions, ReleaseErrorCallback,
 };
-/// Cancels a lease's waits; see [`LeaseOptions::cancellation`].
-pub use tokio_util::sync::CancellationToken;
+pub use readiness::{WriterReadiness, WriterReadyOptions};
 
 /// The version sent with every call, the package's own. Daemons refuse SDKs
 /// older than their minimum with `sdk_unsupported`.
@@ -93,13 +105,7 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// The oldest daemon this SDK talks to. Connecting to an older one fails with
 /// `daemon_unsupported`.
-pub const MINIMUM_DAEMON_VERSION: &str = "1.19.0";
-
-impl Durability {
-    /// `none`: a shutdown returns without waiting for any final sync to reach
-    /// the server.
-    pub const NONE: Self = Self(std::borrow::Cow::Borrowed("none"));
-}
+pub const MINIMUM_DAEMON_VERSION: &str = "2.0.0";
 
 #[cfg(test)]
 mod nullable_test;

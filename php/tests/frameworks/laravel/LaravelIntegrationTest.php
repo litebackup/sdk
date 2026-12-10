@@ -11,10 +11,11 @@ use Illuminate\Foundation\Application;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Testing\PendingCommand;
+use Litebackup\ErrorCode;
 use Litebackup\Integrations\Laravel\DatabaseBackups;
 use Litebackup\Integrations\Laravel\LitebackupServiceProvider;
 use Litebackup\Integrations\Laravel\SessionHooks;
-use Litebackup\LitebackupError;
+use Litebackup\LitebackupException;
 use Litebackup\Tests\Support\DaemonTestCase;
 use Litebackup\Tests\Support\FakeDaemon;
 use Orchestra\Testbench\TestCase;
@@ -239,12 +240,12 @@ final class LaravelIntegrationTest extends TestCase
                 'database' => [
                     'name' => 'app/main.sqlite', 'path' => $this->directory . '/database/main.sqlite', 'role' => 'origin',
                     'state' => 'syncing', 'acquired' => true, 'failover' => false, 'local_changed' => false,
-                    'synced_server' => ['version' => 0, 'state_digest' => '0000000000000000'], 'synced_cloud' => ['version' => 0],
+                    'synced_server' => ['version' => 0, 'state_digest' => '0000000000000000'], 'synced_bucket' => ['version' => 0],
                     'journal_mode' => 'wal', 'page_count' => 0, 'sync_count' => 1, 'hint_misses' => 0,
                 ],
                 'decision' => 'created',
             ], 200, ['uses' => 0]),
-            FakeDaemon::json(['path' => '/v1/session/shutdown'], ['released_count' => 1, 'failures' => $drainFailures], 200, ['uses' => 0]),
+            FakeDaemon::json(['path' => '/v1/sessions/shutdown'], ['released_count' => 1, 'failures' => $drainFailures], 200, ['uses' => 0]),
         ]);
         $this->setLitebackup('socket_path', $daemon->socketPath);
         $this->setLitebackup('connections', []);
@@ -261,8 +262,8 @@ final class LaravelIntegrationTest extends TestCase
             $this->command('migrate', ['--force' => true])->assertSuccessful();
             self::assertSame(
                 [
-                    '/v1/databases/acquire', '/v1/databases/acquire', '/v1/session/shutdown',
-                    '/v1/databases/acquire', '/v1/databases/acquire', '/v1/session/shutdown',
+                    '/v1/databases/acquire', '/v1/databases/acquire', '/v1/sessions/shutdown',
+                    '/v1/databases/acquire', '/v1/databases/acquire', '/v1/sessions/shutdown',
                 ],
                 array_column($daemon->requests(), 'path'),
             );
@@ -289,7 +290,7 @@ final class LaravelIntegrationTest extends TestCase
             });
             $this->command('litebackup-test:outer')->assertSuccessful();
             self::assertSame(['/v1/databases/acquire'], $inner);
-            self::assertSame(['/v1/databases/acquire', '/v1/session/shutdown'], array_column($daemon->requests(), 'path'));
+            self::assertSame(['/v1/databases/acquire', '/v1/sessions/shutdown'], array_column($daemon->requests(), 'path'));
         } finally {
             $daemon->close();
         }
@@ -344,8 +345,8 @@ final class LaravelIntegrationTest extends TestCase
             try {
                 $this->command('env')->run();
                 self::fail('the drain did not fail');
-            } catch (LitebackupError $error) {
-                self::assertSame('unavailable', $error->errorCode);
+            } catch (LitebackupException $error) {
+                self::assertTrue($error->isCode(ErrorCode::Unavailable));
                 self::assertSame('drain incomplete: app/main.sqlite: unavailable: the server did not answer', $error->getMessage());
             }
         } finally {

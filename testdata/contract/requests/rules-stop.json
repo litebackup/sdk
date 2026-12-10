@@ -1,6 +1,6 @@
 {
   "description": "Stop a whole rule by ID.",
-  "operation": "rules.stop",
+  "operation": "backups.stop_rule",
   "args": {
     "id": "01a1-rule"
   },

@@ -4,14 +4,24 @@ Litebackup encrypts changes on your server before uploading them. App machines
 need a Litebackup join token; bucket credentials belong on the server. Complete
 [server installation](litebackup-server.md), then add storage in setup or the console.
 
+<!-- mdformat-toc start --slug=github --no-anchors --maxlevel=2 --minlevel=2 -->
+
+- [Provider setup](#provider-setup)
+- [Amazon S3](#amazon-s3)
+- [Cloudflare R2](#cloudflare-r2)
+- [Google Cloud Storage](#google-cloud-storage)
+- [Retention and recovery](#retention-and-recovery)
+
+<!-- mdformat-toc end -->
+
 ## Provider setup
 
-| Provider | Choose in Litebackup | Supply |
-| --- | --- | --- |
-| Amazon S3 | Amazon S3 | Bucket name, region, access key ID, secret access key |
-| Cloudflare R2 | Cloudflare R2 | Bucket name, account ID, S3 access key ID and secret |
-| Google Cloud Storage | Google Cloud Storage | Bucket name and interoperability HMAC access key pair |
-| DigitalOcean Spaces, Backblaze B2, MinIO, other compatible stores | Other S3-compatible | Bucket name, S3 endpoint URL, key pair, region if required |
+| Provider                                                          | Choose in Litebackup | Supply                                                     |
+| ----------------------------------------------------------------- | -------------------- | ---------------------------------------------------------- |
+| Amazon S3                                                         | Amazon S3            | Bucket name, region, access key ID, secret access key      |
+| Cloudflare R2                                                     | Cloudflare R2        | Bucket name, account ID, S3 access key ID and secret       |
+| Google Cloud Storage                                              | Google Cloud Storage | Bucket name and interoperability HMAC access key pair      |
+| DigitalOcean Spaces, Backblaze B2, MinIO, other compatible stores | Other S3-compatible  | Bucket name, S3 endpoint URL, key pair, region if required |
 
 Use a dedicated bucket or a dedicated Litebackup prefix. Do not point two
 independent servers at the same prefix: Litebackup records bucket ownership
@@ -45,7 +55,8 @@ provides a policy matching your bucket. Its required actions are:
 ```
 
 Replace `YOUR_BUCKET` in both resources. See AWS's
-[bucket policy examples](https://docs.aws.amazon.com/AmazonS3/latest/userguide/example-bucket-policies.html).
+[bucket policy
+examples](https://docs.aws.amazon.com/AmazonS3/latest/userguide/example-bucket-policies.html).
 Setup requires an access key pair; it does not use an attached VM role.
 
 ## Cloudflare R2
@@ -72,9 +83,10 @@ objects Litebackup still needs. The console checks settings such as versioning
 and lifecycle compatibility; resolve its reported problems before enabling
 storage. Do not manually rename or edit Litebackup objects.
 
-The server and cloud version counters are separate. A cloud wait can include
+The server and bucket version counters are separate. A bucket wait can include
 the configured archive delay; increase a scheduled job's deadline accordingly.
 
 Keep your recovery kit or recovery passphrase outside the server. Losing both
 the key and its recovery material makes encrypted backups unusable, even if
-the bucket survives. Follow the [server recovery procedure](sqlite-restore.md#recover-after-losing-the-server).
+the bucket survives. Follow the [server recovery
+procedure](sqlite-restore.md#recover-after-losing-the-server).

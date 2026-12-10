@@ -12,7 +12,8 @@ import contextlib
 import h11
 
 from ._transport import POOL_SIZE, READ_SIZE, Answer, AnswerReader, request_events
-from .errors import ErrorCode, LitebackupError
+from .enums import ErrorCode
+from .errors import LitebackupError, new_error
 
 
 class _AsyncConnection:
@@ -90,7 +91,7 @@ class AsyncTransport:
             except TimeoutError as error:
                 if connection is not None:
                     self._return_connection(connection, False)
-                raise LitebackupError(
+                raise new_error(
                     ErrorCode.TIMEOUT, "the daemon did not answer within the call's timeout; it may still finish the operation"
                 ) from error
             except (OSError, h11.ProtocolError, asyncio.IncompleteReadError) as error:

@@ -1,0 +1,24 @@
+{
+  "description": "The largest cursor, 2^63-1, is sent exactly as given, and the answer's position comes back exactly.",
+  "operation": "events.page",
+  "args": {
+    "cursor": "9223372036854775807"
+  },
+  "request": {
+    "method": "GET",
+    "path": "/v1/events/list",
+    "query": {
+      "after_event_id": "9223372036854775807"
+    }
+  },
+  "response": {
+    "events": [],
+    "next_event_id": 9223372036854775807
+  },
+  "result": {
+    "next_cursor": "9223372036854775807"
+  },
+  "skip": {
+    "typescript": "TypeScript sends this cursor exactly, but its event positions are numbers, so the answer's position above Number.MAX_SAFE_INTEGER is invalid_response (test/client.test.ts)"
+  }
+}

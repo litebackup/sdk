@@ -42,7 +42,7 @@
         "state_digest": "0000000000000000",
         "time": null
       },
-      "synced_cloud": {
+      "synced_bucket": {
         "version": 0,
         "archived": null
       },
@@ -69,11 +69,11 @@
       "full_scans": null
     },
     "status": {
-      "next": null,
+      "next_cursor": null,
       "session": "",
       "server": "",
       "client_version": "",
-      "session_id": "",
+      "lease_id": "",
       "lease_expires": null,
       "watch": "",
       "open_file_limit": null,
@@ -93,7 +93,7 @@
     },
     "version_list": {
       "versions": [],
-      "next": null
+      "next_cursor": null
     },
     "release_result": {
       "database": {
@@ -110,7 +110,7 @@
           "state_digest": "0000000000000000",
           "time": null
         },
-        "synced_cloud": {
+        "synced_bucket": {
           "version": 0,
           "archived": null
         },
@@ -155,8 +155,7 @@
     },
     "event_list": {
       "events": [],
-      "next": 0,
-      "next_cursor": null
+      "next_event_id": 0
     },
     "server_alert_destination": {
       "id": "",
@@ -175,14 +174,14 @@
       "state_digest": "",
       "time": null
     },
-    "server_settings": {
+    "server_negotiation": {
       "server_id": "",
       "protocol_version": 0,
       "minimum_protocol_version": 0,
       "fips": false,
       "archive_delay_millis": 0,
-      "session_heartbeat_millis": 0,
-      "session_lease_millis": 0,
+      "lease_renewal_interval_millis": 0,
+      "lease_duration_millis": 0,
       "maximum_upload_bytes": 0,
       "server_now": "0001-01-01T00:00:00Z",
       "server_version": "",
@@ -191,16 +190,15 @@
     },
     "server_setup_steps": {
       "bucket": null,
-      "key_backup": null,
-      "backups": null,
-      "retention": null
+      "recovery_key_backup": null,
+      "backups": null
     },
     "server_setup_state": {
       "configured": false,
       "steps": {
         "bucket": null,
-        "key_backup": null,
-        "retention": null
+        "recovery_key_backup": null,
+        "backups": null
       },
       "completed": null,
       "setup_url": null
@@ -242,7 +240,7 @@
       "name": "",
       "namespace": "",
       "mode": "readwrite",
-      "read_prefixes": [],
+      "read_name_prefixes": [],
       "owner_user_id": null,
       "parent_key_id": null,
       "admin": false,
@@ -261,7 +259,7 @@
       "ending": "",
       "used": null,
       "created": "0001-01-01T00:00:00Z",
-      "removed": null,
+      "revoked": null,
       "ephemeral": false,
       "expires": null
     },
@@ -291,7 +289,7 @@
         "state_digest": "",
         "time": null
       },
-      "synced_cloud": {
+      "synced_bucket": {
         "version": 0,
         "state_digest": "",
         "archived": null
@@ -326,7 +324,7 @@
       "database_id": "",
       "server_id": "",
       "versions": [],
-      "next": null
+      "next_cursor": null
     },
     "server_lock_status": {
       "locked": false,
@@ -362,8 +360,8 @@
       "endpoint": null,
       "region": null,
       "bucket": "",
-      "prefix": "",
-      "route_prefix": "",
+      "key_prefix": "",
+      "route_name_prefix": "",
       "versioning": "enabled",
       "created": "0001-01-01T00:00:00Z",
       "warnings": []
@@ -386,7 +384,8 @@
       "fields": [],
       "restarting": null
     },
-    "server_key_load": {
+    "server_caller_load": {
+      "type": "user",
       "key_id": null,
       "user_id": null,
       "name": "",
@@ -425,9 +424,14 @@
         "background_allowance": 0,
         "keys_with_open_copies": 0
       },
-      "busiest_keys": []
+      "busiest_callers": [],
+      "kek_id": null,
+      "kek_activated": null,
+      "superseded_buckets": [],
+      "history_pruning_paused": false,
+      "history_pruning_pause_reason": null
     },
-    "server_server_overview": {
+    "server_license_overview": {
       "server_id": "",
       "server_version": "",
       "license_source": "apps",
@@ -479,7 +483,7 @@
         "state_digest": "0000000000000000",
         "time": "0001-01-01T00:00:00Z"
       },
-      "synced_cloud": {
+      "synced_bucket": {
         "version": 0,
         "archived": "0001-01-01T00:00:00Z"
       },
@@ -506,11 +510,11 @@
       "full_scans": []
     },
     "status": {
-      "next": "",
+      "next_cursor": "",
       "session": "",
       "server": "",
       "client_version": "",
-      "session_id": "",
+      "lease_id": "",
       "lease_expires": "0001-01-01T00:00:00Z",
       "watch": "",
       "open_file_limit": 0,
@@ -530,7 +534,7 @@
     },
     "version_list": {
       "versions": [],
-      "next": 0
+      "next_cursor": ""
     },
     "release_result": {
       "database": {
@@ -547,7 +551,7 @@
           "state_digest": "0000000000000000",
           "time": "0001-01-01T00:00:00Z"
         },
-        "synced_cloud": {
+        "synced_bucket": {
           "version": 0,
           "archived": "0001-01-01T00:00:00Z"
         },
@@ -596,7 +600,7 @@
           "state_digest": "0000000000000000",
           "time": "0001-01-01T00:00:00Z"
         },
-        "synced_cloud": {
+        "synced_bucket": {
           "version": 0,
           "archived": "0001-01-01T00:00:00Z"
         },
@@ -624,7 +628,7 @@
       },
       "prefix_replica": {
         "id": "",
-        "prefix": "",
+        "name_prefix": "",
         "directory": "",
         "write_protection": "",
         "database_count": 0
@@ -637,8 +641,7 @@
     },
     "event_list": {
       "events": [],
-      "next": 0,
-      "next_cursor": ""
+      "next_event_id": 0
     },
     "server_alert_destination": {
       "id": "",
@@ -657,14 +660,14 @@
       "state_digest": "",
       "time": "0001-01-01T00:00:00Z"
     },
-    "server_settings": {
+    "server_negotiation": {
       "server_id": "",
       "protocol_version": 0,
       "minimum_protocol_version": 0,
       "fips": false,
       "archive_delay_millis": 0,
-      "session_heartbeat_millis": 0,
-      "session_lease_millis": 0,
+      "lease_renewal_interval_millis": 0,
+      "lease_duration_millis": 0,
       "maximum_upload_bytes": 0,
       "server_now": "0001-01-01T00:00:00Z",
       "server_version": "",
@@ -673,16 +676,15 @@
     },
     "server_setup_steps": {
       "bucket": "0001-01-01T00:00:00Z",
-      "key_backup": "0001-01-01T00:00:00Z",
-      "backups": "0001-01-01T00:00:00Z",
-      "retention": "0001-01-01T00:00:00Z"
+      "recovery_key_backup": "0001-01-01T00:00:00Z",
+      "backups": "0001-01-01T00:00:00Z"
     },
     "server_setup_state": {
       "configured": false,
       "steps": {
         "bucket": "0001-01-01T00:00:00Z",
-        "key_backup": "0001-01-01T00:00:00Z",
-        "retention": "0001-01-01T00:00:00Z"
+        "recovery_key_backup": "0001-01-01T00:00:00Z",
+        "backups": "0001-01-01T00:00:00Z"
       },
       "completed": "0001-01-01T00:00:00Z",
       "setup_url": ""
@@ -724,7 +726,7 @@
       "name": "",
       "namespace": "",
       "mode": "readwrite",
-      "read_prefixes": [],
+      "read_name_prefixes": [],
       "owner_user_id": "",
       "parent_key_id": "",
       "admin": false,
@@ -743,7 +745,7 @@
       "ending": "",
       "used": "0001-01-01T00:00:00Z",
       "created": "0001-01-01T00:00:00Z",
-      "removed": "0001-01-01T00:00:00Z",
+      "revoked": "0001-01-01T00:00:00Z",
       "ephemeral": false,
       "expires": "0001-01-01T00:00:00Z"
     },
@@ -773,7 +775,7 @@
         "state_digest": "",
         "time": "0001-01-01T00:00:00Z"
       },
-      "synced_cloud": {
+      "synced_bucket": {
         "version": 0,
         "state_digest": "",
         "archived": "0001-01-01T00:00:00Z"
@@ -791,7 +793,7 @@
       "policy": {
         "id": "",
         "name": "",
-        "prefix": "",
+        "name_prefix": "",
         "archive_delay_millis": 0,
         "every_version_millis": 0,
         "effective_every_version_millis": 0,
@@ -826,7 +828,7 @@
       "database_id": "",
       "server_id": "",
       "versions": [],
-      "next": 0
+      "next_cursor": ""
     },
     "server_lock_status": {
       "locked": false,
@@ -868,8 +870,8 @@
       "endpoint": "",
       "region": "",
       "bucket": "",
-      "prefix": "",
-      "route_prefix": "",
+      "key_prefix": "",
+      "route_name_prefix": "",
       "versioning": "enabled",
       "created": "0001-01-01T00:00:00Z",
       "warnings": []
@@ -892,7 +894,8 @@
       "fields": [],
       "restarting": false
     },
-    "server_key_load": {
+    "server_caller_load": {
+      "type": "user",
       "key_id": "",
       "user_id": "",
       "name": "",
@@ -931,9 +934,14 @@
         "background_allowance": 0,
         "keys_with_open_copies": 0
       },
-      "busiest_keys": []
+      "busiest_callers": [],
+      "kek_id": "",
+      "kek_activated": "0001-01-01T00:00:00Z",
+      "superseded_buckets": [],
+      "history_pruning_paused": false,
+      "history_pruning_pause_reason": ""
     },
-    "server_server_overview": {
+    "server_license_overview": {
       "server_id": "",
       "server_version": "",
       "license_source": "apps",

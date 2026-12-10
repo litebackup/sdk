@@ -7,19 +7,22 @@ drift apart.
 
 from __future__ import annotations
 
+import dataclasses
 import json
+import math
 import os
-from collections.abc import Callable
+import re
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
-from typing import Any, Final, Generic, Literal, TypeVar, get_args
+from typing import Any, Final, Generic, Literal, TypeVar
 from urllib.parse import urlencode
 
-from . import _decode
-from ._generated import models
+from . import _decode, models
 from ._umask import request_umask
 from ._version import MINIMUM_DAEMON_VERSION, SDK_VERSION
-from .errors import ErrorCode, LitebackupError, invalid_argument
+from .enums import Durability, ErrorCode, EventType, ReadinessReason, WatchMethod, WriteProtection
+from .errors import LitebackupError, invalid_argument, new_error
 
 Result = TypeVar("Result")
 
@@ -30,6 +33,12 @@ SDK_VERSION_VALUE = f"python/{SDK_VERSION}"
 DEADLINE_GRACE_SECONDS = 30.0
 """Added to a call's server-side timeout for its client-side deadline, so the daemon's own timeout answer arrives first."""
 EVENT_WAIT_SECONDS = 30.0
+BUCKET_DURABILITY_POLL_SECONDS = 1.0
+"""How often a sync with bucket durability asks whether the bucket holds its version yet."""
+DEFAULT_READINESS_TIMEOUT_SECONDS = 0.5
+"""Seconds a writer readiness check waits for the daemon by default, connecting included."""
+CONNECT_PROBE_SECONDS = 30.0
+"""Seconds the connect probe waits for the daemon's answer, as in the TypeScript SDK."""
 FIRST_RETRY_SECONDS = 0.25
 MAXIMUM_RETRY_SECONDS = 10.0
 RESPONSE_LIMIT = 64 << 20
@@ -39,21 +48,10 @@ Duration = float | int | timedelta
 """Seconds, or a timedelta."""
 PathSource = str | os.PathLike[str]
 """A local path, relative or absolute."""
-Durability = Literal["server", "cloud"]
-WriteProtection = Literal["lock", "detect", "none"]
-
-DatabaseRole = Literal["origin", "replica"]
-DatabaseState = Literal["pending", "syncing", "retrying", "synced", "waiting", "offloading", "offloaded", "stopped", "conflicted", "error"]
-DURABILITY_SERVER: Final[Durability] = "server"
-#: The longest backup latency a rule may set: a day.
 MAXIMUM_LATENCY_SECONDS: Final = 86_400
-DURABILITY_CLOUD: Final[Durability] = "cloud"
-ROLE_ORIGIN: Final[DatabaseRole] = "origin"
-STATE_OFFLOADED: Final[DatabaseState] = "offloaded"
-STATE_OFFLOADING: Final[DatabaseState] = "offloading"
-STATE_CONFLICTED: Final[DatabaseState] = "conflicted"
+"""The longest backup latency a rule may set: a day."""
 JOURNAL_MODE_ROLLBACK: Final = "rollback"
-"""Wire values the SDK compares; tests check each against the generated models' literals."""
+"""The journal mode the pool compares."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -85,7 +83,7 @@ class Call(Generic[Result]):
 
 
 def model(cls: type[Result]) -> Callable[[Any], Result]:
-    """A decoder into a generated dataclass."""
+    """A decoder into a result dataclass."""
     return lambda value: _decode.decode(cls, value)
 
 
@@ -100,7 +98,7 @@ def decode_answer(call: Call[Result], status: int, body: bytes, request_id: str 
     try:
         return call.decode(json.loads(body))
     except (ValueError, TypeError, KeyError) as error:
-        raise LitebackupError(ErrorCode.INVALID_RESPONSE, f"decoding {call.path}: {error}", status) from error
+        raise LitebackupError(ErrorCode.INVALID_RESPONSE, f"decoding {call.path}: {error}", status=status) from error
 
 
 def response_error(status: int, body: bytes, header_request_id: str = "") -> LitebackupError:
@@ -115,7 +113,7 @@ def response_error(status: int, body: bytes, header_request_id: str = "") -> Lit
     except ValueError:
         decoded = None
     if not isinstance(decoded, dict):
-        return LitebackupError(f"http_{status}", text.strip(), status, request_id=header_request_id or None)
+        return new_error(f"http_{status}", text.strip(), status=status, request_id=header_request_id or None)
     code = decoded.pop("code", None)
     message = decoded.pop("message", None)
     body_request_id = decoded.pop("request_id", None)
@@ -123,11 +121,13 @@ def response_error(status: int, body: bytes, header_request_id: str = "") -> Lit
     field = decoded.pop("field", None)
     field = field if isinstance(field, str) and field else None
     if not isinstance(code, str) or not code:
-        return LitebackupError(
-            f"http_{status}", message if isinstance(message, str) else text.strip(), status, request_id=request_id, field=field
+        return new_error(
+            f"http_{status}", message if isinstance(message, str) else text.strip(), status=status, request_id=request_id, field=field
         )
     attributes = {name: value for name, value in decoded.items() if value is not None}
-    return LitebackupError(code, message if isinstance(message, str) else "", status, attributes, request_id, field)
+    return new_error(
+        code, message if isinstance(message, str) else "", status=status, request_id=request_id, field=field, attributes=attributes
+    )
 
 
 def compare_versions(left: str, right: str) -> int:
@@ -149,15 +149,30 @@ def compare_versions(left: str, right: str) -> int:
     return (left_parts > right_parts) - (left_parts < right_parts)
 
 
-def check_daemon_version(client_version: str, session: str | None) -> None:
-    """Refuses a daemon older than MINIMUM_DAEMON_VERSION, saying how to replace it."""
-    if client_version and compare_versions(client_version, MINIMUM_DAEMON_VERSION) >= 0:
+_FIRST_VERSION = "2.0.0"
+"""Litebackup 2.0.0, which works with no 1.x peer; a daemon older than it is a 1.x daemon."""
+
+
+def check_daemon_version(daemon_version: str, session: str | None, *, sent: bool = False) -> None:
+    """Refuses a daemon older than MINIMUM_DAEMON_VERSION, saying how to replace it.
+
+    ``sent`` says the refused answer was to a call the daemon received, which it may have carried out.
+    """
+    if daemon_version and compare_versions(daemon_version, MINIMUM_DAEMON_VERSION) >= 0:
         return
-    reported = f"is version {client_version}" if client_version else "does not report its version"
+    reported = f"is version {daemon_version}" if daemon_version else "does not report its version"
+    acted = "The request was sent, and the daemon may have acted on it. " if sent else ""
+    # A 1.x daemon cannot be upgraded in place: 2.0.0 reads nothing 1.x wrote.
+    fresh_install = (
+        "Litebackup 2.0.0 does not work with 1.x daemons and does not upgrade data written by 1.x, so start a fresh installation. "
+        if daemon_version and compare_versions(daemon_version, _FIRST_VERSION) < 0
+        else ""
+    )
     drain = f"litebackup drain --session {session}" if session else "litebackup drain"
     raise LitebackupError(
         ErrorCode.DAEMON_UNSUPPORTED,
         f"the litebackup daemon {reported}, and this SDK needs {MINIMUM_DAEMON_VERSION} or later. "
+        f"{acted}{fresh_install}"
         f"Upgrade the server and all clients together. First stop the daemon with `{drain}`, "
         "or stop the service if `litebackup install service` runs it; "
         f"then install litebackup {MINIMUM_DAEMON_VERSION} on the server and all clients "
@@ -165,9 +180,10 @@ def check_daemon_version(client_version: str, session: str | None) -> None:
     )
 
 
-def connect_probe() -> Call[models.Status]:
-    """The connect probe every SDK sends."""
-    return Call("GET", "/v1/status/show", {"limit": "1"}, decode=model(models.Status))
+def connect_probe(deadline_seconds: float | None = None) -> Call[None]:
+    """The connect probe every SDK sends, answered within deadline_seconds, or CONNECT_PROBE_SECONDS by default."""
+    deadline = CONNECT_PROBE_SECONDS if deadline_seconds is None else deadline_seconds
+    return Call("GET", "/v1/status/get", {"limit": "1"}, answer_deadline_seconds=deadline, decode=nothing)
 
 
 def absolute_path(source: PathSource) -> str:
@@ -193,6 +209,14 @@ def seconds(duration: Duration | None, name: str) -> float | None:
 
 def millis(duration_seconds: float | None) -> int | None:
     return None if duration_seconds is None else round(duration_seconds * 1000)
+
+
+def rounded_millis(duration_seconds: float | None) -> int | None:
+    """A duration that is not negative in whole milliseconds rounded half up, so half a millisecond is 1, or None when unset.
+
+    round() would round half to even, sending 2 for 2.5 ms where every other SDK sends 3.
+    """
+    return None if duration_seconds is None else math.floor(duration_seconds * 1000 + 0.5)
 
 
 def wire_time(time: datetime | str) -> str:
@@ -226,12 +250,55 @@ def _page_limit(limit: int) -> str:
     return str(limit)
 
 
+def durability_choice(durability: Durability | str | None, operation: str, *, none_allowed: bool = False) -> Durability | None:
+    """Checks a durability option: server or bucket, or none where none_allowed; None when unset."""
+    if durability is None:
+        return None
+    choice = Durability(durability) if isinstance(durability, str) else Durability.UNKNOWN
+    if choice is Durability.UNKNOWN or (choice is Durability.NONE and not none_allowed):
+        allowed = "none, server, or bucket" if none_allowed else "server or bucket"
+        raise invalid_argument(f"{operation} must be {allowed}")
+    return choice
+
+
+def _offload_durability(durability: Durability | str | None) -> Durability | None:
+    """Checks an offload durability and returns it, or None for the daemon's default, server."""
+    choice = durability_choice(durability, "offload durability")
+    return None if choice is Durability.SERVER else choice
+
+
+def _closed_choice(choice: Any, closed_set: type[WatchMethod] | type[WriteProtection], operation: str) -> str | None:
+    """Checks an option from a closed set; None when unset."""
+    if choice is None:
+        return None
+    checked = closed_set(choice) if isinstance(choice, str) else closed_set("unknown")
+    if checked == "unknown":
+        allowed = ", ".join(option.value for option in closed_set if option != "unknown")
+        raise invalid_argument(f"{operation} must be one of {allowed}")
+    return str(checked)
+
+
+def list_page(items_key: str, item: type[Result]) -> Callable[[Any], models.Page[Result]]:
+    """A decoder of a list page whose items are under items_key and whose cursor is next_cursor."""
+
+    def page(value: Any) -> models.Page[Result]:
+        if not isinstance(value, dict):
+            raise TypeError(f"expected an object, got {type(value).__name__}")
+        cursor = value.get("next_cursor")
+        return models.Page(
+            items=[_decode.decode(item, element) for element in value.get(items_key) or []],
+            next_cursor=cursor if isinstance(cursor, str) and cursor else None,
+        )
+
+    return page
+
+
 def summary() -> Call[models.StatusSummary]:
-    return Call("GET", "/v1/status/summary", {}, decode=model(models.StatusSummary))
+    return Call("GET", "/v1/status/get-summary", {}, decode=model(models.StatusSummary))
 
 
-def status(*, after: str = "", limit: int = 100) -> Call[models.Status]:
-    return Call("GET", "/v1/status/show", {"after": after, "limit": _page_limit(limit)}, decode=model(models.Status))
+def status(*, cursor: str | None = None, limit: int = 100) -> Call[models.Status]:
+    return Call("GET", "/v1/status/get", _page_query(cursor, limit), decode=model(models.Status))
 
 
 def _page_query(cursor: str | None, limit: int) -> dict[str, str]:
@@ -242,43 +309,134 @@ def _page_query(cursor: str | None, limit: int) -> dict[str, str]:
     return query
 
 
-def databases_page(*, cursor: str | None = None, limit: int = 100) -> Call[models.DatabaseStatusList]:
-    return Call("GET", "/v1/databases/list", _page_query(cursor, limit), decode=model(models.DatabaseStatusList))
+def databases_page(*, cursor: str | None = None, limit: int = 100) -> Call[models.Page[models.DatabaseStatus]]:
+    return Call("GET", "/v1/databases/list", _page_query(cursor, limit), decode=list_page("databases", models.DatabaseStatus))
 
 
-def database(name: str) -> Call[models.DatabaseStatus]:
-    return Call("GET", "/v1/databases/status", {"name": name}, decode=model(models.DatabaseStatus))
+def database(name: str, *, deadline_seconds: float | None = None) -> Call[models.DatabaseStatus]:
+    """A database's status; a deadline bounds the call on this side."""
+    return Call("GET", "/v1/databases/get", {"name": name}, answer_deadline_seconds=deadline_seconds, decode=model(models.DatabaseStatus))
 
 
-def sync(name: str) -> Call[models.DatabaseStatus]:
-    return Call("POST", "/v1/databases/sync", body={"name": name}, decode=model(models.DatabaseStatus))
+def sync(name: str, *, deadline_seconds: float | None = None) -> Call[models.DatabaseStatus]:
+    """A sync; a deadline bounds the call on this side, as the daemon takes no timeout."""
+    return Call(
+        "POST", "/v1/databases/sync", body={"name": name}, answer_deadline_seconds=deadline_seconds, decode=model(models.DatabaseStatus)
+    )
 
 
-def offload_durability_choice(durability: Durability | None) -> Durability | None:
-    """Checks an offload durability and returns it, or None for the daemon's default, server."""
-    if durability is not None and durability not in get_args(Durability):
-        raise invalid_argument("offload durability must be server or cloud")
-    return None if durability == "server" else durability
+def sync_durability(durability: Durability | str | None) -> Durability:
+    """A sync's durability: server unless bucket is asked for."""
+    return durability_choice(durability, "a sync's durability") or Durability.SERVER
 
 
-def offload(name: str, *, durability: Durability | None = None) -> Call[models.DatabaseStatus]:
-    if durability is not None and durability not in get_args(Durability):
-        raise invalid_argument("offload durability must be server or cloud")
-    body = {"name": name} | _body(durability=durability)
+def sync_timed_out() -> LitebackupError:
+    return new_error(
+        ErrorCode.TIMEOUT,
+        "the bucket did not hold the synced version within the sync's timeout; the server holds it, and the daemon still archives it",
+    )
+
+
+def time_left(deadline: float | None, now: float) -> float | None:
+    """What is left of a sync's timeout for its next status read: None without one, sync_timed_out once none is left."""
+    if deadline is None:
+        return None
+    remaining = deadline - now
+    if remaining <= 0:
+        raise sync_timed_out()
+    return remaining
+
+
+def offload(name: str, *, durability: Durability | str | None = None) -> Call[models.DatabaseStatus]:
+    choice = durability_choice(durability, "offload durability")
+    body = {"name": name} | _body(durability=choice)
     return Call("POST", "/v1/databases/offload", body=body, decode=model(models.DatabaseStatus))
 
 
 def writer(name: str) -> Call[models.Writer]:
-    return Call("GET", "/v1/databases/writer", {"name": name}, decode=model(models.Writer))
+    return Call("GET", "/v1/databases/get-writer", {"name": name}, decode=model(models.Writer))
 
 
-def versions_page(name: str, *, after: int = 0, limit: int | None = None) -> Call[models.VersionList]:
+def writer_ready_settings(minimum_lease: Duration | None, timeout: Duration | None) -> tuple[timedelta | None, float]:
+    """Checks a writer readiness call's minimum lease and timeout before anything is sent.
+
+    Returns the minimum lease, None for the daemon's default (unset, 0, or 5 seconds), and the timeout in
+    seconds, DEFAULT_READINESS_TIMEOUT_SECONDS when unset or 0.
+    """
+    lease_seconds = seconds(minimum_lease, "minimum_lease")
+    timeout_seconds = seconds(timeout, "a writer readiness timeout")
+    lease = None if lease_seconds is None else timedelta(seconds=lease_seconds)
+    if lease == DEFAULT_MINIMUM_LEASE:
+        lease = None
+    return lease, timeout_seconds or DEFAULT_READINESS_TIMEOUT_SECONDS
+
+
+def writer_ready(name: str, minimum_lease: timedelta | None, deadline_seconds: float) -> Call[models.WriterReadiness]:
+    """The daemon's readiness of this machine to write a database, waited for at most deadline_seconds.
+
+    No minimum lease leaves minimum_lease_millis out, so the daemon's default of 5 seconds applies.
+    """
     query = {"name": name}
-    if after > 0:
-        query["after"] = str(after)
+    if minimum_lease is not None:
+        query["minimum_lease_millis"] = str(round(minimum_lease.total_seconds() * 1000))
+    return Call(
+        "GET", "/v1/databases/check-writer-readiness", query, answer_deadline_seconds=deadline_seconds, decode=model(models.WriterReadiness)
+    )
+
+
+DEFAULT_MINIMUM_LEASE = timedelta(seconds=5)
+"""The daemon's default minimum lease, which the SDK compares the lease left after the round trip with."""
+RAISED_READINESS_CODES = (ErrorCode.INVALID_ARGUMENT, ErrorCode.NOT_FOUND, ErrorCode.CLOSED)
+"""The only errors a writer readiness check raises; every other failure answers unavailable."""
+
+
+def readiness_timed_out() -> LitebackupError:
+    return new_error(ErrorCode.TIMEOUT, "the daemon did not answer within the writer readiness timeout")
+
+
+def unavailable_readiness(name: str, error: LitebackupError) -> models.WriterReadiness:
+    """Not ready, reason unavailable, with the error attached; invalid_argument, not_found, and closed raise instead."""
+    if error.code in RAISED_READINESS_CODES:
+        raise error
+    return models.WriterReadiness(name=name, ready=False, reason=ReadinessReason.UNAVAILABLE, lease_remaining=None, error=error)
+
+
+def readiness_after_round_trip(
+    readiness: models.WriterReadiness, minimum_lease: timedelta | None, round_trip: float
+) -> models.WriterReadiness:
+    """The daemon's answer with the call's own round trip taken from the lease.
+
+    A ready answer is lease_short when no more than minimum_lease (the daemon's default when None)
+    is left, or when the daemon gave no lease at all.
+    """
+    if readiness.lease_remaining is None:
+        if readiness.ready:
+            return dataclasses.replace(readiness, ready=False, reason=ReadinessReason.LEASE_SHORT)
+        return readiness
+    remaining = readiness.lease_remaining - timedelta(seconds=round_trip)
+    if readiness.ready and remaining <= (minimum_lease or DEFAULT_MINIMUM_LEASE):
+        return dataclasses.replace(readiness, ready=False, reason=ReadinessReason.LEASE_SHORT, lease_remaining=remaining)
+    return dataclasses.replace(readiness, lease_remaining=remaining)
+
+
+def versions_page(name: str, *, cursor: str | None = None, limit: int | None = None) -> Call[models.Page[models.RestorableVersion]]:
+    query = {"name": name}
+    if cursor:
+        query["cursor"] = cursor
     if limit is not None:
         query["limit"] = str(limit)
-    return Call("GET", "/v1/databases/versions", query, decode=model(models.VersionList))
+    return Call("GET", "/v1/databases/list-versions", query, decode=list_page("versions", models.RestorableVersion))
+
+
+def check_versions_limit(limit: int | None) -> None:
+    """Checks a versions iteration's total limit: None, or a whole number not below zero."""
+    if limit is not None and (isinstance(limit, bool) or not isinstance(limit, int) or limit < 0):
+        raise invalid_argument("a versions limit must be a whole number, at least 0")
+
+
+def versions_page_limit(limit: int | None, yielded: int) -> int | None:
+    """The limit of the next page of a versions iteration: what remains of ``limit``, at most a page of 1000."""
+    return None if limit is None else min(limit - yielded, LIST_PAGE_LIMIT)
 
 
 def restore(
@@ -319,15 +477,15 @@ def acquire(
     name: str,
     *,
     path: PathSource | None = None,
-    maintenance: bool = False,
+    require_existing: bool = False,
+    discard_local: bool = False,
     offload_on_release: bool = False,
-    offload_durability: Durability = "server",
+    offload_durability: Durability | str = Durability.SERVER,
+    maintenance: bool = False,
     machine_label: str | None = None,
     timeout: Duration | None = None,
     lock_timeout: Duration | None = None,
     umask: int | None = None,
-    discard_local: bool = False,
-    existing: bool = False,
 ) -> Call[models.AcquireResult]:
     timeout_seconds = seconds(timeout, "the acquire timeout")
     lock_timeout_seconds = seconds(lock_timeout, "the lock timeout")
@@ -335,10 +493,10 @@ def acquire(
     body = {"name": name} | _body(
         path=absolute_path(path) if path else None,
         maintenance=maintenance,
-        existing=existing,
+        existing=require_existing,
         discard_local=discard_local,
         offload_on_release=offload_on_release,
-        offload_durability=offload_durability_choice(offload_durability),
+        offload_durability=_offload_durability(offload_durability),
         machine_label=machine_label,
         timeout_millis=millis(timeout_seconds),
         lock_timeout_millis=millis(lock_timeout_seconds),
@@ -350,10 +508,11 @@ def acquire(
 
 
 def release(
-    name: str, *, durability: Durability | None = None, offload: bool = False, timeout: Duration | None = None
+    name: str, *, durability: Durability | str | None = None, offload: bool = False, timeout: Duration | None = None
 ) -> Call[models.ReleaseResult]:
+    choice = durability_choice(durability, "a release's durability")
     timeout_seconds = seconds(timeout, "the release timeout")
-    body = {"name": name} | _body(durability=durability, offload=offload, timeout_millis=millis(timeout_seconds))
+    body = {"name": name} | _body(durability=choice, offload=offload, timeout_millis=millis(timeout_seconds))
     return Call("POST", "/v1/databases/release", body=body, timeout_seconds=timeout_seconds, decode=model(models.ReleaseResult))
 
 
@@ -363,10 +522,11 @@ def start_backup(
     name: str | None = None,
     prefix: str | None = None,
     exclude: list[str] | None = None,
-    maximum_local_databases: int | None = None,
-    offload_durability: Durability = "server",
-    offload_rollback_journal: bool = False,
     latency: Duration | None = None,
+    offload_durability: Durability | str = Durability.SERVER,
+    watch: WatchMethod | str | None = None,
+    maximum_local_databases: int | None = None,
+    offload_rollback_journal: bool = False,
 ) -> Call[models.BackupRule]:
     if source == "" or source is None:
         raise invalid_argument("backup needs a path")
@@ -378,10 +538,11 @@ def start_backup(
     body = _body(
         path=absolute_path(source),
         name=name,
-        prefix=prefix,
+        name_prefix=prefix,
         exclude=exclude or None,
+        watch=_closed_choice(watch, WatchMethod, "watch"),
         maximum_local_databases=maximum_local_databases or None,
-        offload_durability=offload_durability_choice(offload_durability),
+        offload_durability=_offload_durability(offload_durability),
         offload_rollback_journal=offload_rollback_journal,
         latency_millis=millis(latency_seconds),
     )
@@ -404,54 +565,77 @@ LIST_PAGE_LIMIT = 1000
 """The page size of the list calls that read every page: the most a page holds."""
 
 
-def rules_page(*, cursor: str | None = None) -> Call[models.BackupList]:
-    return Call("GET", "/v1/backup-rules/list", _page_query(cursor, LIST_PAGE_LIMIT), decode=model(models.BackupList))
+def rules_page(*, cursor: str | None = None, limit: int = LIST_PAGE_LIMIT) -> Call[models.Page[models.BackupRule]]:
+    return Call("GET", "/v1/backup-rules/list", _page_query(cursor, limit), decode=list_page("rules", models.BackupRule))
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class ReplicaResult:
+    """A replica start's answer: a replica or a prefix replica."""
+
+    database: models.DatabaseStatus | None
+    prefix_replica: models.PrefixReplica | None
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class ReplicaPage:
+    """A page of the replica list."""
+
+    prefixes: list[models.PrefixReplica]
+    replicas: list[models.DatabaseStatus]
+    next_cursor: str | None
 
 
 def start_replica(
-    name: str, *, path: PathSource | None = None, write_protection: WriteProtection | None = None, timeout: Duration | None = None
+    name: str, *, path: PathSource | None = None, write_protection: WriteProtection | str | None = None, timeout: Duration | None = None
 ) -> Call[models.DatabaseStatus]:
     timeout_seconds = seconds(timeout, "the replica timeout")
     body = _body(
-        name=name, path=absolute_path(path) if path else None, write_protection=write_protection, timeout_millis=millis(timeout_seconds)
+        name=name,
+        path=absolute_path(path) if path else None,
+        write_protection=_closed_choice(write_protection, WriteProtection, "write protection"),
+        timeout_millis=millis(timeout_seconds),
     )
 
     def replica(value: Any) -> models.DatabaseStatus:
-        started = _decode.decode(models.ReplicaResult, value)
+        started = _decode.decode(ReplicaResult, value)
         if started.database is None:
-            raise LitebackupError(ErrorCode.INVALID_RESPONSE, "the daemon did not return the replica", 200)
+            raise LitebackupError(ErrorCode.INVALID_RESPONSE, "the daemon did not return the replica", status=200)
         return started.database
 
     return Call("POST", "/v1/replicas/start", body=body, timeout_seconds=timeout_seconds, decode=replica)
 
 
 def start_prefix_replica(
-    prefix: str, *, directory: PathSource | None, write_protection: WriteProtection | None = None
+    prefix: str, *, directory: PathSource | None, write_protection: WriteProtection | str | None = None
 ) -> Call[models.PrefixReplica]:
     if not directory:
         raise invalid_argument("replicating a prefix needs a directory")
-    body = _body(prefix=prefix, directory=absolute_path(directory), write_protection=write_protection)
-    body["prefix"] = prefix
+    body = _body(
+        name_prefix=prefix,
+        directory=absolute_path(directory),
+        write_protection=_closed_choice(write_protection, WriteProtection, "write protection"),
+    )
+    body["name_prefix"] = prefix
 
     def prefix_replica(value: Any) -> models.PrefixReplica:
-        started = _decode.decode(models.ReplicaResult, value)
+        started = _decode.decode(ReplicaResult, value)
         if started.prefix_replica is None:
-            raise LitebackupError(ErrorCode.INVALID_RESPONSE, "the daemon did not return the prefix replica", 200)
+            raise LitebackupError(ErrorCode.INVALID_RESPONSE, "the daemon did not return the prefix replica", status=200)
         return started.prefix_replica
 
     return Call("POST", "/v1/replicas/start", body=body, decode=prefix_replica)
 
 
-def replicas_page(*, cursor: str | None = None) -> Call[models.ReplicaList]:
-    return Call("GET", "/v1/replicas/list", _page_query(cursor, LIST_PAGE_LIMIT), decode=model(models.ReplicaList))
+def replicas_page(*, cursor: str | None = None) -> Call[ReplicaPage]:
+    return Call("GET", "/v1/replicas/list", _page_query(cursor, LIST_PAGE_LIMIT), decode=model(ReplicaPage))
 
 
-def joined_replicas(pages: list[models.ReplicaList]) -> models.ReplicaList:
+def joined_replicas(pages: list[ReplicaPage]) -> models.ReplicaList:
     """Every page of a replica list as one list."""
     return models.ReplicaList(
         prefixes=[prefix for page in pages for prefix in page.prefixes],
         replicas=[replica for page in pages for replica in page.replicas],
-        next_cursor=None,
     )
 
 
@@ -462,47 +646,102 @@ def stop_replica(name: str) -> Call[None]:
 def stop_prefix_replica(prefix: str, *, directory: PathSource | None) -> Call[None]:
     if not directory:
         raise invalid_argument("stopping a prefix replica needs a directory")
-    return Call("POST", "/v1/replicas/stop", body={"prefix": prefix, "directory": absolute_path(directory)}, decode=nothing)
+    body = {"name_prefix": prefix, "directory": absolute_path(directory)}
+    return Call("POST", "/v1/replicas/stop", body=body, decode=nothing)
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class EventList:
+    """A page of events as the daemon answers it: next_event_id is the after_event_id a watch continues from."""
+
+    events: list[models.Event]
+    next_event_id: int
+
+
+# The largest event position the daemon keeps: its event IDs are signed 64-bit.
+MAXIMUM_EVENT_ID = 2**63 - 1
+MAXIMUM_EVENT_ID_DIGITS = len(str(MAXIMUM_EVENT_ID))
+
+
+def event_cursor(cursor: str) -> int:
+    """An events page cursor as the event ID to read after: the decimal digits of 0 to 2**63 - 1, with no sign or leading zero.
+
+    It is opaque to callers; anything else is invalid_argument. Its length is checked before
+    int(), which refuses text past Python's integer conversion limit with a bare ValueError.
+    """
+    decimal = len(cursor) <= MAXIMUM_EVENT_ID_DIGITS and re.fullmatch(r"0|[1-9][0-9]*", cursor)
+    if not decimal or int(cursor) > MAXIMUM_EVENT_ID:
+        raise invalid_argument("an events cursor is the next_cursor of an earlier page")
+    return int(cursor)
 
 
 def events_page(
-    *, after: int = 0, cursor: str | None = None, wait: Duration | None = None, limit: int | None = None
-) -> Call[models.EventList]:
+    *, after: int | None = None, cursor: str | None = None, wait: Duration | None = None, limit: int | None = None
+) -> Call[EventList]:
+    """A page of events after an event ID or a cursor, not both."""
+    if after is not None and cursor:
+        raise invalid_argument("events.page takes after or cursor, not both")
+    after_event_id = event_cursor(cursor) if cursor else after
     wait_seconds = seconds(wait, "the event wait")
     query: dict[str, str] = {}
-    if after:
-        query["after"] = str(after)
-    if cursor:
-        query["cursor"] = cursor
-    if wait_seconds:
-        query["wait_millis"] = str(millis(wait_seconds))
+    # A cursor is sent exactly as given, "0" included; an after of 0 is the daemon's default and is left out.
+    if cursor or after_event_id:
+        query["after_event_id"] = str(after_event_id)
+    # A wait that comes to 0 ms, rounded half up, is no wait: wait_millis=0 is never sent.
+    wait_millis = rounded_millis(wait_seconds)
+    if wait_millis:
+        query["wait_millis"] = str(wait_millis)
     if limit:
         query["limit"] = str(limit)
-    return Call("GET", "/v1/events/list", query, timeout_seconds=wait_seconds, decode=model(models.EventList))
+    return Call("GET", "/v1/events/list", query, timeout_seconds=wait_seconds, decode=event_list)
 
 
-def shutdown(
-    *, durability: Literal["none", "server", "cloud"] | None = None, timeout: Duration | None = None
-) -> Call[models.ShutdownResult]:
+def event_list(value: Any) -> EventList:
+    """An event page answer, which must have next_event_id: read as 0, a missing one would follow the log again from its start."""
+    if isinstance(value, dict) and value.get("next_event_id") is None:
+        raise ValueError("the daemon answered an event page without next_event_id")
+    return _decode.decode(EventList, value)
+
+
+def event_page(page: EventList) -> models.Page[models.Event]:
+    """A page of events whose next cursor reads on from the position it read up to, even when it holds no events."""
+    return models.Page(items=page.events, next_cursor=str(page.next_event_id))
+
+
+def event_filter(types: Iterable[EventType | str] | None, name: str | None) -> Callable[[models.Event], bool]:
+    """Whether a watched event is one the caller asked for: of one of types, when given, and of the database name, when given."""
+    wanted = None if types is None else {str(event_type) for event_type in types}
+    if wanted is not None and not wanted:
+        raise invalid_argument("types needs at least one event type, or None for every type")
+
+    def matches(event: models.Event) -> bool:
+        return (wanted is None or event.type in wanted) and (name is None or event.name == name)
+
+    return matches
+
+
+def shutdown(*, durability: Durability | str | None = None, timeout: Duration | None = None) -> Call[models.ShutdownResult]:
+    choice = durability_choice(durability, "a shutdown's durability", none_allowed=True)
     timeout_seconds = seconds(timeout, "the shutdown timeout")
-    body = _body(durability=durability, timeout_millis=millis(timeout_seconds))
-    return Call("POST", "/v1/session/shutdown", body=body, timeout_seconds=timeout_seconds, decode=model(models.ShutdownResult))
+    body = _body(durability=choice, timeout_millis=millis(timeout_seconds))
+    return Call("POST", "/v1/sessions/shutdown", body=body, timeout_seconds=timeout_seconds, decode=model(models.ShutdownResult))
 
 
 def start_failover(
     path: PathSource, *, name: str | None = None, timeout: Duration | None = None, discard_local: bool = False
-) -> Call[models.Failover]:
+) -> Call[models.FailoverStatus]:
     if not path:
         raise invalid_argument("failover needs a path")
     timeout_seconds = seconds(timeout, "the failover timeout")
     body = _body(path=absolute_path(path), name=name, timeout_millis=millis(timeout_seconds), discard_local=discard_local)
-    return Call("POST", "/v1/failovers/start", body=body, timeout_seconds=timeout_seconds, decode=model(models.Failover))
+    return Call("POST", "/v1/failovers/start", body=body, timeout_seconds=timeout_seconds, decode=model(models.FailoverStatus))
 
 
 def is_terminal_watch_error(error: LitebackupError) -> bool:
     """Errors that end an event watch instead of being retried."""
     return error.code in (
         ErrorCode.SDK_UNSUPPORTED,
+        ErrorCode.DAEMON_UNSUPPORTED,
         ErrorCode.CLOSED,
         ErrorCode.CANCELLED,
         ErrorCode.INVALID_ARGUMENT,

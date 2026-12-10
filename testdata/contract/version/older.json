@@ -1,12 +1,13 @@
 {
-  "description": "The previous daemon release is refused with upgrade instructions.",
-  "client_version": "1.18.0",
+  "description": "The previous release, a 1.x daemon, is refused with fresh-installation and upgrade instructions.",
+  "client_version": "1.22.0",
   "accepted": false,
   "expect": {
     "code": "daemon_unsupported",
     "status": 0,
     "message_contains": [
-      "this SDK needs 1.19.0 or later.",
+      "the litebackup daemon is version 1.22.0, and this SDK needs 2.0.0 or later.",
+      "Litebackup 2.0.0 does not work with 1.x daemons and does not upgrade data written by 1.x, so start a fresh installation.",
       "Upgrade the server and all clients together.",
       "stop the daemon with `litebackup drain"
     ]

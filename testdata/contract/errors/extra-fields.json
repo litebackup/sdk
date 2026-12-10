@@ -1,10 +1,10 @@
 {
   "description": "Fields besides code and message go to attributes under their wire names.",
-  "operation": "rules.list",
+  "operation": "backups.list",
   "response": {
     "status": 409,
     "content_type": "application/json",
-    "body": "{\"code\":\"rule_exists\",\"message\":\"/var/lib/app/main.sqlite already has a backup rule with other settings\",\"rule\":{\"id\":\"01a1-rule\",\"path\":\"/var/lib/app/main.sqlite\",\"name\":\"main.sqlite\",\"prefix\":\"\",\"watch\":\"inotify\",\"maximum_local_databases\":0,\"offload_durability\":\"server\",\"offload_rollback_journal\":false,\"failover\":false}}"
+    "body": "{\"code\":\"rule_exists\",\"message\":\"/var/lib/app/main.sqlite already has a backup rule with other settings\",\"rule\":{\"id\":\"01a1-rule\",\"path\":\"/var/lib/app/main.sqlite\",\"name\":\"main.sqlite\",\"name_prefix\":\"\",\"watch\":\"inotify\",\"maximum_local_databases\":0,\"offload_durability\":\"server\",\"offload_rollback_journal\":false,\"failover\":false}}"
   },
   "expect": {
     "code": "rule_exists",
@@ -17,7 +17,7 @@
         "id": "01a1-rule",
         "path": "/var/lib/app/main.sqlite",
         "name": "main.sqlite",
-        "prefix": "",
+        "name_prefix": "",
         "watch": "inotify",
         "maximum_local_databases": 0,
         "offload_durability": "server",

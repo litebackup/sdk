@@ -12,7 +12,7 @@
 import { requireExistingFile } from "./existing-file.js";
 import { assertDriverSafePath } from "./location.js";
 import type { Adapter } from "./pool.js";
-import { LitebackupError } from "./types.js";
+import { LitebackupError } from "./errors.js";
 
 /** The parts of a better-sqlite3 Database this module uses. */
 export interface BetterSqlite3Database {

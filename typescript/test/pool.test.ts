@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 
-import { ErrorCode, LeaseCleanupError, Litebackup, LitebackupError, type Adapter } from "../src/index.js";
+import { ErrorCode, LeaseCleanupStep, Litebackup, LitebackupError, isCode, type Adapter } from "../src/index.js";
 import { poolTiming } from "../src/pool.js";
 import { FakeDaemon, type FakeRequest } from "./fake.js";
 
@@ -22,7 +22,7 @@ async function leaseDaemon(t: TestContext, status: Record<string, unknown>) {
   daemon.route("POST /v1/databases/acquire", step("acquire", () => ({ database: { ...status, state: "syncing" }, decision: "downloaded" })));
   daemon.route("POST /v1/databases/release", step("release", () => ({ database: status, checkpointed: false, vacuumed: false })));
   daemon.route("POST /v1/databases/sync", step("sync", () => status));
-  daemon.route("GET /v1/databases/status", step("status", () => status));
+  daemon.route("GET /v1/databases/get", step("status", () => status));
   daemon.route("GET /v1/backup-rules/list", step("rules", () => ({ rules: [] })));
   const client = new Litebackup({ socketPath: daemon.socketPath });
   t.after(() => client.close());
@@ -50,7 +50,7 @@ async function leaseDaemon(t: TestContext, status: Record<string, unknown>) {
 function acquiredStatus(path: string): Record<string, unknown> {
   return {
     name: "agents/7.sqlite", path, role: "origin", state: "synced", acquired: true, failover: false, local_changed: false,
-    synced_server: { version: 3 }, synced_cloud: { version: 3 }, journal_mode: "wal", page_count: 2, sync_count: 3, hint_misses: 0,
+    synced_server: { version: 3 }, synced_bucket: { version: 3 }, journal_mode: "wal", page_count: 2, sync_count: 3, hint_misses: 0,
   };
 }
 
@@ -75,7 +75,8 @@ async function eventually(timeoutMillis: number, check: () => boolean, message: 
   }
 }
 
-const isCode = (code: string) => (error: unknown) => error instanceof LitebackupError && error.code === code;
+/** A rejection check for an error with this code. */
+const withCode = (code: string) => (error: unknown) => isCode(error, code);
 
 test("a lease holds its lock and handle between calls, and syncs only with a durability", async (t) => {
   const path = join(await scratchDirectory(t), "7.sqlite");
@@ -91,7 +92,7 @@ test("a lease holds its lock and handle between calls, and syncs only with a dur
   // Each later call asks whether the lock is still this machine's.
   assert.deepEqual(lease.steps, ["acquire", "open", "work", "status", "work", "sync", "status", "work", "close", "release"]);
   assert.equal(lease.daemon.received("/v1/events/list").length, 0);
-  await assert.rejects(pool.lease("agents/7.sqlite", {}, () => {}), isCode(ErrorCode.closed));
+  await assert.rejects(pool.lease("agents/7.sqlite", {}, () => {}), withCode(ErrorCode.closed));
 });
 
 test("calls on one leased name run one at a time", async (t) => {
@@ -118,7 +119,7 @@ test("a lease whose lock was lost or whose copy is conflicted rejects with lock_
     const pool = lease.client.databases.pool({ adapter: lease.adapter() });
     await pool.lease("agents/7.sqlite", { path }, () => {});
     Object.assign(lease.status, lost);
-    await assert.rejects(pool.lease("agents/7.sqlite", { path }, () => assert.fail("the work ran")), isCode(ErrorCode.lockLost));
+    await assert.rejects(pool.lease("agents/7.sqlite", { path }, () => assert.fail("the work ran")), withCode(ErrorCode.lockLost));
     Object.assign(lease.status, { acquired: true, state: "synced" });
     await pool.lease("agents/7.sqlite", { path }, () => {});
     assert.deepEqual(lease.steps, ["acquire", "open", "status", "close", "acquire", "open"], JSON.stringify(lost));
@@ -146,7 +147,7 @@ test("a lease whose release failed after its close reopens the handle at its pat
     lease.steps.push("release");
     return [503, { code: "unavailable", message: "release failed" }];
   });
-  await assert.rejects(pool.release("agents/7.sqlite"), (error: unknown) => error instanceof LeaseCleanupError && error.step === "release");
+  await assert.rejects(pool.release("agents/7.sqlite"), (error: unknown) => isCode(error, ErrorCode.leaseCleanupFailed) && error.leaseCleanup?.step === LeaseCleanupStep.release);
   lease.daemon.route("POST /v1/databases/release", () => {
     lease.steps.push("release");
     return [200, { database: lease.status, checkpointed: false, vacuumed: false }];
@@ -179,7 +180,7 @@ test("close waits for running calls, refuses new ones, and only then closes hand
   const closing = pool.close().then(() => {
     closed = true;
   });
-  await assert.rejects(pool.use("tenants/42.sqlite", () => {}), isCode(ErrorCode.closed));
+  await assert.rejects(pool.use("tenants/42.sqlite", () => {}), withCode(ErrorCode.closed));
   await new Promise((resolve) => setTimeout(resolve, 50));
   assert.equal(closed, false);
   assert.ok(!lease.steps.includes("close"), String(lease.steps));
@@ -199,7 +200,7 @@ test("idleRelease defaults to a minute, and 0 holds the lease", async (t) => {
     const path = join(await scratchDirectory(t), "7.sqlite");
     const lease = await leaseDaemon(t, acquiredStatus(path));
     const pool = lease.client.databases.pool({ adapter: lease.adapter(), idleRelease });
-    await pool.lease("agents/7.sqlite", { path, durability: "cloud" }, () => {});
+    await pool.lease("agents/7.sqlite", { path, durability: "bucket" }, () => {});
     await new Promise((resolve) => setTimeout(resolve, 100));
     assert.ok(!lease.steps.includes("release"), "released before a minute passed");
     // A minute later by the clock the pool reads.
@@ -213,7 +214,7 @@ test("idleRelease defaults to a minute, and 0 holds the lease", async (t) => {
     assert.equal(lease.steps.includes("release"), released, `idleRelease ${idleRelease}: ${lease.steps}`);
     if (released) {
       assert.deepEqual(lease.steps.slice(-2), ["close", "release"]);
-      assert.equal(lease.daemon.received("/v1/databases/release")[0]!.body!.durability, "cloud");
+      assert.equal(lease.daemon.received("/v1/databases/release")[0]!.body!.durability, "bucket");
     }
     await pool.close();
   }
@@ -231,7 +232,7 @@ test("the release gets what closing left of the cleanup timeout", async (t) => {
   assert.ok(timeout >= 1000 && timeout <= 1600, `release timeout ${timeout} ms, want what the 500 ms close left of 2 s`);
 });
 
-test("pool.release ends a lease, and a failed close is a close LeaseCleanupError that holds it", async (t) => {
+test("pool.release ends a lease, and a failed close is a close lease cleanup that holds it", async (t) => {
   const path = join(await scratchDirectory(t), "7.sqlite");
   const lease = await leaseDaemon(t, acquiredStatus(path));
   let closeFails = true;
@@ -243,10 +244,10 @@ test("pool.release ends a lease, and a failed close is a close LeaseCleanupError
     },
   };
   const pool = lease.client.databases.pool({ adapter });
-  await assert.rejects(pool.release("agents/7.sqlite"), isCode(ErrorCode.invalidArgument));
+  await assert.rejects(pool.release("agents/7.sqlite"), withCode(ErrorCode.invalidArgument));
   await pool.lease("agents/7.sqlite", { path, offload: true }, () => {});
   await assert.rejects(pool.release("agents/7.sqlite"), (error: unknown) =>
-    error instanceof LeaseCleanupError && error.step === "close" && error.code === ErrorCode.leaseCleanupFailed && error.cause === closeError);
+    isCode(error, ErrorCode.leaseCleanupFailed) && error.leaseCleanup?.step === LeaseCleanupStep.close && error.cause === closeError);
   assert.equal(lease.daemon.received("/v1/databases/release").length, 0);
   closeFails = false;
   await pool.release("agents/7.sqlite");
@@ -263,12 +264,12 @@ test("idleRelease releases an unused lease, and a failed release goes to onRelea
   const path = join(await scratchDirectory(t), "7.sqlite");
   const lease = await leaseDaemon(t, acquiredStatus(path));
   lease.daemon.route("POST /v1/databases/release", () => [503, { code: "unavailable", message: "release failed" }]);
-  const reported: LeaseCleanupError[] = [];
+  const reported: LitebackupError[] = [];
   const pool = lease.client.databases.pool({ adapter: lease.adapter(), idleRelease: 50, onReleaseError: (error) => reported.push(error) });
   await pool.lease("agents/7.sqlite", { path }, () => {});
   await eventually(5000, () => reported.length > 0, () => "no failed release was reported");
-  assert.equal(reported[0]!.step, "release");
-  assert.equal(reported[0]!.attributes.durability, "server");
+  assert.equal(reported[0]!.leaseCleanup?.step, "release");
+  assert.equal(reported[0]!.leaseCleanup?.durability, "server");
   lease.daemon.route("POST /v1/databases/release", () => [200, { database: lease.status, checkpointed: false, vacuumed: false }]);
   await pool.close();
 });
@@ -285,7 +286,7 @@ test("a lease whose directory cannot be created is invalid_argument with the cau
   ]) {
     await assert.rejects(
       pool.lease("app.db", { path }, () => assert.fail("ran")),
-      (error: unknown) => isCode(ErrorCode.invalidArgument)(error) && ((error as Error).cause as NodeJS.ErrnoException)?.code === code,
+      (error: unknown) => withCode(ErrorCode.invalidArgument)(error) && ((error as Error).cause as NodeJS.ErrnoException)?.code === code,
     );
   }
   assert.equal(lease.daemon.received("/v1/databases/acquire").length, 0);
@@ -294,11 +295,11 @@ test("a lease whose directory cannot be created is invalid_argument with the cau
 
 test("a pool refuses a cleanup timeout of zero, a missing adapter, and a lease durability of none", async (t) => {
   const lease = await leaseDaemon(t, acquiredStatus("/var/lib/app/7.sqlite"));
-  assert.throws(() => lease.client.databases.pool({ adapter: lease.adapter(), cleanupTimeout: 0 }), isCode(ErrorCode.invalidArgument));
-  assert.throws(() => lease.client.databases.pool({} as never), isCode(ErrorCode.invalidArgument));
+  assert.throws(() => lease.client.databases.pool({ adapter: lease.adapter(), cleanupTimeout: 0 }), withCode(ErrorCode.invalidArgument));
+  assert.throws(() => lease.client.databases.pool({} as never), withCode(ErrorCode.invalidArgument));
   const pool = lease.client.databases.pool({ adapter: lease.adapter() });
-  await assert.rejects(pool.lease("agents/7.sqlite", { durability: "none" as "server" }, () => {}), isCode(ErrorCode.invalidArgument));
-  await assert.rejects(pool.lease("", {}, () => {}), isCode(ErrorCode.invalidArgument));
+  await assert.rejects(pool.lease("agents/7.sqlite", { durability: "none" as "server" }, () => {}), withCode(ErrorCode.invalidArgument));
+  await assert.rejects(pool.lease("", {}, () => {}), withCode(ErrorCode.invalidArgument));
   assert.deepEqual(lease.steps, []);
   await pool.close();
 });
@@ -316,9 +317,9 @@ for (const databaseState of ["offloaded", "offloading"]) {
     assert.equal(calls, 4);
     assert.equal(lease.steps.filter((step) => step === "open").length, 1, String(lease.steps));
     assert.equal(lease.steps.filter((step) => step === "acquire").length, 1, String(lease.steps));
-    await assert.rejects(pool.lease("tenants/42.sqlite", {}, () => {}), isCode(ErrorCode.invalidArgument));
+    await assert.rejects(pool.lease("tenants/42.sqlite", {}, () => {}), withCode(ErrorCode.invalidArgument));
     Object.assign(lease.status, { name: "agents/7.sqlite", acquired: true, backup_rule_id: undefined });
-    await assert.rejects(pool.use("agents/7.sqlite", () => {}), isCode(ErrorCode.invalidArgument));
+    await assert.rejects(pool.use("agents/7.sqlite", () => {}), withCode(ErrorCode.invalidArgument));
     await pool.close();
     assert.equal(lease.steps.filter((step) => step === "close").length, 1);
     assert.equal(lease.daemon.received("/v1/databases/release").length, 0);
@@ -424,12 +425,12 @@ test("a failed close after the last use goes to onReleaseError and holds the han
       if (closeFails) throw new Error("a statement is still running");
     },
   };
-  const reported: LeaseCleanupError[] = [];
+  const reported: LitebackupError[] = [];
   const pool = lease.client.databases.pool({ adapter, onReleaseError: (error) => reported.push(error) });
   await pool.use("tenants/42.sqlite", () => {});
   await eventually(2000, () => reported.length > 0, () => "the failed close was not reported");
-  assert.equal(reported[0]!.step, "close");
-  assert.equal(reported[0]!.attributes.acquired, false);
+  assert.equal(reported[0]!.leaseCleanup?.step, "close");
+  assert.equal(reported[0]!.leaseCleanup?.acquired, false);
   closeFails = false;
   await pool.close();
   assert.deepEqual(lease.steps.filter((step) => step === "open" || step === "close"), ["open", "close", "close"]);

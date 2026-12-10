@@ -24,9 +24,6 @@ const (
 	// before the pool releases it, when PoolArgs.IdleRelease is 0, so another
 	// machine's lease with a LockTimeout gets it.
 	DefaultIdleRelease = time.Minute
-	// cloudDurabilityPoll is how often a lease with cloud durability asks
-	// whether the bucket holds its version yet.
-	cloudDurabilityPoll = time.Second
 )
 
 // poolCheckInterval is how often a pool looks for idle databases; tests
@@ -51,20 +48,22 @@ const (
 	LeaseCleanupStepRelease LeaseCleanupStep = "release"
 )
 
-// LeaseCleanupError is a failed release of a leased database. It unwraps to
-// an *Error with CodeLeaseCleanupFailed, whose Err is the cause.
-type LeaseCleanupError struct {
+// LeaseCleanup is the failed close or release of a leased database that a
+// lease_cleanup_failed *Error carries in its LeaseCleanup field.
+type LeaseCleanup struct {
 	// Name is the database.
 	Name string
+	// Path is the database's local file.
+	Path string
 	// Step is the step that failed.
 	Step LeaseCleanupStep
-	// Err is the lease_cleanup_failed *Error.
-	Err *Error
+	// Acquired is set for LeaseCleanupStepClose: the database was not
+	// released and stays acquired by this machine.
+	Acquired bool
+	// Durability is what the failed release waited for, for
+	// LeaseCleanupStepRelease.
+	Durability Durability
 }
-
-func (e *LeaseCleanupError) Error() string { return e.Err.Error() }
-
-func (e *LeaseCleanupError) Unwrap() error { return e.Err }
 
 // PoolArgs configures NewPool.
 type PoolArgs[DB any] struct {
@@ -90,7 +89,7 @@ type PoolArgs[DB any] struct {
 	MachineLabel string
 	// OnReleaseError is called, on a goroutine of its own, with each failure
 	// of a close or release the pool ran on its own: an idle close of a
-	// rule's database, or an IdleRelease (a *LeaseCleanupError). The database
+	// rule's database, or an IdleRelease (a lease_cleanup_failed *Error). The database
 	// stays as it was, and the pool tries again at its next check and on
 	// Close. A callback may call Close; it does not wait for itself.
 	OnReleaseError func(err error)
@@ -103,11 +102,12 @@ type LeaseArgs struct {
 	// nor this machine has becomes a new one. The path this machine already
 	// uses when empty.
 	Path string
-	// RequireExisting skips creating Path and acquires with Existing, so a
-	// database neither the server nor this machine has fails with not_found.
+	// RequireExisting skips creating Path and acquires with
+	// AcquireArgs.RequireExisting, so a database neither the server nor this
+	// machine has fails with not_found.
 	RequireExisting bool
 	// Durability makes the call return only once the server, or the bucket
-	// with DurabilityCloud, holds the version its work committed, without
+	// with DurabilityBucket, holds the version its work committed, without
 	// releasing. Empty returns once the work returns and syncs in the
 	// background. The release that ends the lease waits for the same
 	// durability, the server when empty.
@@ -119,8 +119,8 @@ type LeaseArgs struct {
 	// holds the write lock, trying again until that machine releases it; 0
 	// fails at once with lock_unavailable.
 	LockTimeout time.Duration
-	// AcquireTimeout bounds downloading the head.
-	AcquireTimeout time.Duration
+	// Timeout bounds downloading the head.
+	Timeout time.Duration
 	// Maintenance checkpoints on release and VACUUMs past the freelist
 	// threshold.
 	Maintenance bool
@@ -260,11 +260,11 @@ func (p *Pool[DB]) Use(
 // first, and tries once more when the copy was offloaded between the two.
 func (p *Pool[DB]) openRuleDatabase(ctx context.Context, entry *poolEntry[DB]) error {
 	for attempt := 0; ; attempt++ {
-		database, err := p.client.Database(ctx, entry.name)
+		database, err := p.client.Databases.Get(ctx, entry.name)
 		if err != nil {
 			return err
 		}
-		if database.Role != DatabaseStatusRoleOrigin || database.Acquired || database.Failover ||
+		if database.Role != RoleOrigin || database.Acquired || database.Failover ||
 			database.BackupRuleID == nil {
 			return invalidArgument(fmt.Sprintf(
 				"%s is not a backup rule's database on this machine; use "+
@@ -272,9 +272,8 @@ func (p *Pool[DB]) openRuleDatabase(ctx context.Context, entry *poolEntry[DB]) e
 				entry.name,
 			))
 		}
-		if database.State == DatabaseStatusStateOffloaded ||
-			database.State == DatabaseStatusStateOffloading {
-			if _, err := p.client.Acquire(ctx, entry.name, nil); err != nil {
+		if database.State == StateOffloaded || database.State == StateOffloading {
+			if _, err := p.client.Databases.Acquire(ctx, entry.name, nil); err != nil {
 				return err
 			}
 		}
@@ -310,9 +309,12 @@ func (p *Pool[DB]) backupRule(ctx context.Context, ruleID string) (BackupRule, e
 	rule, known := p.rules[ruleID]
 	p.mutex.Unlock()
 	if !known {
-		rules, err := p.client.BackupRules(ctx)
-		if err != nil {
-			return BackupRule{}, err
+		var rules []BackupRule
+		for listed, err := range p.client.Backups.List(ctx) {
+			if err != nil {
+				return BackupRule{}, err
+			}
+			rules = append(rules, listed)
 		}
 		p.mutex.Lock()
 		for _, listed := range rules {
@@ -386,10 +388,11 @@ func (p *Pool[DB]) Lease(
 	if work == nil {
 		return invalidArgument("Lease needs a function to run")
 	}
-	if args.Durability != "" && !args.Durability.Valid() {
-		return invalidArgument("a lease's durability must be server or cloud")
+	if args.Durability != "" && args.Durability != DurabilityServer &&
+		args.Durability != DurabilityBucket {
+		return invalidArgument("a lease's durability must be server or bucket")
 	}
-	if args.LockTimeout < 0 || args.AcquireTimeout < 0 {
+	if args.LockTimeout < 0 || args.Timeout < 0 {
 		return invalidArgument("a lease's lock timeout and acquire timeout must not be negative")
 	}
 	if ctx.Err() != nil {
@@ -446,11 +449,11 @@ func (p *Pool[DB]) Lease(
 // A lost lock drops the lease and fails with lock_lost. The caller holds
 // entry.turn.
 func (p *Pool[DB]) requireLease(ctx context.Context, entry *poolEntry[DB]) error {
-	database, err := p.client.Database(ctx, entry.name)
+	database, err := p.client.Databases.Get(ctx, entry.name)
 	if err != nil {
 		return err
 	}
-	if !database.Acquired || database.State == DatabaseStatusStateConflicted {
+	if !database.Acquired || database.State == StateConflicted {
 		p.dropLostLease(entry)
 		return &Error{
 			Code: CodeLockLost,
@@ -500,13 +503,13 @@ func (p *Pool[DB]) acquireLease(ctx context.Context, entry *poolEntry[DB], args 
 			return err
 		}
 	}
-	acquired, err := p.client.Acquire(ctx, entry.name, &AcquireArgs{
-		Path:         args.Path,
-		Maintenance:  args.Maintenance,
-		MachineLabel: p.settings.MachineLabel,
-		Timeout:      args.AcquireTimeout,
-		LockTimeout:  args.LockTimeout,
-		Existing:     args.RequireExisting,
+	acquired, err := p.client.Databases.Acquire(ctx, entry.name, &AcquireArgs{
+		Path:            args.Path,
+		Maintenance:     args.Maintenance,
+		MachineLabel:    p.settings.MachineLabel,
+		Timeout:         args.Timeout,
+		LockTimeout:     args.LockTimeout,
+		RequireExisting: args.RequireExisting,
 	})
 	if err != nil {
 		return err
@@ -531,40 +534,16 @@ func (p *Pool[DB]) acquireLease(ctx context.Context, entry *poolEntry[DB], args 
 }
 
 // waitDurable syncs the database now and returns once the server, or the
-// bucket with DurabilityCloud, holds the version the sync reached.
+// bucket with DurabilityBucket, holds the version the sync reached.
 func (p *Pool[DB]) waitDurable(ctx context.Context, name string, durability Durability) error {
-	database, err := p.client.Sync(ctx, name)
-	if err != nil {
-		return err
-	}
-	if durability != DurabilityCloud {
-		return nil
-	}
-	target := database.SyncedServer.Version
-	for database.SyncedCloud.Version < target {
-		timer := time.NewTimer(cloudDurabilityPoll)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return &Error{
-				Code:    CodeCancelled,
-				Message: "the lease was cancelled while it waited for the bucket",
-				Err:     ctx.Err(),
-			}
-		case <-timer.C:
-		}
-		database, err = p.client.Database(ctx, name)
-		if err != nil {
-			return err
-		}
-	}
-	return nil
+	_, err := p.client.Databases.Sync(ctx, name, &SyncArgs{Durability: durability})
+	return err
 }
 
 // Release ends the lease of a database: it closes the handle and releases the
 // write lock once the final version reaches the lease's durability, after a
-// running call returns. It fails with a *LeaseCleanupError when closing or
-// releasing fails, and with invalid_argument for a database the pool does not
+// running call returns. It fails with a lease_cleanup_failed *Error when closing
+// or releasing fails, and with invalid_argument for a database the pool does not
 // lease.
 func (p *Pool[DB]) Release(ctx context.Context, name string) error {
 	p.mutex.Lock()
@@ -589,25 +568,24 @@ func (p *Pool[DB]) releaseLease(ctx context.Context, entry *poolEntry[DB]) error
 	defer cancel()
 	if entry.opened {
 		if err := p.settings.Adapter.Close(cleanupContext, entry.db); err != nil {
-			return &LeaseCleanupError{
-				Name: entry.name, Step: LeaseCleanupStepClose, Err: &Error{
-					Code: CodeLeaseCleanupFailed,
-					Message: fmt.Sprintf(
-						"closing %s failed, so it was not released and stays "+
-							"acquired by this machine: %v. Close every connection to "+
-							"%s, then call Release again",
-						entry.name,
-						err,
-						entry.path,
-					),
-					Attributes: map[string]any{
-						"step":     string(LeaseCleanupStepClose),
-						"name":     entry.name,
-						"path":     entry.path,
-						"acquired": true,
-					},
-					Err: err,
-				}}
+			return &Error{
+				Code: CodeLeaseCleanupFailed,
+				Message: fmt.Sprintf(
+					"closing %s failed, so it was not released and stays "+
+						"acquired by this machine: %v. Close every connection to "+
+						"%s, then call Release again",
+					entry.name,
+					err,
+					entry.path,
+				),
+				Err: err,
+				LeaseCleanup: &LeaseCleanup{
+					Name:     entry.name,
+					Path:     entry.path,
+					Step:     LeaseCleanupStepClose,
+					Acquired: true,
+				},
+			}
 		}
 		var closedDB DB
 		entry.db, entry.opened = closedDB, false
@@ -622,31 +600,30 @@ func (p *Pool[DB]) releaseLease(ctx context.Context, entry *poolEntry[DB]) error
 		timeout+deadlineGrace,
 	)
 	defer cancelRelease()
-	_, err := p.client.Release(releaseContext, entry.name, &ReleaseArgs{
+	_, err := p.client.Databases.Release(releaseContext, entry.name, &ReleaseArgs{
 		Durability: durability,
 		Offload:    entry.leaseArgs.Offload && !entry.lastCallFailed,
 		Timeout:    timeout,
 	})
 	if err != nil {
-		return &LeaseCleanupError{
-			Name: entry.name, Step: LeaseCleanupStepRelease, Err: &Error{
-				Code: CodeLeaseCleanupFailed,
-				Message: fmt.Sprintf(
-					"releasing %s failed: %v. Its file at %s is intact and "+
-						"this machine may still hold its write lock; call Release "+
-						"again",
-					entry.name,
-					err,
-					entry.path,
-				),
-				Attributes: map[string]any{
-					"step":       string(LeaseCleanupStepRelease),
-					"name":       entry.name,
-					"path":       entry.path,
-					"durability": string(durability),
-				},
-				Err: err,
-			}}
+		return &Error{
+			Code: CodeLeaseCleanupFailed,
+			Message: fmt.Sprintf(
+				"releasing %s failed: %v. Its file at %s is intact and "+
+					"this machine may still hold its write lock; call Release "+
+					"again",
+				entry.name,
+				err,
+				entry.path,
+			),
+			Err: err,
+			LeaseCleanup: &LeaseCleanup{
+				Name:       entry.name,
+				Path:       entry.path,
+				Step:       LeaseCleanupStepRelease,
+				Durability: durability,
+			},
+		}
 	}
 	entry.leased = false
 	p.mutex.Lock()
@@ -676,7 +653,8 @@ func (p *Pool[DB]) dropLostLease(entry *poolEntry[DB]) {
 
 // Close refuses new calls, waits for running ones, then releases every
 // leased database and closes every open one. It returns every failure
-// joined; a *LeaseCleanupError names a database that stays acquired. Never
+// joined; a lease_cleanup_failed *Error's LeaseCleanup names a database
+// that stays acquired. Never
 // call it from inside a Use or Lease call. A release-error callback may
 // close the pool; only calls from outside callbacks wait for all callbacks.
 // Every Close returns the same shutdown result, including concurrent calls.

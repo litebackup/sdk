@@ -1,0 +1,30 @@
+{
+  "description": "The daemon answered ready with 5200 ms left, but the answer took 300 ms to arrive, so less than the 5 s minimum is left: lease_short.",
+  "operation": "databases.writer_ready",
+  "args": {
+    "name": "main.sqlite"
+  },
+  "request": {
+    "method": "GET",
+    "path": "/v1/databases/check-writer-readiness",
+    "query": {
+      "name": "main.sqlite"
+    }
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "name": "main.sqlite",
+      "ready": true,
+      "reason": null,
+      "lease_remaining_millis": 5200
+    },
+    "delay": "300ms"
+  },
+  "expect": {
+    "ready": false,
+    "reason": "lease_short",
+    "lease_remaining_maximum": "4900ms",
+    "error": false
+  }
+}

@@ -3,7 +3,7 @@
   "operation": "databases.versions",
   "args": {
     "name": "main.sqlite",
-    "after": 10,
+    "cursor": "WyJhc2NlbmRpbmciLDEwXQ",
     "limit": 3
   },
   "item_key": "version",
@@ -11,10 +11,10 @@
     {
       "request": {
         "method": "GET",
-        "path": "/v1/databases/versions",
+        "path": "/v1/databases/list-versions",
         "query": {
           "name": "main.sqlite",
-          "after": "10",
+          "cursor": "WyJhc2NlbmRpbmciLDEwXQ",
           "limit": "3"
         }
       },
@@ -33,17 +33,17 @@
               "time": "2026-11-15T09:12:00Z"
             }
           ],
-          "next": 12
+          "next_cursor": "WyJhc2NlbmRpbmciLDEyXQ"
         }
       }
     },
     {
       "request": {
         "method": "GET",
-        "path": "/v1/databases/versions",
+        "path": "/v1/databases/list-versions",
         "query": {
           "name": "main.sqlite",
-          "after": "12",
+          "cursor": "WyJhc2NlbmRpbmciLDEyXQ",
           "limit": "1"
         }
       },
@@ -57,7 +57,7 @@
               "time": "2026-11-15T09:13:00Z"
             }
           ],
-          "next": 13
+          "next_cursor": "WyJhc2NlbmRpbmciLDEzXQ"
         }
       }
     }

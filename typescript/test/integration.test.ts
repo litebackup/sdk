@@ -10,7 +10,8 @@ import { test, type TestContext } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 
-import { ErrorCode, LeaseCleanupError, Litebackup, LitebackupError, sessionSocket, type Adapter } from "../src/index.js";
+import { ErrorCode, LeaseCleanupStep, Litebackup, LitebackupError, isCode, type Adapter, type Role } from "../src/index.js";
+import { sessionSocket } from "../src/paths.js";
 
 import { SessionCleanup } from "./support/session-cleanup.js";
 
@@ -121,7 +122,7 @@ class DevelopmentServer {
     const log = openSync(join(directory, "server.log"), "a");
     const cleanup = new SessionCleanup();
     cleanup.register({ arguments: [binary!, "server", "run", "--development", "--data-directory", data] });
-    const child = spawn(binary!, ["server", "run", "--development", "--data-directory", data, "--listen-address", address, "--archive-delay", "1s", "--backup-latency", "100ms", "--session-lease", "3s", "--session-heartbeat", "1s", "--health-address", "127.0.0.1:0"], { stdio: ["ignore", log, log] });
+    const child = spawn(binary!, ["server", "run", "--development", "--data-directory", data, "--listen-address", address, "--archive-delay", "1s", "--backup-latency", "100ms", "--lease-duration", "3s", "--lease-renewal-interval", "1s", "--health-address", "127.0.0.1:0"], { stdio: ["ignore", log, log] });
     closeSync(log);
     const server = new DevelopmentServer(tag, directory, data, address, child, t.signal, cleanup);
     const saved = { ...process.env };
@@ -153,8 +154,9 @@ class DevelopmentServer {
       }
     });
     await eventually(30_000, () => server.joinToken("probe"));
-    await server.admin("bucket", "create", "--provider", "s3", "--endpoint", `file://${join(directory, "bucket")}`, "--bucket", "bucket", "--name", "local");
-    await server.admin("setup", "complete", "key_backup");
+    mkdirSync(join(directory, "bucket"));
+    await server.admin("bucket", "create", "--provider", "local", "--bucket-directory", join(directory, "bucket"), "--name", "local");
+    await server.admin("setup", "complete", "recovery_key_backup");
     await server.admin("setup", "complete", "backups");
     return server;
   }
@@ -230,7 +232,7 @@ test("backs up, names, replicates, restores, acquires, and releases", { skip, ti
   const web1 = await server.connect("web-1");
   const web2 = await server.connect("web-2");
   const reader = await server.connect("reader");
-  assert.ok(web1.clientVersion, "the daemon did not report its version");
+  assert.ok(web1.daemonVersion, "the daemon did not report its version");
 
   // Backups and name collisions.
   const mainPath = server.path("web-1", "main.db");
@@ -244,25 +246,25 @@ test("backs up, names, replicates, restores, acquires, and releases", { skip, ti
   const prefixed = await web2.backups.start(web2Path, { prefix: "web-2/" });
   await web2.databases.sync(prefixed.name);
   assert.equal(prefixed.name, "web-2/main.db");
-  assert.deepEqual((await web2.rules.list()).map((listed) => listed.id), [prefixed.id]);
+  assert.deepEqual((await readAll(web2.backups.list())).map((listed) => listed.id), [prefixed.id]);
 
   // Versions and restore.
   addItems(mainPath, 5);
   await web1.databases.sync(main.name);
-  const listed = await web1.databases.versions("main.db");
+  const listed = await readAll(web1.databases.versions("main.db"));
   assert.ok(listed.length >= 2, `versions: ${JSON.stringify(listed)}`);
   const restoredPath = server.path("restored", "main.db");
-  const restored = await web2.databases.restore("main.db", { path: restoredPath, version: listed[0]!.version });
+  const restored = await web2.databases.restore("main.db", restoredPath, { version: listed[0]!.version });
   assert.equal(restored.version, listed[0]!.version);
   assert.equal(countItems(restoredPath), 10);
-  await assert.rejects(web2.databases.restore("main.db", { path: restoredPath }), (error: unknown) => error instanceof LitebackupError && error.code === ErrorCode.fileExists);
+  await assert.rejects(web2.databases.restore("main.db", restoredPath), (error: unknown) => error instanceof LitebackupError && error.code === ErrorCode.fileExists);
 
   // Select a previously joined session through the environment.
   process.env.LITEBACKUP_SESSION = server.session("web-2");
   const fromEnvironment = new Litebackup();
-  assert.equal((await fromEnvironment.databases.versions("main.db")).length, listed.length);
+  assert.equal((await readAll(fromEnvironment.databases.versions("main.db"))).length, listed.length);
   const headPath = server.path("restored", "head.db");
-  await fromEnvironment.databases.restore("main.db", { path: headPath, time: new Date() });
+  await fromEnvironment.databases.restore("main.db", headPath, { time: new Date() });
   assert.equal(countItems(headPath), 15);
   const secondPath = server.path("web-2", "helper.db");
   addItems(secondPath, 1);
@@ -270,7 +272,7 @@ test("backs up, names, replicates, restores, acquires, and releases", { skip, ti
 
   // A replica on a readonly machine.
   const replicaPath = server.path("reader", "main.db");
-  const replica = await reader.replicas.start("main.db", { path: replicaPath });
+  const replica = await reader.replicas.start("main.db", replicaPath);
   assert.equal(replica.role, "replica");
   assert.equal(replica.syncedServer.version, (await web1.databases.get("main.db")).syncedServer.version);
   assert.equal(countItems(replicaPath), 15);
@@ -315,16 +317,25 @@ test("fails over between three machines and refuses the old origin's diverged fi
   const firstFailover = await first.failovers.start(firstPath, { name });
   assert.equal(firstFailover.isOrigin, true);
   await first.databases.sync(name);
-  const secondFailover = await second.failovers.start(server.path("second", "shared.db"), { name });
+  let promote: (winner: string) => void = () => {};
+  const promoted = new Promise<string>((resolve) => (promote = resolve));
+  const onOrigin = (machine: string) => (role: Role) => {
+    if (role === "origin") promote(machine);
+  };
+  const secondFailover = await second.failovers.start(server.path("second", "shared.db"), { name, onRoleChange: onOrigin("second") });
   const thirdPath = server.path("third", "shared.db");
-  const thirdFailover = await third.failovers.start(thirdPath, { name });
-  const promoted = new Promise<string>((resolve) => {
-    secondFailover.on("origin", () => resolve("second"));
-    thirdFailover.on("origin", () => resolve("third"));
-  });
+  const thirdFailover = await third.failovers.start(thirdPath, { name, onRoleChange: onOrigin("third") });
   assert.equal(secondFailover.role, "replica");
   assert.equal(thirdFailover.role, "replica");
   await eventually(30_000, async () => assert.equal(countItems(thirdPath), 5));
+  // The daemon answers readiness: the origin may write while more than the minimum lease of its 3 s lease is left; a replica may not.
+  await eventually(10_000, async () => {
+    const readiness = await firstFailover.writerReady({ minimumLease: 500 });
+    assert.deepEqual([readiness.ready, readiness.reason, readiness.error], [true, null, null]);
+    assert.ok(readiness.leaseRemainingMillis !== null && readiness.leaseRemainingMillis > 500, `lease ${readiness.leaseRemainingMillis}`);
+  });
+  assert.equal((await secondFailover.writerReady()).reason, "not_origin");
+  assert.equal((await third.databases.writerReady(name)).reason, "not_origin");
 
   // The origin dies; one replica takes over about a lease later.
   server.kill("first");
@@ -332,6 +343,9 @@ test("fails over between three machines and refuses the old origin's diverged fi
   // The old origin's follower loses its daemon: its role is unknown at once, so a health route stops sending it writes.
   await eventually(2_000, async () => assert.equal(firstFailover.role, "unknown"));
   assert.equal(firstFailover.isOrigin, false);
+  // Asked directly, the gone daemon is unavailable, not thrown.
+  const gone = await first.databases.writerReady(name);
+  assert.deepEqual([gone.ready, gone.reason, gone.error?.code], [false, "unavailable", ErrorCode.connectionFailed]);
   const winner = await Promise.race([promoted, delay(30_000, "timeout" as const)]);
   assert.notEqual(winner, "timeout");
   assert.ok(Date.now() - killed < 6_000, `the takeover took ${Date.now() - killed} ms with a 3 s lease`);
@@ -350,12 +364,14 @@ test("fails over between three machines and refuses the old origin's diverged fi
     if (!(error instanceof LitebackupError) || error.code !== "conflict") throw error;
   });
   await eventually(60_000, async () => {
+    // Every event page has a next cursor, so the end of the log is the first page without events.
     let cursor: string | undefined;
-    do {
+    for (;;) {
       const page = await restarted.events.page({ limit: 1000, cursor });
-      if (page.events.some((event) => event.type === "denied" && event.name === name && event.path === firstPath)) return;
+      if (page.items.some((event) => event.type === "denied" && event.name === name && event.path === firstPath)) return;
+      if (page.items.length === 0) break;
       cursor = page.nextCursor ?? undefined;
-    } while (cursor);
+    }
     assert.fail("no denied event naming the file yet");
   });
   assert.equal(countItems(firstPath), 8);
@@ -396,12 +412,12 @@ test("a pool leases a database between calls and releases it", { skip, timeout: 
   const server = await DevelopmentServer.start(t);
   const worker = await server.connect("worker");
 
-  // A lease with cloud durability resolves once the bucket holds its work, keeps the lock, and offloads when the pool releases it.
+  // A lease with bucket durability resolves once the bucket holds its work, keeps the lock, and offloads when the pool releases it.
   const agentPath = server.path("worker", "agents", "42.sqlite");
   let pool = worker.databases.pool({ adapter: pathAdapter() });
-  await pool.lease("agents/42.sqlite", { path: agentPath, durability: "cloud", offload: true }, (path) => addItems(path, 5));
+  await pool.lease("agents/42.sqlite", { path: agentPath, durability: "bucket", offload: true }, (path) => addItems(path, 5));
   let status = await worker.databases.get("agents/42.sqlite");
-  assert.ok(status.syncedCloud.version > 0 && status.syncedCloud.version === status.syncedServer.version && status.acquired, JSON.stringify(status));
+  assert.ok(status.syncedBucket.version > 0 && status.syncedBucket.version === status.syncedServer.version && status.acquired, JSON.stringify(status));
   await pool.release("agents/42.sqlite");
   assert.equal((await worker.databases.get("agents/42.sqlite")).state, "offloaded");
 
@@ -425,7 +441,7 @@ test("a pool leases a database between calls and releases it", { skip, timeout: 
   pool = worker.databases.pool({ adapter: pathAdapter(closeFailed) });
   await pool.lease("agents/42.sqlite", {}, () => {});
   await assert.rejects(pool.release("agents/42.sqlite"), (error: unknown) =>
-    error instanceof LeaseCleanupError && error.step === "close" && error.code === ErrorCode.leaseCleanupFailed && error.cause === closeFailed);
+    isCode(error, ErrorCode.leaseCleanupFailed) && error.leaseCleanup?.step === LeaseCleanupStep.close && error.cause === closeFailed);
   assert.equal((await worker.databases.writer("agents/42.sqlite")).thisMachine, true, "after a failed close the lock moved");
   await worker.databases.release("agents/42.sqlite", { durability: "server" });
 
@@ -433,7 +449,7 @@ test("a pool leases a database between calls and releases it", { skip, timeout: 
   pool = worker.databases.pool({ adapter: pathAdapter(), cleanupTimeout: "2s" });
   await pool.lease("agents/42.sqlite", { durability: "server" }, (path) => holdOpen(t, path));
   await assert.rejects(pool.close(), (error: unknown) =>
-    error instanceof LeaseCleanupError && error.step === "release" && error.attributes.durability === "server" &&
+    isCode(error, ErrorCode.leaseCleanupFailed) && error.leaseCleanup?.step === LeaseCleanupStep.release && error.leaseCleanup.durability === "server" &&
     error.cause instanceof LitebackupError && error.cause.code === ErrorCode.stillOpen);
 });
 
@@ -472,7 +488,7 @@ test("prefix replicas download existing and future databases and stop as a group
   await origin.backups.once(firstPath, { prefix: "tenants/" });
   const directory = server.path("prefix-reader", "replicas");
   mkdirSync(directory, { recursive: true });
-  const prefix = await reader.replicas.startPrefix("tenants", { directory: directory });
+  const prefix = await reader.replicas.startPrefix("tenants", directory);
   assert.equal(prefix.prefix, "tenants");
   const firstCopy = join(directory, "first.db");
   await eventually(30_000, async () => {
@@ -502,9 +518,9 @@ test("documented one-shot runners archive their files and leave no backup rules"
   const jsPath = server.path("job", "js-input.db");
   addItems(jsPath, 4);
   await execFileAsync(process.execPath, [new URL("../examples/one-shot.js", import.meta.url).pathname, jsPath], { env: environment });
-  assert.deepEqual(await job.rules.list(), []);
+  assert.deepEqual(await readAll(job.backups.list()), []);
   const jsRestored = server.path("restored", "js-input.db");
-  await job.databases.restore("scheduled/js-input.db", { path: jsRestored });
+  await job.databases.restore("scheduled/js-input.db", jsRestored);
   assert.equal(countItems(jsRestored), 4);
 
   const binDirectory = server.path("bin");
@@ -515,9 +531,9 @@ test("documented one-shot runners archive their files and leave no backup rules"
   await execFileAsync("bash", [new URL("../../../examples/cron/backup-sqlite.sh", import.meta.url).pathname, cliPath], {
     env: { ...environment, PATH: `${binDirectory}:${process.env.PATH}` },
   });
-  assert.deepEqual(await job.rules.list(), []);
+  assert.deepEqual(await readAll(job.backups.list()), []);
   const cliRestored = server.path("restored", "cli-input.db");
-  await job.databases.restore("scheduled/cli-input.db", { path: cliRestored });
+  await job.databases.restore("scheduled/cli-input.db", cliRestored);
   assert.equal(countItems(cliRestored), 5);
 
   // A one-shot job must not stop a continuous backup of the same file.
@@ -535,9 +551,9 @@ test("documented one-shot runners archive their files and leave no backup rules"
     },
   );
   await assert.rejects(execFileAsync(process.execPath, [new URL("../examples/one-shot.js", import.meta.url).pathname, continuousPath], { env: environment }));
-  assert.deepEqual((await job.rules.list()).map((backup) => backup.id), [continuous.id]);
+  assert.deepEqual((await readAll(job.backups.list())).map((backup) => backup.id), [continuous.id]);
   await job.databases.sync(continuous.name);
-  assert.deepEqual((await job.rules.list()).map((backup) => backup.id), [continuous.id]);
+  assert.deepEqual((await readAll(job.backups.list())).map((backup) => backup.id), [continuous.id]);
   await job.backups.stop(continuous.name);
 });
 
@@ -559,16 +575,16 @@ test("foreground recursive backup reports bad files and preserves relative names
     (err: unknown) => err instanceof LitebackupError && err.message.includes("could not be backed up") && err.message.includes("invalid.sqlite"),
   );
   for (const name of ["租户/Équipe/42.sqlite", "租户/Main.sqlite"]) {
-    assert.equal((await reader.databases.versions(name)).length, 1);
+    assert.equal((await readAll(reader.databases.versions(name))).length, 1);
   }
   const source = join(root, "Main.sqlite");
   const exact = "Mixed Case/É.sqlite";
-  await worker.backups.once(source, { name: exact, durability: "cloud" });
+  await worker.backups.once(source, { name: exact, durability: "bucket" });
   const restored = server.path("result", "Exact.sqlite");
-  await reader.databases.restore(exact, { path: restored });
+  await reader.databases.restore(exact, restored);
   assert.equal(countItems(restored), 3);
   const controller = new AbortController();
-  const pending = worker.backups.once(source, { name: "cancel.sqlite", durability: "cloud", signal: controller.signal });
+  const pending = worker.backups.once(source, { name: "cancel.sqlite", durability: "bucket", signal: controller.signal });
   const cancelled = assert.rejects(pending, (err: unknown) => err instanceof LitebackupError && err.code === "cancelled");
   await eventually(3_000, async () => {
     assert.ok((await reader.databases.writer("cancel.sqlite")).active);
@@ -590,10 +606,10 @@ test("stop selects single files by remote name and whole backup rules by ID", { 
   assert.equal(single.name, "Équipe/local.sqlite");
   await client.databases.sync(single.name);
   await rm(path);
-  assert.equal((await client.rules.list())[0]?.name, single.name);
+  assert.equal((await readAll(client.backups.list()))[0]?.name, single.name);
   await assert.rejects(cli("stop", path));
   await cli("stop", single.name);
-  assert.ok((await client.databases.versions(single.name)).length > 0);
+  assert.ok((await readAll(client.databases.versions(single.name))).length > 0);
 
   addItems(path, 1);
   const siblingPath = server.path("source", "other.sqlite");
@@ -601,18 +617,18 @@ test("stop selects single files by remote name and whole backup rules by ID", { 
   const group = await client.backups.start(join(dirname(path), "**", "*.sqlite"), { prefix: "Équipe/" });
   const empty = await client.backups.start(join(dirname(path), "*.empty"), { prefix: "Équipe/" });
   await eventually(5_000, async () => {
-    assert.deepEqual((await client.databases.list()).map((db) => db.name), [single.name, "Équipe/other.sqlite"]);
+    assert.deepEqual((await readAll(client.databases.list())).map((db) => db.name), [single.name, "Équipe/other.sqlite"]);
   });
   await assert.rejects(client.backups.stop(single.name), (err: unknown) =>
     err instanceof LitebackupError && err.code === "invalid_argument" && err.message.includes(group.id));
   await assert.rejects(cli("stop", "--rule", group.id, single.name));
-  assert.equal((await client.rules.list()).length, 2);
-  assert.equal((await client.databases.list()).length, 2);
+  assert.equal((await readAll(client.backups.list())).length, 2);
+  assert.equal((await readAll(client.databases.list())).length, 2);
   await cli("stop", "--rule", group.id);
-  assert.deepEqual((await client.rules.list()).map((rule) => rule.id), [empty.id]);
-  assert.deepEqual(await client.databases.list(), []);
-  await client.rules.stop(empty.id);
-  assert.deepEqual(await client.rules.list(), []);
+  assert.deepEqual((await readAll(client.backups.list())).map((rule) => rule.id), [empty.id]);
+  assert.deepEqual(await readAll(client.databases.list()), []);
+  await client.backups.stopRule(empty.id);
+  assert.deepEqual(await readAll(client.backups.list()), []);
 });
 
 test("a killed foreground job loses its writer lease and saves no identity", { skip, timeout: 30_000 }, async (t) => {
@@ -622,7 +638,7 @@ test("a killed foreground job loses its writer lease and saves no identity", { s
   const token = await server.joinToken(session);
   const path = server.path("source", "kill.sqlite");
   addItems(path, 1);
-  const child = spawn(binary!, ["backup", "--durability", "cloud", "--session", session, "--", path], {
+  const child = spawn(binary!, ["backup", "--durability", "bucket", "--session", session, "--", path], {
     env: { ...process.env, LITEBACKUP_API_KEY: token }, stdio: "ignore",
   });
   const done = new Promise((resolve) => child.once("exit", resolve));
@@ -634,3 +650,10 @@ test("a killed foreground job loses its writer lease and saves no identity", { s
   assert.equal(existsSync(join(process.env.XDG_STATE_HOME!, "litebackup", session, "credentials.json")), false);
   await new Litebackup({ session, apiKey: token }).backups.once(path);
 });
+
+/** Reads every item an iterator yields. */
+async function readAll<T>(items: AsyncIterable<T>): Promise<T[]> {
+  const read: T[] = [];
+  for await (const item of items) read.push(item);
+  return read;
+}

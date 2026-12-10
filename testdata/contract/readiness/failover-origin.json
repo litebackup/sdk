@@ -1,0 +1,28 @@
+{
+  "description": "A failover handle whose role is origin asks the daemon about its own database.",
+  "operation": "failover.writer_ready",
+  "role": "origin",
+  "args": {},
+  "request": {
+    "method": "GET",
+    "path": "/v1/databases/check-writer-readiness",
+    "query": {
+      "name": "main.sqlite"
+    }
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "name": "main.sqlite",
+      "ready": true,
+      "reason": null,
+      "lease_remaining_millis": 20000
+    }
+  },
+  "expect": {
+    "ready": true,
+    "reason": null,
+    "lease_remaining_maximum": "20000ms",
+    "error": false
+  }
+}

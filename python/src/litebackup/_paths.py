@@ -14,14 +14,19 @@ from .errors import invalid_argument
 DEFAULT_SESSION = "default"
 SYSTEM_CONFIGURATION_PATH = "/etc/litebackup/client.json"
 """Records a ``litebackup install service`` install; root and the service's user use its socket."""
-_SERVICE_FORMAT = "1.12.0"
+_SERVICE_FORMAT = 1
+"""The newest service configuration format this SDK reads; Litebackup 2.0.0 wrote the first, 1.
+
+It is the service records' own number, not the daemon's state format, and rises only when these records change.
+"""
 _SESSION_PATTERN = re.compile(r"[a-z0-9][a-z0-9._-]*")
 
 
 def _runtime_directory(path: str) -> tuple[str, int | None] | None:
     """The runtime directory and uid a service configuration file names, or None when there is none.
 
-    A file of any other format is refused, so a caller never reaches another socket.
+    A file of a format before Litebackup 2.0.0's or newer than this SDK reads is refused,
+    so a caller never reaches another socket.
     """
     try:
         with open(path, encoding="utf-8") as file:
@@ -34,9 +39,18 @@ def _runtime_directory(path: str) -> tuple[str, int | None] | None:
         raise invalid_argument(f"reading {path} failed: {error}") from error
     if not isinstance(configuration, dict):
         configuration = {}
+    not_service = f"{path} is not a Litebackup 2.0.0 service configuration; start a fresh installation of Litebackup 2.0.0"
+    # The format is checked first: a newer one may change every other field.
+    service_format = configuration.get("format")
+    if type(service_format) is not int or service_format < 1:
+        raise invalid_argument(not_service)
+    if service_format > _SERVICE_FORMAT:
+        raise invalid_argument(
+            f"{path} has service format {service_format}, newer than this SDK reads ({_SERVICE_FORMAT}); upgrade the SDK"
+        )
     directory = configuration.get("runtime_directory")
-    if configuration.get("format") != _SERVICE_FORMAT or not isinstance(directory, str) or not directory:
-        raise invalid_argument(f"{path} is not a {_SERVICE_FORMAT} service configuration; start a fresh installation of {_SERVICE_FORMAT}")
+    if not isinstance(directory, str) or not directory:
+        raise invalid_argument(not_service)
     uid = configuration.get("uid")
     return directory, uid if isinstance(uid, int) else None
 
@@ -60,12 +74,24 @@ def session_socket(
     if system is not None and (uid == 0 or uid == system[1]):
         return name, os.path.join(system[0], name, "client.sock")
     home = environment.get("HOME") or os.path.expanduser("~")
+    # A relative HOME is refused, as the litebackup command refuses it.
+    if not os.path.isabs(home):
+        raise invalid_argument(
+            f"no home directory to keep Litebackup's files in (HOME is {json.dumps(home)}); set HOME to an absolute directory"
+        )
     user = _runtime_directory(os.path.join(home, ".config", "litebackup", "service.json"))
     if user is not None:
         return name, os.path.join(user[0], name, "client.sock")
+    # A relative XDG_RUNTIME_DIR is ignored, as the litebackup command does.
     runtime_root = environment.get("XDG_RUNTIME_DIR")
-    if not runtime_root:
-        runtime_root = os.path.join(environment.get("TMPDIR") or tempfile.gettempdir(), f"litebackup-{uid}")
+    if not runtime_root or not os.path.isabs(runtime_root):
+        temporary = environment.get("TMPDIR") or tempfile.gettempdir()
+        if not os.path.isabs(temporary):
+            raise invalid_argument(
+                f"no temporary directory for the client socket (TMPDIR is {json.dumps(temporary)}); "
+                "set XDG_RUNTIME_DIR or TMPDIR to an absolute directory"
+            )
+        runtime_root = os.path.join(temporary, f"litebackup-{uid}")
         _private_runtime_directory(runtime_root, uid)
     return name, os.path.join(runtime_root, "litebackup", name, "client.sock")
 

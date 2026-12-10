@@ -1,6 +1,6 @@
 {
-  "description": "A code the SDK does not know is kept verbatim.",
-  "operation": "rules.list",
+  "description": "A code the SDK does not know is kept verbatim, and the code check matches it by its string and matches no other code, not even unknown. Python's code is then a plain str, and PHP's errorCode is Unknown while reportedCode keeps the code.",
+  "operation": "backups.list",
   "response": {
     "status": 503,
     "content_type": "application/json",
@@ -12,6 +12,21 @@
     "status": 503,
     "request_id": null,
     "field": null,
-    "attributes": {}
+    "attributes": {},
+    "code_known": false,
+    "code_checks": [
+      {
+        "code": "bucket_unreachable",
+        "matches": true
+      },
+      {
+        "code": "unavailable",
+        "matches": false
+      },
+      {
+        "code": "unknown",
+        "matches": false
+      }
+    ]
   }
 }

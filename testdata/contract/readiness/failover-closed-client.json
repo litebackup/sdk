@@ -1,0 +1,14 @@
+{
+  "description": "A failover handle on a closed client raises closed without a request: the client stopped following, so the handle's role says nothing.",
+  "operation": "failover.writer_ready",
+  "role": "replica",
+  "client": "closed",
+  "args": {},
+  "request": null,
+  "response": null,
+  "expect": {
+    "raises": {
+      "code": "closed"
+    }
+  }
+}

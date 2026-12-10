@@ -4,8 +4,8 @@ declare(strict_types=1);
 
 namespace Litebackup\Integrations\Symfony;
 
-use Litebackup\Generated\Durability;
-use Litebackup\Integrations\BackupRegistration;
+use Litebackup\Durability;
+use Litebackup\Internal\BackupRegistration;
 use Symfony\Component\Config\Definition\Configurator\DefinitionConfigurator;
 use Symfony\Component\Console\ConsoleEvents;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
@@ -73,7 +73,7 @@ final class LitebackupBundle extends AbstractBundle
         $connection->scalarNode('prefix');
         $connection->arrayNode('exclude')->scalarPrototype();
         $connection->integerNode('maximum_local_databases');
-        $connection->enumNode('offload_durability')->values(Durability::ALL);
+        $connection->enumNode('offload_durability')->values([Durability::Server->value, Durability::Bucket->value]);
         $connection->booleanNode('offload_rollback_journal');
         foreach (BackupRegistration::CLIENT_KEYS as $clientKey) {
             $settings->scalarNode($clientKey)->defaultNull();

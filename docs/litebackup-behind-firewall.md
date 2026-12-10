@@ -17,8 +17,19 @@ docker load -i litebackup-server-VERSION-linux-amd64.tar
 docker tag ghcr.io/litebackup/server:VERSION-amd64 ghcr.io/litebackup/server:VERSION
 ```
 
-Replace `VERSION` with the release, such as `1.22.0`, here and in the
+Replace `VERSION` with the release, such as `2.0.0`, here and in the
 examples below.
+
+<!-- mdformat-toc start --slug=github --no-anchors --maxlevel=2 --minlevel=2 -->
+
+- [Get a license](#get-a-license)
+- [Run it behind a proxy](#run-it-behind-a-proxy)
+- [Set it up](#set-it-up)
+- [Licenses over time](#licenses-over-time)
+- [Users and passwords](#users-and-passwords)
+- [Install the CLI on your machines](#install-the-cli-on-your-machines)
+
+<!-- mdformat-toc end -->
 
 ## Get a license
 
@@ -106,8 +117,11 @@ client address.
 
 Backup clients verify the proxy's certificate and require TLS 1.3 with
 X25519MLKEM768, SecP256r1MLKEM768, or SecP384r1MLKEM1024. The shipped
-Caddy image supports X25519MLKEM768. If the proxy uses a private CA,
-install its root certificate on each client machine before joining.
+Caddy image supports X25519MLKEM768. HAProxy offers it when built with
+OpenSSL 3.5 or later. You maintain the proxy's TLS settings, and a proxy
+that stops offering a hybrid group locks every backup client out. If the
+proxy uses a private CA, install its root certificate on each client machine
+before joining.
 
 For a closed development network with a plain `http://` server URL, set
 `LITEBACKUP_DEVELOPMENT_HTTP=true` in each backup client process. Join tokens,
@@ -120,7 +134,8 @@ Open the server's URL. Setup takes four steps:
 
 1. **Setup code.** The server prints it to its log at start and writes it to
    `setup-code` in its data directory, so only someone who can read either
-   can set the server up. `LITEBACKUP_SETUP_CODE` chooses it instead.
+   can set the server up. `LITEBACKUP_SETUP_CODE` chooses it instead. The
+   server removes `setup-code` once the first admin exists.
 2. **License.** Paste the license or choose its file.
 3. **First admin.** An email and a password of at least 12 characters.
 4. **Storage.** The same storage wizard as every server: a bucket, the
@@ -135,13 +150,13 @@ Set these on the first start and the server skips the setup code, license,
 and admin steps; the storage step remains, in the console or with
 `litebackup server bucket create` and `litebackup server setup complete`:
 
-| Variable | What it does |
-| --- | --- |
-| `LITEBACKUP_LICENSE` | The license text itself. |
-| `LITEBACKUP_LICENSE_FILE` | A file holding the license. |
-| `LITEBACKUP_ADMIN_EMAIL` | The first admin's email. |
-| `LITEBACKUP_ADMIN_PASSWORD_FILE` | A file holding the first admin's password. |
-| `LITEBACKUP_ADMIN_KEY_FILE` | A file the server writes an admin API key to, for `litebackup admin` in scripts. |
+| Variable                         | What it does                                                                     |
+| -------------------------------- | -------------------------------------------------------------------------------- |
+| `LITEBACKUP_LICENSE`             | The license text itself.                                                         |
+| `LITEBACKUP_LICENSE_FILE`        | A file holding the license.                                                      |
+| `LITEBACKUP_ADMIN_EMAIL`         | The first admin's email.                                                         |
+| `LITEBACKUP_ADMIN_PASSWORD_FILE` | A file holding the first admin's password.                                       |
+| `LITEBACKUP_ADMIN_KEY_FILE`      | A file the server writes an admin API key to, for `litebackup admin` in scripts. |
 
 The server runs as uid 65532, so files it reads, such as Compose secrets,
 must be readable by it: `chmod 0644`, or `chown 65532`. The admin values

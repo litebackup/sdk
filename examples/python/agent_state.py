@@ -9,7 +9,7 @@ import os
 import sqlite3
 import sys
 
-from litebackup import Litebackup, Pool
+from litebackup import Durability, Litebackup, Pool
 from litebackup.integrations.sqlite3 import adapter
 
 AGENTS = os.environ.get("AGENT_DIRECTORY", "/var/lib/app/agents")
@@ -19,7 +19,7 @@ def save_agent_step(pool: Pool[sqlite3.Connection], agent_id: str, step: str) ->
     with pool.lease(
         f"agents/{agent_id}.sqlite",
         path=os.path.join(AGENTS, f"{agent_id}.sqlite"),
-        durability="server",
+        durability=Durability.SERVER,
         lock_timeout=30,  # Waits while another machine's run still has the database.
     ) as db:
         db.execute("CREATE TABLE IF NOT EXISTS steps (id INTEGER PRIMARY KEY, body TEXT NOT NULL)")

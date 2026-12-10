@@ -4,8 +4,8 @@ declare(strict_types=1);
 
 namespace Litebackup\Tests\Contract;
 
-use Litebackup\Credential;
-use Litebackup\LitebackupError;
+use Litebackup\Internal\Credential;
+use Litebackup\LitebackupException;
 use Litebackup\Tests\Support\ContractFixtures;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
@@ -30,8 +30,8 @@ final class CredentialsContractTest extends TestCase
             try {
                 Credential::credentialType($apiKey);
                 self::fail('the credential was accepted');
-            } catch (LitebackupError $error) {
-                self::assertSame([$expected['code'], $expected['message']], [$error->errorCode, $error->getMessage()]);
+            } catch (LitebackupException $error) {
+                self::assertSame([$expected['code'], $expected['message']], [$error->errorCode->value, $error->getMessage()]);
                 foreach (self::secretParts((string) $apiKey) as $part) {
                     self::assertStringNotContainsString($part, $error->getMessage());
                 }

@@ -27,7 +27,7 @@
         "version": 9,
         "state_digest": "1234567890abcdef"
       },
-      "synced_cloud": {
+      "synced_bucket": {
         "version": 8
       },
       "journal_mode": "wal",

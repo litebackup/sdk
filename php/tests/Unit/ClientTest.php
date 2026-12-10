@@ -7,16 +7,20 @@ namespace Litebackup\Tests\Unit;
 use DateTimeImmutable;
 use DateTimeZone;
 use Litebackup\Client;
+use Litebackup\DatabaseState;
+use Litebackup\Durability;
 use Litebackup\ErrorCode;
-use Litebackup\Foreground;
-use Litebackup\Launch;
-use Litebackup\LitebackupError;
-use Litebackup\Paths;
+use Litebackup\Internal\Foreground;
+use Litebackup\Internal\Launch;
+use Litebackup\Internal\Paths;
+use Litebackup\Internal\Umask;
+use Litebackup\Internal\Wire;
+use Litebackup\Internal\WireModel;
+use Litebackup\LitebackupException;
+use Litebackup\ReadinessReason;
 use Litebackup\Tests\Support\DaemonTestCase;
 use Litebackup\Tests\Support\FakeDaemon;
-use Litebackup\Umask;
-use Litebackup\Wire;
-use Litebackup\WireModel;
+use Litebackup\WriteProtection;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
 use Stringable;
@@ -30,20 +34,23 @@ final class ClientTest extends DaemonTestCase
     public static function wrongArguments(): array
     {
         return [
-            'a number as a name' => [static fn(Client $client): mixed => $client->databases->get(42)], // @phpstan-ignore argument.type
-            'text as a timeout' => [static fn(Client $client): mixed => $client->databases->acquire('a', timeout: '5s')], // @phpstan-ignore argument.type
-            'a boolean as a timeout' => [static fn(Client $client): mixed => $client->databases->acquire('a', timeout: true)], // @phpstan-ignore argument.type
             'NAN as a timeout' => [static fn(Client $client): mixed => $client->databases->acquire('a', timeout: NAN)],
             'infinity as a lock timeout' => [static fn(Client $client): mixed => $client->databases->acquire('a', lockTimeout: INF)],
             'a negative release timeout' => [static fn(Client $client): mixed => $client->databases->release('a', timeout: -0.5)],
-            'text as a flag' => [static fn(Client $client): mixed => $client->databases->acquire('a', maintenance: 'yes')], // @phpstan-ignore argument.type
-            'a float as a umask' => [static fn(Client $client): mixed => $client->databases->restore('a', path: '/r', umask: 18.0)], // @phpstan-ignore argument.type
-            'an array as a path' => [static fn(Client $client): mixed => $client->backups->start(['/a'])], // @phpstan-ignore argument.type
             'a zero page limit' => [static fn(Client $client): mixed => $client->databases->page(limit: 0)],
-            'a float as a version' => [static fn(Client $client): mixed => $client->databases->revert('a', version: 1.0)], // @phpstan-ignore argument.type
-            'a time without a zone' => [static fn(Client $client): mixed => $client->databases->restore('a', path: '/r', time: '2026-11-15T09:30:00')],
-            'a lowercase durability' => [static fn(Client $client): mixed => $client->databases->offload('a', durability: 'Cloud')],
+            'an unknown durability' => [static fn(Client $client): mixed => $client->databases->offload('a', durability: Durability::Unknown)],
+            'a sync with no durability' => [static fn(Client $client): mixed => $client->databases->sync('a', Durability::None)],
+            'an unknown write protection' => [static fn(Client $client): mixed => $client->replicas->start('a', writeProtection: WriteProtection::Unknown)],
+            'a negative minimum lease' => [static fn(Client $client): mixed => $client->databases->writerReady('a', minimumLease: -1)],
+            'an empty restore path' => [static fn(Client $client): mixed => $client->databases->restore('a', '')],
+            'an event type as a string' => [static fn(Client $client): mixed => self::watchStringTypes($client)],
         ];
+    }
+
+    /** A watch given a string where an EventType belongs, as a caller without PHPStan can write. */
+    private static function watchStringTypes(Client $client): mixed
+    {
+        return $client->events->watch(types: ['released']); // @phpstan-ignore argument.type
     }
 
     /** @param callable(Client): mixed $call */
@@ -55,8 +62,8 @@ final class ClientTest extends DaemonTestCase
         try {
             $call($client);
             self::fail('the call was sent');
-        } catch (LitebackupError $error) {
-            self::assertSame(ErrorCode::INVALID_ARGUMENT, $error->errorCode);
+        } catch (LitebackupException $error) {
+            self::assertSame(ErrorCode::InvalidArgument, $error->errorCode);
             self::assertSame(0, $error->status);
         }
         self::assertSame([], $daemon->requests());
@@ -67,11 +74,11 @@ final class ClientTest extends DaemonTestCase
         $daemon = $this->startDaemon([FakeDaemon::json([], ['database' => self::DATABASE, 'restored' => 1], 200, ['uses' => 0])]);
         $client = $this->clientTo($daemon);
         $client->databases->restore('main.sqlite', path: 'restored.sqlite', umask: 0);
-        $client->session->status(after: '0', limit: 5);
+        $client->session->status(cursor: '0', limit: 5);
         [$restore, $status] = $daemon->requests();
         self::assertSame(0, self::requestBody($restore)['umask']);
         self::assertSame($this->workingDirectory . '/restored.sqlite', self::requestBody($restore)['path']);
-        self::assertSame(['after' => '0', 'limit' => '5'], $status['query']);
+        self::assertSame(['limit' => '5', 'cursor' => '0'], $status['query']);
     }
 
     public function testPathsAcceptStringableAndCleanDotSegments(): void
@@ -91,7 +98,6 @@ final class ClientTest extends DaemonTestCase
     {
         $zoned = new DateTimeImmutable('2026-11-15T10:30:00.250000+01:00');
         self::assertSame('2026-11-15T09:30:00.25Z', Wire::wireTime($zoned));
-        self::assertSame('2026-11-15T09:30:00Z', Wire::wireTime('2026-11-15T09:30:00Z'));
         $parsed = WireModel::parseTime('2026-11-15T09:30:00.123456789Z');
         self::assertNotNull($parsed);
         self::assertSame('2026-11-15T09:30:00.123456', $parsed->format('Y-m-d\TH:i:s.u'));
@@ -114,8 +120,8 @@ final class ClientTest extends DaemonTestCase
             try {
                 $client->databases->get('main.sqlite');
                 self::fail('the answer decoded');
-            } catch (LitebackupError $error) {
-                self::assertSame(ErrorCode::INVALID_RESPONSE, $error->errorCode, (string) $attempt);
+            } catch (LitebackupException $error) {
+                self::assertSame(ErrorCode::InvalidResponse, $error->errorCode, (string) $attempt);
             }
         }
     }
@@ -124,15 +130,65 @@ final class ClientTest extends DaemonTestCase
     {
         $daemon = $this->startDaemon([FakeDaemon::json([], array_merge(self::DATABASE, ['state' => 'hibernating', 'added_later' => 1]))]);
         $status = $this->clientTo($daemon)->databases->get('main.sqlite');
-        self::assertSame('hibernating', $status->state);
+        self::assertSame(DatabaseState::Unknown, $status->state);
         self::assertSame(0, $status->syncedServer->version);
     }
 
     public function testVersionsLimitZeroSendsNothing(): void
     {
         $daemon = $this->startDaemon([]);
-        self::assertSame([], $this->clientTo($daemon)->databases->versions('main.sqlite', limit: 0));
+        self::assertSame([], iterator_to_array($this->clientTo($daemon)->databases->versions('main.sqlite', limit: 0)));
         self::assertSame([], $daemon->requests());
+    }
+
+    /** A daemon that repeats a page's cursor cannot make a list loop. */
+    public function testListsStopOnARepeatedCursor(): void
+    {
+        $daemon = $this->startDaemon([
+            FakeDaemon::json(['path' => '/v1/databases/list'], ['databases' => [self::DATABASE], 'next_cursor' => 'c1'], 200, ['uses' => 0]),
+            FakeDaemon::json(['path' => '/v1/backup-rules/list'], ['rules' => [], 'next_cursor' => 'c1'], 200, ['uses' => 0]),
+        ]);
+        $client = $this->clientTo($daemon);
+        self::assertCount(2, iterator_to_array($client->databases->list(), false));
+        self::assertSame([], iterator_to_array($client->backups->list(), false));
+        self::assertCount(4, $daemon->requests());
+    }
+
+    /**
+     * A bucket sync's status reads share its timeout: a read gets only the
+     * time left, so a daemon that stops answering ends the sync on time.
+     */
+    public function testBucketSyncLimitsEachStatusReadToTheTimeLeft(): void
+    {
+        $daemon = $this->startDaemon([
+            FakeDaemon::json(['path' => '/v1/databases/sync'], array_merge(self::DATABASE, [
+                'synced_server' => ['version' => 5], 'synced_bucket' => ['version' => 3],
+            ])),
+            FakeDaemon::json(['path' => '/v1/databases/get'], self::DATABASE, 200, ['uses' => 0, 'delay_seconds' => 10]),
+        ]);
+        $client = $this->clientTo($daemon);
+        $started = hrtime(true);
+        try {
+            $client->databases->sync('main.sqlite', Durability::Bucket, timeout: 1.5);
+            self::fail('the sync finished');
+        } catch (LitebackupException $error) {
+            self::assertTrue($error->isCode(ErrorCode::Timeout), $error->describe());
+        }
+        self::assertLessThan(4.0, (hrtime(true) - $started) / 1e9);
+    }
+
+    /** A closed client's writerReady throws closed: it is no answer a health check reports. */
+    public function testWriterReadyOnAClosedClientThrows(): void
+    {
+        $daemon = $this->startDaemon([]);
+        $client = $this->clientTo($daemon);
+        $client->close();
+        try {
+            $client->databases->writerReady('main.sqlite');
+            self::fail('a closed client answered');
+        } catch (LitebackupException $error) {
+            self::assertTrue($error->isCode(ErrorCode::Closed));
+        }
     }
 
     public function testClosedClientDeniesCalls(): void
@@ -142,10 +198,10 @@ final class ClientTest extends DaemonTestCase
         $client->close();
         $client->close();
         try {
-            $client->rules->list();
+            iterator_to_array($client->backups->list());
             self::fail('the call was sent');
-        } catch (LitebackupError $error) {
-            self::assertSame(ErrorCode::CLOSED, $error->errorCode);
+        } catch (LitebackupException $error) {
+            self::assertSame(ErrorCode::Closed, $error->errorCode);
         }
     }
 
@@ -159,19 +215,19 @@ final class ClientTest extends DaemonTestCase
         $pid = pcntl_fork();
         if ($pid === 0) {
             try {
-                $client->rules->list();
+                iterator_to_array($client->backups->list());
                 file_put_contents($reportPath, 'sent');
-            } catch (LitebackupError $error) {
-                file_put_contents($reportPath, $error->errorCode);
+            } catch (LitebackupException $error) {
+                file_put_contents($reportPath, $error->errorCode->value);
             }
             $client->close();
             // Leave without PHPUnit's shutdown, which belongs to the parent.
             posix_kill(posix_getpid(), SIGKILL);
         }
         pcntl_waitpid($pid, $status);
-        self::assertSame(ErrorCode::INVALID_ARGUMENT, file_get_contents($reportPath));
+        self::assertSame(ErrorCode::InvalidArgument->value, file_get_contents($reportPath));
         // The parent's connection still works after the child closed its copy.
-        self::assertSame([], $client->rules->list());
+        self::assertSame([], iterator_to_array($client->backups->list()));
     }
 
     public function testExplicitEmptyCredentialIsNone(): void
@@ -184,8 +240,8 @@ final class ClientTest extends DaemonTestCase
         try {
             $client->connect();
             self::fail('the launch succeeded');
-        } catch (LitebackupError $error) {
-            self::assertSame(ErrorCode::LAUNCH_FAILED, $error->errorCode);
+        } catch (LitebackupException $error) {
+            self::assertSame(ErrorCode::LaunchFailed, $error->errorCode);
             self::assertSame('starting Litebackup failed: no server', $error->getMessage());
         } finally {
             $client->close();
@@ -205,8 +261,8 @@ final class ClientTest extends DaemonTestCase
         try {
             $client->connect();
             self::fail('the launch succeeded');
-        } catch (LitebackupError $error) {
-            self::assertSame(ErrorCode::LAUNCH_FAILED, $error->errorCode);
+        } catch (LitebackupException $error) {
+            self::assertSame(ErrorCode::LaunchFailed, $error->errorCode);
             self::assertStringContainsString('exit status 3', $error->getMessage());
         } finally {
             $client->close();
@@ -226,8 +282,8 @@ final class ClientTest extends DaemonTestCase
         try {
             $client->connect();
             self::fail('the launch succeeded');
-        } catch (LitebackupError $error) {
-            self::assertSame(ErrorCode::DRAIN_REQUIRED, $error->errorCode);
+        } catch (LitebackupException $error) {
+            self::assertSame(ErrorCode::DrainRequired, $error->errorCode);
             self::assertSame('starting Litebackup failed: shut down first', $error->getMessage());
         } finally {
             $client->close();
@@ -240,8 +296,8 @@ final class ClientTest extends DaemonTestCase
         try {
             $client->connect();
             self::fail('the connect succeeded');
-        } catch (LitebackupError $error) {
-            self::assertSame(ErrorCode::CONNECTION_FAILED, $error->errorCode);
+        } catch (LitebackupException $error) {
+            self::assertSame(ErrorCode::ConnectionFailed, $error->errorCode);
         } finally {
             $client->close();
         }
@@ -260,16 +316,16 @@ final class ClientTest extends DaemonTestCase
         );
         $client = new Client(session: 'jobs', binaryPath: $binary, environment: $this->environment());
         try {
-            $client->backups->once('a.db', prefix: 'tenants', durability: 'cloud', timeout: 1.5);
+            $client->backups->once('a.db', prefix: 'tenants', durability: Durability::Bucket, timeout: 1.5);
             self::fail('the backup succeeded');
-        } catch (LitebackupError $error) {
-            self::assertSame(ErrorCode::BUSY, $error->errorCode);
+        } catch (LitebackupException $error) {
+            self::assertSame(ErrorCode::Busy, $error->errorCode);
             self::assertSame("2 files are busy\na.db is written by worker-2", $error->getMessage());
         } finally {
             $client->close();
         }
         self::assertSame(
-            ['backup', '--stdout-format', 'json', '--durability', 'cloud', '--session', 'jobs', '--timeout', '1500ms', '--', $this->workingDirectory . '/a.db', 'tenants/'],
+            ['backup', '--stdout-format', 'json', '--durability', 'bucket', '--session', 'jobs', '--timeout', '1500ms', '--', $this->workingDirectory . '/a.db', 'tenants/'],
             explode("\n", trim((string) file_get_contents($arguments))),
         );
     }
@@ -286,8 +342,8 @@ final class ClientTest extends DaemonTestCase
         try {
             $hanging->backups->once('a.db', timeout: 0.1);
             self::fail('the backup finished');
-        } catch (LitebackupError $error) {
-            self::assertSame(ErrorCode::TIMEOUT, $error->errorCode);
+        } catch (LitebackupException $error) {
+            self::assertSame(ErrorCode::Timeout, $error->errorCode);
             self::assertLessThan(5.0, (hrtime(true) - $started) / 1e9);
         } finally {
             Foreground::$deadlineGraceSeconds = $previousGrace;
@@ -301,8 +357,8 @@ final class ClientTest extends DaemonTestCase
         try {
             $client->backups->once('a.db');
             self::fail('the backup ran');
-        } catch (LitebackupError $error) {
-            self::assertSame(ErrorCode::INVALID_ARGUMENT, $error->errorCode);
+        } catch (LitebackupException $error) {
+            self::assertSame(ErrorCode::InvalidArgument, $error->errorCode);
         } finally {
             $client->close();
         }
@@ -319,7 +375,9 @@ final class ClientTest extends DaemonTestCase
                 [
                     '{"runtime_directory":"/run/litebackup"}',
                     '{"format":"1.10.0","uid":0,"runtime_directory":"/run/litebackup"}',
-                    '{"format":"1.12.0"}',
+                    '{"format":"1.12.0","runtime_directory":"/run/litebackup"}',
+                    '{"format":1.5,"runtime_directory":"/run/litebackup"}',
+                    '{"format":1}',
                     'not JSON',
                 ] as $content
             ) {
@@ -327,17 +385,54 @@ final class ClientTest extends DaemonTestCase
                 try {
                     Paths::sessionSocket(null, $environment, $system);
                     self::fail($path . ' holding ' . $content . ' was accepted');
-                } catch (LitebackupError $error) {
-                    self::assertSame(ErrorCode::INVALID_ARGUMENT, $error->errorCode);
-                    self::assertStringContainsString('start a fresh installation of 1.12.0', $error->getMessage());
+                } catch (LitebackupException $error) {
+                    self::assertSame(ErrorCode::InvalidArgument, $error->errorCode);
+                    self::assertStringContainsString(
+                        'start a fresh installation of Litebackup 2.0.0',
+                        $error->getMessage(),
+                    );
                 }
             }
+            // A newer format is refused as newer whatever shape its other fields take.
+            foreach (
+                [
+                    '{"format":2,"uid":0,"runtime_directory":"/run/litebackup"}',
+                    '{"format":2,"runtime_directory":{"default":"/run/litebackup"}}',
+                    '{"format":2,"runtime_directories":["/run/litebackup"]}',
+                ] as $content
+            ) {
+                file_put_contents($path, $content);
+                try {
+                    Paths::sessionSocket(null, $environment, $system);
+                    self::fail($path . ' of a newer format was accepted');
+                } catch (LitebackupException $error) {
+                    self::assertStringContainsString('upgrade the SDK', $error->getMessage());
+                }
+            }
+            // A field a later release adds at this format is ignored.
+            file_put_contents(
+                $path,
+                '{"format":1,"uid":0,"runtime_directory":"/run/litebackup","future":true}',
+            );
+            Paths::sessionSocket(null, $environment, $system);
             unlink($path);
         }
     }
 
     public function testSessionSocketsAndTheirChecks(): void
     {
+        foreach ([
+            [['HOME' => 'user', 'XDG_RUNTIME_DIR' => $this->workingDirectory], 'set HOME to an absolute directory'],
+            [['HOME' => $this->workingDirectory, 'TMPDIR' => 'tmp'], 'set XDG_RUNTIME_DIR or TMPDIR'],
+        ] as [$environment, $expected]) {
+            try {
+                Paths::sessionSocket(null, $environment, $this->workingDirectory . '/client.json');
+                self::fail('a relative directory was accepted');
+            } catch (LitebackupException $error) {
+                self::assertSame(ErrorCode::InvalidArgument, $error->errorCode);
+                self::assertStringContainsString($expected, $error->getMessage());
+            }
+        }
         [$session, $socket] = Paths::sessionSocket(null, ['XDG_RUNTIME_DIR' => '/run/user/7', 'HOME' => $this->workingDirectory]);
         self::assertSame(['default', '/run/user/7/litebackup/default/client.sock'], [$session, $socket]);
         [, $fromVariable] = Paths::sessionSocket(null, ['LITEBACKUP_SESSION' => 'jobs', 'XDG_RUNTIME_DIR' => '/r', 'HOME' => $this->workingDirectory]);
@@ -348,16 +443,16 @@ final class ClientTest extends DaemonTestCase
         try {
             Paths::sessionSocket('Bad Name', ['XDG_RUNTIME_DIR' => '/r']);
             self::fail('the session name was accepted');
-        } catch (LitebackupError $error) {
-            self::assertSame(ErrorCode::INVALID_ARGUMENT, $error->errorCode);
+        } catch (LitebackupException $error) {
+            self::assertSame(ErrorCode::InvalidArgument, $error->errorCode);
         }
         $service = $this->workingDirectory . '/.config/litebackup/service.json';
         mkdir(dirname($service), 0o700, true);
-        file_put_contents($service, '{"format":"1.12.0","runtime_directory":"/var/run/litebackup-user"}');
+        file_put_contents($service, '{"format":1,"runtime_directory":"/var/run/litebackup-user"}');
         $environment = ['HOME' => $this->workingDirectory];
         $system = $this->workingDirectory . '/client.json';
         self::assertSame('/var/run/litebackup-user/web/client.sock', Paths::sessionSocket('web', $environment, $system)[1]);
-        file_put_contents($system, json_encode(['format' => '1.12.0', 'uid' => Paths::userID(), 'runtime_directory' => '/run/litebackup']));
+        file_put_contents($system, json_encode(['format' => 1, 'uid' => Paths::userID(), 'runtime_directory' => '/run/litebackup']));
         self::assertSame('/run/litebackup/web/client.sock', Paths::sessionSocket('web', $environment, $system)[1]);
         unlink($system);
         unlink($service);
@@ -367,8 +462,8 @@ final class ClientTest extends DaemonTestCase
         try {
             Paths::privateRuntimeDirectory($shared, Paths::userID());
             self::fail('a directory open to others was accepted');
-        } catch (LitebackupError $error) {
-            self::assertSame(ErrorCode::INVALID_ARGUMENT, $error->errorCode);
+        } catch (LitebackupException $error) {
+            self::assertSame(ErrorCode::InvalidArgument, $error->errorCode);
         }
     }
 
@@ -393,12 +488,9 @@ final class ClientTest extends DaemonTestCase
         $daemon = $this->startDaemon([], ['probe_delay_seconds' => 10]);
         $client = $this->clientTo($daemon);
         $started = hrtime(true);
-        try {
-            $client->call(Wire::database('main.sqlite')->withAnswerDeadline(0.3));
-            self::fail('the call was answered');
-        } catch (LitebackupError $error) {
-            self::assertSame(ErrorCode::TIMEOUT, $error->errorCode);
-        }
+        $readiness = $client->databases->writerReady('main.sqlite', timeout: 0.3);
+        self::assertSame(ReadinessReason::Unavailable, $readiness->reason);
+        self::assertSame(ErrorCode::Timeout, $readiness->error?->errorCode);
         self::assertLessThan(2.0, (hrtime(true) - $started) / 1e9);
     }
 
@@ -409,8 +501,8 @@ final class ClientTest extends DaemonTestCase
         try {
             $client->backups->start("/tmp/\xFF.sqlite");
             self::fail('the call was sent');
-        } catch (LitebackupError $error) {
-            self::assertSame(ErrorCode::INVALID_ARGUMENT, $error->errorCode);
+        } catch (LitebackupException $error) {
+            self::assertSame(ErrorCode::InvalidArgument, $error->errorCode);
         } finally {
             $client->close();
         }
@@ -429,10 +521,10 @@ final class ClientTest extends DaemonTestCase
         pcntl_alarm(1);
         $started = hrtime(true);
         try {
-            $client->rules->list();
+            iterator_to_array($client->backups->list());
             self::fail('the call was answered');
-        } catch (LitebackupError $error) {
-            self::assertSame(ErrorCode::CLOSED, $error->errorCode);
+        } catch (LitebackupException $error) {
+            self::assertSame(ErrorCode::Closed, $error->errorCode);
         } finally {
             pcntl_alarm(0);
             pcntl_signal(SIGALRM, SIG_DFL);

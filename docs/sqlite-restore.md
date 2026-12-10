@@ -1,7 +1,8 @@
 # Restore SQLite to a point in time with Litebackup
 
 Restore into a new file, inspect it, and then plan the app's cutover. Install a
-[server](litebackup-server.md), join the [client](litebackup-client.md), and first register a backup:
+[server](litebackup-server.md), join the [client](litebackup-client.md), and first register a
+backup:
 
 ```sh
 litebackup start /var/lib/app/main.sqlite
@@ -10,6 +11,16 @@ litebackup start /var/lib/app/main.sqlite
 Allow a sync to complete before expecting a restorable version. You can
 perform the restore on another joined machine with suitable permissions.
 
+<!-- mdformat-toc start --slug=github --no-anchors --maxlevel=2 --minlevel=2 -->
+
+- [List versions and restore](#list-versions-and-restore)
+- [Select a time or version](#select-a-time-or-version)
+- [Check before replacing app data](#check-before-replacing-app-data)
+- [Roll back under the same name](#roll-back-under-the-same-name)
+- [Recover after losing the server](#recover-after-losing-the-server)
+
+<!-- mdformat-toc end -->
+
 ## List versions and restore
 
 ```ts
@@ -17,9 +28,10 @@ import { Litebackup } from "@litebackup/sdk";
 
 const litebackup = new Litebackup();
 
-const available = await litebackup.databases.versions("main.sqlite");
-console.log(available);
-await litebackup.databases.restore("main.sqlite", { path: "/tmp/main-restored.sqlite" });
+for await (const available of litebackup.databases.versions("main.sqlite")) {
+  console.log(available.version, available.time);
+}
+await litebackup.databases.restore("main.sqlite", "/tmp/main-restored.sqlite");
 ```
 
 ```sh
@@ -38,8 +50,7 @@ part of a more extensive restore test.
 import { Litebackup } from "@litebackup/sdk";
 
 const litebackup = new Litebackup();
-await litebackup.databases.restore("main.sqlite", {
-  path: "/tmp/main-before-migration.sqlite",
+await litebackup.databases.restore("main.sqlite", "/tmp/main-before-migration.sqlite", {
   time: "2026-11-15T09:30:00Z",
 });
 ```
@@ -101,8 +112,9 @@ with an insert from the restored copy into the current database.
 
 ## Recover after losing the server
 
-A surviving bucket plus the recovery kit's encryption key or your recovery
-passphrase can rebuild server metadata from the versions archived in your bucket.
+A surviving bucket plus the recovery kit, which holds the server's
+key-encryption key (KEK), or your recovery passphrase can rebuild server
+metadata from the versions archived in your bucket.
 
 Before recovery, stop the old server and ensure it cannot resume writing to
 the bucket. Recover into an **empty data directory** on the replacement host.
@@ -118,12 +130,12 @@ litebackup server recover \
   --data-directory /var/lib/litebackup-recovered \
   --provider aws --region us-east-1 --bucket YOUR_BUCKET \
   --access-key-id YOUR_ACCESS_KEY_ID \
-  --encryption-key-file /secure/recovery/encryption.key
+  --recovery-kit-file /secure/recovery/recovery.kit
 ```
 
 Use `--passphrase-file /secure/recovery/passphrase` instead of the
-`--encryption-key-file` option if you saved a recovery passphrase. Include
-`--prefix` if the original bucket used one. R2 and generic S3 providers need
+`--recovery-kit-file` option if you saved a recovery passphrase. Include
+`--bucket-key-prefix` if the original bucket used one. R2 and generic S3 providers need
 their original `--endpoint` too.
 
 Recovery is distinct from claiming a fresh empty server. Coordinate the

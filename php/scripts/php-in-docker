@@ -15,7 +15,7 @@ set -o errexit
 set -o nounset
 set -o pipefail
 
-PACKAGE_DIRECTORY="$(cd "$(dirname "${0}")/.." && pwd)"
+PACKAGE_DIRECTORY="$(cd "$(dirname "$0")/.." && pwd)"
 SDK_DIRECTORY="$(dirname "${PACKAGE_DIRECTORY}")"
 PHP_VERSION=8.4.28
 PHP_CACHE="${HOME}/.cache/litebackup-php/${PHP_VERSION}"
@@ -24,29 +24,29 @@ PHP_CACHE="${HOME}/.cache/litebackup-php/${PHP_VERSION}"
 TEST_DIRECTORY="$(dirname "${XDG_RUNTIME_DIR}")"
 
 docker build --quiet \
-    --build-arg "PHP_IMAGE=php:${PHP_VERSION}-cli" \
-    --tag "litebackup-php-test:${PHP_VERSION}" \
-    --file "${PACKAGE_DIRECTORY}/tests/Dockerfile" \
-    "${PACKAGE_DIRECTORY}/tests" > /dev/null
+  --build-arg "PHP_IMAGE=php:${PHP_VERSION}-cli" \
+  --tag "litebackup-php-test:${PHP_VERSION}" \
+  --file "${PACKAGE_DIRECTORY}/tests/Dockerfile" \
+  "${PACKAGE_DIRECTORY}/tests" > /dev/null
 mkdir --parents "${PHP_CACHE}/home"
 FORWARDED_VARIABLES=()
 for VARIABLE in LITEBACKUP_API_KEY LITEBACKUP_SESSION LITEBACKUP_PATH LITEBACKUP_DEVELOPMENT_HTTP \
-    XDG_RUNTIME_DIR XDG_STATE_HOME XDG_CONFIG_HOME HOME; do
-    if [[ -n "${!VARIABLE+set}" ]]; then
-        FORWARDED_VARIABLES+=(--env "${VARIABLE}")
-    fi
+  XDG_RUNTIME_DIR XDG_STATE_HOME XDG_CONFIG_HOME HOME; do
+  if [[ -n "${!VARIABLE+set}" ]]; then
+    FORWARDED_VARIABLES+=(--env "${VARIABLE}")
+  fi
 done
 exec docker run --rm \
-    --network host \
-    --user "$(id --user):$(id --group)" \
-    --volume "${SDK_DIRECTORY}:${SDK_DIRECTORY}" \
-    --volume "${LITEBACKUP_PATH}:${LITEBACKUP_PATH}:ro" \
-    --volume "${TEST_DIRECTORY}:${TEST_DIRECTORY}" \
-    --volume "${PHP_CACHE}/home:/tmp/composer-home" \
-    "${FORWARDED_VARIABLES[@]}" \
-    --env COMPOSER_HOME=/tmp/composer-home/composer \
-    --workdir "${PACKAGE_DIRECTORY}" \
-    "litebackup-php-test:${PHP_VERSION}" \
-    sh -c 'composer install --no-interaction --no-progress --quiet && exec php "${@}"' \
-    php-in-docker \
-    "${@}"
+  --network host \
+  --user "$(id --user):$(id --group)" \
+  --volume "${SDK_DIRECTORY}:${SDK_DIRECTORY}" \
+  --volume "${LITEBACKUP_PATH}:${LITEBACKUP_PATH}:ro" \
+  --volume "${TEST_DIRECTORY}:${TEST_DIRECTORY}" \
+  --volume "${PHP_CACHE}/home:/tmp/composer-home" \
+  "${FORWARDED_VARIABLES[@]}" \
+  --env COMPOSER_HOME=/tmp/composer-home/composer \
+  --workdir "${PACKAGE_DIRECTORY}" \
+  "litebackup-php-test:${PHP_VERSION}" \
+  sh -c 'composer install --no-interaction --no-progress --quiet && exec php "${@}"' \
+  php-in-docker \
+  "$@"

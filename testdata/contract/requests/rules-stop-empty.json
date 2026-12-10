@@ -1,6 +1,6 @@
 {
   "description": "Stopping a rule needs its ID; nothing is sent.",
-  "operation": "rules.stop",
+  "operation": "backups.stop_rule",
   "args": {
     "id": ""
   },

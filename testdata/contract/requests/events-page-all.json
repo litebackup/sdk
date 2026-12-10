@@ -10,13 +10,16 @@
     "method": "GET",
     "path": "/v1/events/list",
     "query": {
-      "after": "5",
+      "after_event_id": "5",
       "wait_millis": "30000",
       "limit": "10"
     }
   },
   "response": {
     "events": [],
-    "next": 5
+    "next_event_id": 5
+  },
+  "result": {
+    "next_cursor": "5"
   }
 }

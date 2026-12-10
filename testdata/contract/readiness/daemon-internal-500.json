@@ -1,0 +1,28 @@
+{
+  "description": "Any daemon answer other than invalid_argument and not_found, here a 500 internal, is unavailable with the error attached; nothing is raised.",
+  "operation": "databases.writer_ready",
+  "args": {
+    "name": "main.sqlite"
+  },
+  "request": {
+    "method": "GET",
+    "path": "/v1/databases/check-writer-readiness",
+    "query": {
+      "name": "main.sqlite"
+    }
+  },
+  "response": {
+    "status": 500,
+    "body": {
+      "code": "internal",
+      "message": "the daemon failed"
+    }
+  },
+  "expect": {
+    "ready": false,
+    "reason": "unavailable",
+    "lease_remaining": null,
+    "error": true,
+    "error_code": "internal"
+  }
+}

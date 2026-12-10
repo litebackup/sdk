@@ -1,0 +1,29 @@
+{
+  "description": "The daemon's reason is reported as it is: the database is not a failover origin.",
+  "operation": "databases.writer_ready",
+  "args": {
+    "name": "main.sqlite"
+  },
+  "request": {
+    "method": "GET",
+    "path": "/v1/databases/check-writer-readiness",
+    "query": {
+      "name": "main.sqlite"
+    }
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "name": "main.sqlite",
+      "ready": false,
+      "reason": "not_origin",
+      "lease_remaining_millis": 20000
+    }
+  },
+  "expect": {
+    "ready": false,
+    "reason": "not_origin",
+    "error": false,
+    "lease_remaining_maximum": "20000ms"
+  }
+}

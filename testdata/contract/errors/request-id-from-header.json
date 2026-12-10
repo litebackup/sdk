@@ -1,6 +1,6 @@
 {
   "description": "A body without request_id takes it from the Litebackup-Request-ID header.",
-  "operation": "rules.list",
+  "operation": "backups.list",
   "response": {
     "status": 502,
     "content_type": "text/plain",

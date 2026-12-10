@@ -1,0 +1,14 @@
+{
+  "description": "A handle that heard replica is not_origin without a request.",
+  "operation": "failover.writer_ready",
+  "role": "replica",
+  "args": {},
+  "request": null,
+  "response": null,
+  "expect": {
+    "ready": false,
+    "reason": "not_origin",
+    "lease_remaining": null,
+    "error": false
+  }
+}

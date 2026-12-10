@@ -1,4 +1,4 @@
-import { LitebackupError } from "./types.js";
+import { LitebackupError } from "./errors.js";
 
 /** Added to a server-side timeout for the client-side deadline, so the daemon's or CLI's own timeout answer arrives first. */
 export const deadlineGraceMillis = 30_000;

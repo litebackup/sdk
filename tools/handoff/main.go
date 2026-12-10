@@ -15,7 +15,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/litebackup/sdk/litebackup"
+	"github.com/litebackup/sdk/v2/litebackup"
 )
 
 // commandAdapter hands the work its path; the sqlite3 command opens and closes it per statement.

@@ -53,7 +53,7 @@
 //! # }
 //! ```
 //!
-//! Under `litebackup run --drain-durability cloud`, leave
+//! Under `litebackup run --drain-durability bucket`, leave
 //! [`StartupOptions::drain_on_shutdown`] off, so run's drain, which waits
 //! for the bucket, is the one that releases.
 
@@ -63,7 +63,7 @@ use std::time::Duration;
 
 use crate::client::Client;
 use crate::error::{Error, ErrorCode, Result};
-use crate::groups::{AcquireOptions, BackupOptions, ShutdownOptions};
+use crate::groups::{AcquireOptions, ShutdownOptions, StartBackupOptions};
 use crate::models::BackupRule;
 use crate::options::option_setters;
 
@@ -78,18 +78,18 @@ pub struct DatabaseBackup {
     /// The database file.
     pub path: PathBuf,
     /// The options [`Backups::start`](crate::Backups::start) gets.
-    pub options: BackupOptions,
+    pub options: StartBackupOptions,
 }
 
 impl DatabaseBackup {
     /// The backup of the file at `path`, with the default options.
     pub fn new(path: impl AsRef<Path>) -> Self {
-        Self { path: path.as_ref().to_path_buf(), options: BackupOptions::default() }
+        Self { path: path.as_ref().to_path_buf(), options: StartBackupOptions::default() }
     }
 
     /// The backup with these options.
     #[must_use]
-    pub fn options(mut self, options: BackupOptions) -> Self {
+    pub fn options(mut self, options: StartBackupOptions) -> Self {
         self.options = options;
         self
     }
@@ -185,17 +185,12 @@ pub async fn shutdown(client: &Client, options: &StartupOptions) -> Result<()> {
         let separator = if index == 0 { "" } else { "; " };
         let _ = write!(message, "{separator}{}: {}: {}", failure.name, failure.code, failure.message);
     }
-    Err(Error::new(ErrorCode::UNAVAILABLE, message))
+    Err(Error::new(ErrorCode::Unavailable, message))
 }
 
 /// The daemon's error under a message that names the database.
 fn naming(error: Error, message: String) -> Error {
-    Error::new(error.code().to_owned(), message)
-        .with_status(error.status())
-        .with_request_id(error.request_id().map(str::to_owned))
-        .with_field(error.field().map(str::to_owned))
-        .with_attributes(error.attributes().clone())
-        .with_source(error)
+    error.with_new_message(message)
 }
 
 /// Whether a path names an SQLite memory database, which has no file to back up.
@@ -215,7 +210,7 @@ fn memory_database(path: &Path) -> bool {
 /// # Errors
 ///
 /// `rule_exists` for a path saved with other settings, with the saved rule in
-/// `attributes()["rule"]`, and `invalid_argument` for a memory database or a
+/// [`Error::rule`], and `invalid_argument` for a memory database or a
 /// missing directory; each names the database.
 pub async fn register_backups(client: &Client, backups: &[DatabaseBackup]) -> Result<Vec<BackupRule>> {
     let mut rules = Vec::with_capacity(backups.len());
@@ -244,7 +239,7 @@ fn create_empty_database(path: &Path) -> Result<()> {
         && !directory.is_dir()
     {
         return Err(Error::new(
-            ErrorCode::INVALID_ARGUMENT,
+            ErrorCode::InvalidArgument,
             format!("the directory of {} does not exist", absolute.display()),
         ));
     }

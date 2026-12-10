@@ -1,0 +1,20 @@
+{
+  "description": "With no daemon running, writer_ready starts none: it answers unavailable with connection_failed attached, launches nothing, and raises nothing.",
+  "operation": "databases.writer_ready",
+  "client": "no_daemon",
+  "skip": {
+    "rust": "a Rust Client exists only connected: connect is the one place it launches, and writer_ready never connects"
+  },
+  "args": {
+    "name": "main.sqlite"
+  },
+  "request": null,
+  "response": null,
+  "expect": {
+    "ready": false,
+    "reason": "unavailable",
+    "lease_remaining": null,
+    "error": true,
+    "error_code": "connection_failed"
+  }
+}

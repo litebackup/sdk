@@ -11,58 +11,35 @@ use crate::client::Client;
 use crate::error::{Error, Result};
 use crate::foreground::checked_durability;
 use crate::models::{
-    AcquireResult, DatabaseStatus, DatabaseStatusList, Durability, ReleaseResult, RestorableVersion, RestoreResult,
-    RevertResult, VersionList, Writer,
+    AcquireResult, DatabaseStatus, DatabaseStatusList, Durability, ErrorCode, ReleaseResult, RestorableVersion,
+    RestoreResult, RevertResult, VersionList, Writer,
 };
 use crate::options::option_setters;
+use crate::page::{self, Page, PageOptions};
 use crate::pool::{Pool, PoolOptions};
+use crate::readiness::{self, WriterReadiness, WriterReadyOptions};
 use crate::umask::request_umask;
 use crate::wire::{self, Body, Call};
 
-/// Selects one page of a listing by name: [`Session::status`](crate::Session::status).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-#[non_exhaustive]
-pub struct PageOptions {
-    /// Lists names that sort after this one; pass the previous page's `next`.
-    pub after: Option<String>,
-    /// Lists at most this many, from 1 to 1000; 100 when unset.
-    pub limit: Option<u32>,
-}
+/// How often a sync with bucket durability asks whether the bucket holds its
+/// version yet.
+pub(crate) const BUCKET_DURABILITY_POLL: Duration = Duration::from_secs(1);
 
-option_setters!(PageOptions {
-    after: impl Into<String> => Some(after.into()),
-    limit: u32 => Some(limit),
-});
-
-/// Selects one page of databases: [`Databases::page`].
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-#[non_exhaustive]
-pub struct DatabasePageOptions {
-    /// Reads the page after the one that returned this as `next_cursor`;
-    /// the first page when unset.
-    pub cursor: Option<String>,
-    /// Lists at most this many, from 1 to 1000; 100 when unset.
-    pub limit: Option<u32>,
-}
-
-option_setters!(DatabasePageOptions {
-    cursor: impl Into<String> => Some(cursor.into()),
-    limit: u32 => Some(limit),
-});
-
-/// Selects versions: [`Databases::versions`] and its page and stream.
+/// Selects versions: [`Databases::versions`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct VersionsOptions {
-    /// Skips versions up to and including this one.
-    pub after: Option<i64>,
-    /// Lists at most this many versions; every version when unset, and none
-    /// for 0.
+    /// Reads on from a page's `next_cursor`, from
+    /// [`versions_page`](Databases::versions_page); the oldest version when
+    /// unset.
+    pub cursor: Option<String>,
+    /// Yields at most this many versions in all; every version when unset,
+    /// and none for 0.
     pub limit: Option<u32>,
 }
 
 option_setters!(VersionsOptions {
-    after: i64 => Some(after),
+    cursor: impl Into<String> => Some(cursor.into()),
     limit: u32 => Some(limit),
 });
 
@@ -103,12 +80,31 @@ option_setters!(RevertOptions {
     time: jiff::Timestamp => Some(time),
 });
 
+/// Options of [`Databases::sync`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct SyncOptions {
+    /// How far the version the sync made must reach before the call
+    /// returns: the server (the default), or the bucket too
+    /// ([`Durability::Bucket`]). The SDK waits for the bucket itself; the
+    /// daemon never sees this.
+    pub durability: Option<Durability>,
+    /// Bounds the whole call, the bucket wait included; past it the call
+    /// fails with `timeout`, and the daemon may still finish the sync.
+    pub timeout: Option<Duration>,
+}
+
+option_setters!(SyncOptions {
+    durability: Durability => Some(durability),
+    timeout: Duration => Some(timeout),
+});
+
 /// Options of [`Databases::offload`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct OffloadOptions {
     /// What the offload waits for before it removes the file: the server
-    /// (the daemon's default) or the bucket too ([`Durability::CLOUD`]).
+    /// (the daemon's default) or the bucket too ([`Durability::Bucket`]).
     pub durability: Option<Durability>,
 }
 
@@ -116,7 +112,7 @@ option_setters!(OffloadOptions {
     durability: Durability => Some(durability),
 });
 
-/// Options of [`Databases::acquire`].
+/// Options of [`Databases::acquire`] and [`Databases::try_acquire`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[non_exhaustive]
 #[allow(clippy::struct_excessive_bools, reason = "each flag is a request field of its own, as every SDK spells it")]
@@ -124,53 +120,53 @@ pub struct AcquireOptions {
     /// The local file; the path this machine already uses when unset, which
     /// brings an offloaded database back.
     pub path: Option<PathBuf>,
-    /// Checkpoints on release and VACUUMs past the freelist threshold.
-    pub maintenance: bool,
+    /// Refuses a database neither the server nor this machine has with
+    /// `not_found`; without it the acquire creates the database, an empty
+    /// file at its path.
+    pub require_existing: bool,
+    /// Replaces a local file that diverged from the server head with the
+    /// head, discarding its writes the head lacks. Without it such a file is
+    /// refused with `conflict` and left untouched.
+    pub discard_local: bool,
     /// Lets Litebackup remove the local copy once `offload_durability` holds
     /// the released version.
     pub offload_on_release: bool,
     /// What an offload of the released copy waits for: the server (the
     /// default) or the bucket too.
     pub offload_durability: Option<Durability>,
-    /// What other machines see as the writer.
-    pub machine_label: Option<String>,
+    /// Checkpoints on release and VACUUMs past the freelist threshold.
+    pub maintenance: bool,
     /// Bounds downloading the head.
     pub timeout: Option<Duration>,
+    /// The file mode creation mask a file the acquire creates gets; this
+    /// process's umask when unset.
+    pub umask: Option<u32>,
+    /// What other machines see as the writer.
+    pub machine_label: Option<String>,
     /// How long to wait while another machine holds the write lock, trying
     /// again until it is released; unset fails at once with
     /// `lock_unavailable`. The call may take `timeout` plus this.
     pub lock_timeout: Option<Duration>,
-    /// The file mode creation mask a file the acquire creates gets; this
-    /// process's umask when unset.
-    pub umask: Option<u32>,
-    /// Replaces a local file that diverged from the server head with the
-    /// head, discarding its writes the head lacks. Without it such a file is
-    /// refused with `conflict` and left untouched.
-    pub discard_local: bool,
-    /// Refuses a database neither the server nor this machine has with
-    /// `not_found`; without it the acquire creates the database, an empty
-    /// file at its path.
-    pub existing: bool,
 }
 
 option_setters!(AcquireOptions {
     path: impl AsRef<Path> => Some(path.as_ref().to_path_buf()),
-    maintenance: bool => maintenance,
+    require_existing: bool => require_existing,
+    discard_local: bool => discard_local,
     offload_on_release: bool => offload_on_release,
     offload_durability: Durability => Some(offload_durability),
-    machine_label: impl Into<String> => Some(machine_label.into()),
+    maintenance: bool => maintenance,
     timeout: Duration => Some(timeout),
-    lock_timeout: Duration => Some(lock_timeout),
     umask: u32 => Some(umask),
-    discard_local: bool => discard_local,
-    existing: bool => existing,
+    machine_label: impl Into<String> => Some(machine_label.into()),
+    lock_timeout: Duration => Some(lock_timeout),
 });
 
 /// Options of [`Databases::release`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct ReleaseOptions {
-    /// How far the final sync must reach: server or cloud; the daemon's
+    /// How far the final sync must reach: server or bucket; the daemon's
     /// default when unset.
     pub durability: Option<Durability>,
     /// Removes the local file once `durability` holds the released version.
@@ -211,78 +207,59 @@ impl<'c> Databases<'c> {
     ///
     /// `not_found` for a database neither the server nor this machine has.
     pub async fn get(&self, name: &str) -> Result<DatabaseStatus> {
-        self.client.call(Call::get("/v1/databases/status", vec![("name", name.to_owned())])).await
+        self.client.call(Call::get("/v1/databases/get", vec![("name", name.to_owned())])).await
     }
 
-    /// One page of databases in name order; pass its `next_cursor` as
-    /// `cursor` to continue. It is `None` on the last page.
+    /// One page of databases in name order.
     ///
     /// # Errors
     ///
     /// `invalid_argument` for a limit outside 1 to 1000.
-    pub async fn page(&self, options: DatabasePageOptions) -> Result<DatabaseStatusList> {
+    pub async fn page(&self, options: PageOptions) -> Result<Page<DatabaseStatus>> {
         let query = wire::page_query(options.cursor.as_deref(), options.limit)?;
-        self.client.call(Call::get("/v1/databases/list", query)).await
+        let page: DatabaseStatusList = self.client.call(Call::get("/v1/databases/list", query)).await?;
+        Ok(Page::new(page.databases, page.next_cursor))
     }
 
-    /// Every database, page by page as the stream is read.
-    pub fn all(&self) -> impl Stream<Item = Result<DatabaseStatus>> + Send + 'c {
+    /// Every database in name order, reading pages as the stream is read.
+    /// The stream ends with the first error.
+    pub fn list(&self) -> impl Stream<Item = Result<DatabaseStatus>> + Send + 'c {
         let client = self.client;
-        let pages = PagesState { cursor: None, done: false, buffered: VecDeque::new() };
-        futures_util::stream::unfold(pages, move |mut pages| async move {
-            loop {
-                if let Some(database) = pages.buffered.pop_front() {
-                    return Some((Ok(database), pages));
-                }
-                if pages.done {
-                    return None;
-                }
-                let options = DatabasePageOptions { cursor: pages.cursor.take(), ..DatabasePageOptions::default() };
-                match Databases::new(client).page(options).await {
-                    Ok(page) => {
-                        pages.buffered.extend(page.databases);
-                        pages.cursor = page.next_cursor.filter(|next| !next.is_empty());
-                        pages.done = pages.cursor.is_none();
-                    }
-                    Err(error) => {
-                        pages.done = true;
-                        return Some((Err(error), pages));
-                    }
-                }
-            }
+        page::every_item(move |cursor| {
+            let options = PageOptions { cursor, limit: None };
+            async move { Databases::new(client).page(options).await }
         })
     }
 
-    /// Every database, collected.
+    /// One page of the versions the server restores, oldest first. The
+    /// cursor is the server's and opaque.
     ///
     /// # Errors
     ///
-    /// The first page's error.
-    pub async fn list(&self) -> Result<Vec<DatabaseStatus>> {
-        read_listing(self.all()).await
+    /// `not_found` for a database the server does not have, and
+    /// `invalid_argument` for a cursor no page returned.
+    pub async fn versions_page(&self, name: &str, options: PageOptions) -> Result<Page<RestorableVersion>> {
+        let page = self.version_list(name, options.cursor.as_deref(), options.limit).await?;
+        let next_cursor = page.next_cursor.filter(|next| !next.is_empty());
+        Ok(Page::new(page.versions, next_cursor))
     }
 
-    /// One page of the versions the server restores, oldest first; pass its
-    /// `next` as `after` to continue, 0 meaning no more.
-    ///
-    /// # Errors
-    ///
-    /// `not_found` for a database the server does not have.
-    pub async fn versions_page(&self, name: &str, options: VersionsOptions) -> Result<VersionList> {
+    async fn version_list(&self, name: &str, cursor: Option<&str>, limit: Option<u32>) -> Result<VersionList> {
         let mut query = vec![("name", name.to_owned())];
-        if let Some(after) = options.after.filter(|after| *after > 0) {
-            query.push(("after", after.to_string()));
+        if let Some(cursor) = cursor.filter(|cursor| !cursor.is_empty()) {
+            query.push(("cursor", cursor.to_owned()));
         }
-        if let Some(limit) = options.limit {
+        if let Some(limit) = limit {
             query.push(("limit", limit.to_string()));
         }
-        self.client.call(Call::get("/v1/databases/versions", query)).await
+        self.client.call(Call::get("/v1/databases/list-versions", query)).await
     }
 
-    /// The versions the server restores, oldest first, page by page as the
-    /// stream is read; at most `limit` when set.
+    /// The versions the server restores, oldest first, reading pages as the
+    /// stream is read; at most `limit` in all when set. The stream ends with
+    /// the first error.
     #[allow(clippy::needless_pass_by_value, reason = "every call takes its options by value")]
-    pub fn all_versions(
+    pub fn versions(
         &self,
         name: &str,
         options: VersionsOptions,
@@ -290,7 +267,7 @@ impl<'c> Databases<'c> {
         let client = self.client;
         let walk = VersionsState {
             name: name.to_owned(),
-            after: options.after.unwrap_or(0),
+            cursor: options.cursor,
             remaining: options.limit,
             buffered: VecDeque::new(),
             done: options.limit == Some(0),
@@ -307,12 +284,14 @@ impl<'c> Databases<'c> {
                 if walk.done {
                     return None;
                 }
-                let page_options = VersionsOptions { after: Some(walk.after), limit: walk.remaining };
-                match Databases::new(client).versions_page(&walk.name, page_options).await {
+                // A page holds at most the daemon's page limit, however many
+                // versions are left to yield.
+                let limit = walk.remaining.map(|remaining| remaining.min(wire::MAXIMUM_PAGE_LIMIT));
+                match Databases::new(client).version_list(&walk.name, walk.cursor.as_deref(), limit).await {
                     Ok(page) => {
-                        let next = page.next.unwrap_or(0);
-                        walk.done = next == 0 || next <= walk.after || page.versions.is_empty();
-                        walk.after = next;
+                        let next = page.next_cursor.filter(|next| !next.is_empty());
+                        walk.done = next.is_none() || next == walk.cursor || page.versions.is_empty();
+                        walk.cursor = next;
                         walk.buffered.extend(page.versions);
                     }
                     Err(error) => {
@@ -322,15 +301,6 @@ impl<'c> Databases<'c> {
                 }
             }
         })
-    }
-
-    /// The versions the server restores, oldest first, collected.
-    ///
-    /// # Errors
-    ///
-    /// The first page's error.
-    pub async fn versions(&self, name: &str, options: VersionsOptions) -> Result<Vec<RestorableVersion>> {
-        read_listing(self.all_versions(name, options)).await
     }
 
     /// Writes a version to a new file and checks it. An existing file is
@@ -383,23 +353,51 @@ impl<'c> Databases<'c> {
     }
 
     /// Backs a database up now, whatever its backup latency, and returns once
-    /// the server acknowledged a capture taken after the call.
+    /// the server acknowledged a capture taken after the call; with
+    /// [`Durability::Bucket`], once the bucket holds that version too
+    /// (`synced_bucket.version` at least the sync's `synced_server.version`),
+    /// reading the status once a second until then.
     ///
     /// # Errors
     ///
-    /// The daemon's error, such as `not_found`.
-    pub async fn sync(&self, name: &str) -> Result<DatabaseStatus> {
-        let body = Body::new().text("name", name);
-        self.client.call(Call::post("/v1/databases/sync", body)).await
+    /// The daemon's error, such as `not_found`; `timeout` past the timeout;
+    /// and `invalid_argument` for [`Durability::None`].
+    pub async fn sync(&self, name: &str, options: SyncOptions) -> Result<DatabaseStatus> {
+        let durability = checked_durability(options.durability.as_ref())?.unwrap_or(Durability::Server);
+        let synced = async {
+            let body = Body::new().text("name", name);
+            let mut status: DatabaseStatus = self.client.call(Call::post("/v1/databases/sync", body)).await?;
+            if durability != Durability::Bucket {
+                return Ok(status);
+            }
+            let target = status.synced_server.version;
+            while status.synced_bucket.version < target {
+                self.client.sleep(BUCKET_DURABILITY_POLL).await?;
+                status = self.get(name).await?;
+            }
+            Ok(status)
+        };
+        match options.timeout.filter(|timeout| !timeout.is_zero()) {
+            None => synced.await,
+            Some(timeout) => tokio::time::timeout(timeout, synced).await.unwrap_or_else(|_| {
+                Err(Error::new(
+                    ErrorCode::Timeout,
+                    format!(
+                        "{name} did not reach {durability} durability within the timeout; the daemon may still \
+                         finish the sync"
+                    ),
+                ))
+            }),
+        }
     }
 
     /// Removes the local file of a released database once the server holds
-    /// its last version, or the bucket with [`Durability::CLOUD`]; until then
+    /// its last version, or the bucket with [`Durability::Bucket`]; until then
     /// it fails with `not_durable`. Acquiring brings it back.
     ///
     /// # Errors
     ///
-    /// `invalid_argument` for a durability other than server or cloud.
+    /// `invalid_argument` for a durability other than server or bucket.
     pub async fn offload(&self, name: &str, options: OffloadOptions) -> Result<DatabaseStatus> {
         let durability = checked_durability(options.durability.as_ref())?;
         let body =
@@ -413,23 +411,55 @@ impl<'c> Databases<'c> {
     ///
     /// The daemon's error, such as `not_found`.
     pub async fn writer(&self, name: &str) -> Result<Writer> {
-        self.client.call(Call::get("/v1/databases/writer", vec![("name", name.to_owned())])).await
+        self.client.call(Call::get("/v1/databases/get-writer", vec![("name", name.to_owned())])).await
+    }
+
+    /// Whether this machine may take a write to the database now, as the
+    /// daemon decides from its writer lock and status, with the call's own
+    /// round trip taken from the lease: the answer a health check, a load
+    /// balancer probe, and a background writer all need.
+    ///
+    /// ```no_run
+    /// # async fn example(client: &litebackup::Client) -> litebackup::Result<()> {
+    /// let readiness = client.databases().writer_ready("main.sqlite", Default::default()).await?;
+    /// let status = if readiness.ready { 200 } else { 503 };
+    /// # let _ = status;
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// Every failure but the three below is not ready with
+    /// [`ReadinessReason::Unavailable`](crate::ReadinessReason::Unavailable)
+    /// and the error in [`WriterReadiness::error`]: a daemon that does not
+    /// answer within the timeout (500 ms unless set) or cannot be reached,
+    /// and every other daemon error, such as `unavailable` from a paused
+    /// daemon, `timeout`, `cancelled`, `rate_limited`, or
+    /// `client_unsupported`. So a health check never fails for what it should
+    /// report as 503. The call never starts the daemon.
+    ///
+    /// # Errors
+    ///
+    /// `invalid_argument` for a bad argument, `not_found` for a database
+    /// this machine does not track, and `closed` once the client closed.
+    pub async fn writer_ready(&self, name: &str, options: WriterReadyOptions) -> Result<WriterReadiness> {
+        readiness::writer_ready(self.client, name, &options).await
     }
 
     /// Takes the write lock on a database and makes the local file the
     /// server's head, for worker pools that move databases between machines.
     /// A database neither the server nor this machine has is created, an
-    /// empty file at its path, unless `existing` is set. A pool acquires,
-    /// opens, closes, and releases around a closure.
+    /// empty file at its path, unless `require_existing` is set. A pool
+    /// acquires, opens, closes, and releases around a closure.
     ///
     /// # Errors
     ///
     /// `lock_unavailable` while another machine writes it, `conflict` for a
-    /// local file that diverged, `not_found` with `existing` for a database
-    /// nowhere, and `invalid_argument` for a bad umask or offload durability.
+    /// local file that diverged, `not_found` with `require_existing` for a
+    /// database nowhere, and `invalid_argument` for a bad umask or offload
+    /// durability.
     pub async fn acquire(&self, name: &str, options: AcquireOptions) -> Result<AcquireResult> {
         let offload_durability = checked_durability(options.offload_durability.as_ref())?
-            .filter(|durability| *durability != Durability::SERVER);
+            .filter(|durability| *durability != Durability::Server);
         let path = match wire::supplied(options.path.as_deref()) {
             Some(path) => Some(wire::absolute_path(path)?),
             None => None,
@@ -440,7 +470,7 @@ impl<'c> Databases<'c> {
             .optional_text("path", path.as_deref())
             .flag("maintenance", options.maintenance)
             .flag("discard_local", options.discard_local)
-            .flag("existing", options.existing)
+            .flag("existing", options.require_existing)
             .flag("offload_on_release", options.offload_on_release)
             .optional_text("offload_durability", offload_durability.as_ref().map(Durability::as_str))
             .optional_text("machine_label", options.machine_label.as_deref())
@@ -455,49 +485,46 @@ impl<'c> Databases<'c> {
         self.client.call(Call::post("/v1/databases/acquire", body).with_timeout(call_timeout)).await
     }
 
+    /// Acquires as [`acquire`](Self::acquire) does, but answers `None`
+    /// instead of failing when another machine holds the write lock.
+    ///
+    /// # Errors
+    ///
+    /// Every error of [`acquire`](Self::acquire) but `lock_unavailable`.
+    pub async fn try_acquire(&self, name: &str, options: AcquireOptions) -> Result<Option<AcquireResult>> {
+        match self.acquire(name, options).await {
+            Ok(acquired) => Ok(Some(acquired)),
+            Err(error) if error.is_code(ErrorCode::LockUnavailable) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
     /// Syncs an acquired database a final time, runs its maintenance, and
     /// releases its write lock. Every connection to it must be closed first,
     /// or it fails with `still_open` once the timeout runs out.
     ///
     /// # Errors
     ///
-    /// `still_open`, `rule_database` for a backup rule's database, or the
-    /// daemon's other errors.
+    /// `still_open`, `rule_database` for a backup rule's database, the
+    /// daemon's other errors, and `invalid_argument` for
+    /// [`Durability::None`].
     pub async fn release(&self, name: &str, options: ReleaseOptions) -> Result<ReleaseResult> {
+        let durability = checked_durability(options.durability.as_ref())?;
         let body = Body::new()
             .text("name", name)
-            .optional_text("durability", options.durability.as_ref().map(Durability::as_str))
+            .optional_text("durability", durability.as_ref().map(Durability::as_str))
             .flag("offload", options.offload)
             .millis("timeout_millis", options.timeout);
         self.client.call(Call::post("/v1/databases/release", body).with_timeout(options.timeout)).await
     }
 }
 
-/// Where [`Databases::all`] is: the next page's cursor (`None` for the
-/// first page), whether the last page was read, and the databases not yet
-/// yielded.
-struct PagesState {
-    cursor: Option<String>,
-    done: bool,
-    buffered: VecDeque<DatabaseStatus>,
-}
-
-/// Where [`Databases::all_versions`] is.
+/// Where [`Databases::versions`] is: the cursor of the next page, `None`
+/// for the first.
 struct VersionsState {
     name: String,
-    after: i64,
+    cursor: Option<String>,
     remaining: Option<u32>,
     buffered: VecDeque<RestorableVersion>,
     done: bool,
-}
-
-/// Reads a listing's stream to its end, stopping at its first error.
-pub(crate) async fn read_listing<T>(stream: impl Stream<Item = Result<T>>) -> Result<Vec<T>> {
-    use futures_util::StreamExt as _;
-    let mut stream = std::pin::pin!(stream);
-    let mut items = Vec::new();
-    while let Some(item) = stream.next().await {
-        items.push(item?);
-    }
-    Ok(items)
 }

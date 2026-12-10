@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use litebackup::{Adapter, BoxError, CancellationToken, CloseError, Durability, LeaseError, LeaseOptions, PoolOptions};
+use litebackup::{Adapter, BoxError, Cancellation, CloseError, Durability, LeaseError, LeaseOptions, PoolOptions};
 use serde_json::{Map, Value, json};
 use support::{Answer, FakeDaemon, client_to, duration, fixture_names, read_fixture, skip_reason};
 
@@ -75,7 +75,7 @@ fn answers(fixture: &Map<String, Value>, name: &str, failing: &[String]) -> Vec<
         (
             "sync",
             json!({"name": name, "path": "/x", "role": "origin", "state": "synced", "acquired": true,
-                   "synced_server": {"version": 3}, "synced_cloud": {"version": 3}}),
+                   "synced_server": {"version": 3}, "synced_bucket": {"version": 3}}),
         ),
         (
             "release",
@@ -136,10 +136,26 @@ fn check_raised(context: &str, raised: &[Raised<'_>], expected: &[Value]) {
     }
 }
 
+/// What a `lease_cleanup_failed` error left, as the fixtures' `attributes`.
+fn cleanup_attributes(error: &litebackup::Error) -> Value {
+    let cleanup = error.lease_cleanup().expect("what the cleanup left");
+    let mut attributes = Map::new();
+    attributes.insert("step".to_owned(), Value::from(cleanup.step.as_str()));
+    attributes.insert("name".to_owned(), Value::from(cleanup.name.as_str()));
+    attributes.insert("path".to_owned(), Value::from(cleanup.path.to_str().expect("a UTF-8 path")));
+    if let Some(acquired) = cleanup.acquired {
+        attributes.insert("acquired".to_owned(), Value::from(acquired));
+    }
+    if let Some(durability) = &cleanup.durability {
+        attributes.insert("durability".to_owned(), Value::from(durability.as_str()));
+    }
+    Value::Object(attributes)
+}
+
 fn check_litebackup_error(context: &str, error: &litebackup::Error, expected: &Value) {
-    assert_eq!(error.code(), expected["code"].as_str().expect("a code"), "{context}: {error}");
+    assert_eq!(error.code().as_str(), expected["code"].as_str().expect("a code"), "{context}: {error}");
     if let Some(attributes) = expected.get("attributes") {
-        assert_eq!(&Value::Object(error.attributes().clone()), attributes, "{context}");
+        assert_eq!(&cleanup_attributes(error), attributes, "{context}");
     }
     if let Some(step) = expected.get("step").and_then(Value::as_str) {
         assert_eq!(error.lease_cleanup().map(|cleanup| cleanup.step.as_str()), Some(step), "{context}");
@@ -156,7 +172,7 @@ fn check_litebackup_error(context: &str, error: &litebackup::Error, expected: &V
         Some("release") => {
             let cause =
                 source.and_then(|source| source.downcast_ref::<litebackup::Error>()).expect("the release's error");
-            assert_eq!(cause.code(), "unavailable", "{context}");
+            assert_eq!(cause.code().as_str(), "unavailable", "{context}");
         }
         _ => {}
     }
@@ -193,10 +209,10 @@ async fn check_lifecycle(name: &str) {
     let mut pool_options = PoolOptions::default();
     pool_options.cleanup_timeout = lease.get("cleanup_timeout").and_then(Value::as_str).map(duration);
     let cancel = fixture.get("cancel").and_then(Value::as_str);
-    let token = CancellationToken::new();
+    let token = Cancellation::new();
     let mut options = LeaseOptions::default();
     options.path = lease.get("path").and_then(Value::as_str).map(PathBuf::from);
-    options.durability = lease.get("durability").and_then(Value::as_str).map(Durability::new);
+    options.durability = lease.get("durability").and_then(Value::as_str).map(Durability::from);
     options.offload = lease.get("offload").and_then(Value::as_bool).unwrap_or(false);
     options.require_existing = lease.get("require_existing").and_then(Value::as_bool).unwrap_or(false);
     options.cancellation = Some(token.clone());

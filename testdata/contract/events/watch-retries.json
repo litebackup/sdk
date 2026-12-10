@@ -11,7 +11,7 @@
         "method": "GET",
         "path": "/v1/events/list",
         "query": {
-          "after": "3",
+          "after_event_id": "3",
           "wait_millis": "30000"
         }
       },
@@ -28,7 +28,7 @@
         "method": "GET",
         "path": "/v1/events/list",
         "query": {
-          "after": "3",
+          "after_event_id": "3",
           "wait_millis": "30000"
         }
       },
@@ -44,7 +44,7 @@
               "message": "version 4"
             }
           ],
-          "next": 4
+          "next_event_id": 4
         }
       }
     }

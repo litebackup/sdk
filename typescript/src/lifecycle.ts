@@ -1,6 +1,9 @@
-import type { Litebackup, SignalOptions } from "./client.js";
+import type { SignalOptions } from "./arguments.js";
+import type { Litebackup } from "./client.js";
+import { ErrorCode } from "./closed-sets.js";
 import type { PathSource } from "./location.js";
-import { LitebackupError, type AcquireResult, type ShutdownResult } from "./types.js";
+import { LitebackupError } from "./errors.js";
+import type { AcquireResult, ShutdownResult } from "./results.js";
 
 /** How long an acquire at startup waits for the lease of a predecessor that stopped without a drain. */
 const startLockTimeout = "5m";
@@ -85,7 +88,7 @@ export class Lifecycle {
       const result = await this.#client.databases.acquire(database.name, { path: database.path, lockTimeout: startLockTimeout, signal: options.signal });
       if (!result.database.acquired) {
         throw new LitebackupError(
-          "invalid_argument",
+          ErrorCode.invalidArgument,
           `${database.name} is a backup rule's database on this machine, which keeps its write lock; remove it from acquire or stop its backup`,
           0,
         );
@@ -155,5 +158,5 @@ function raiseSignalAgain(signal: NodeJS.Signals): void {
 function drainResult(result: ShutdownResult): void {
   if (result.failures.length === 0) return;
   const failures = result.failures.map((failure) => `${failure.name}: ${failure.code}: ${failure.message}`);
-  throw new LitebackupError("unavailable", `drain incomplete: ${failures.join("; ")}`, 0);
+  throw new LitebackupError(ErrorCode.unavailable, `drain incomplete: ${failures.join("; ")}`, 0);
 }

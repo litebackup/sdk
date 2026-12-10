@@ -25,11 +25,14 @@ pub(crate) struct CapturedOutput {
 
 impl CapturedOutput {
     /// Reads a pipe to its end in a task of its own.
-    fn read_from(pipe: Option<impl AsyncRead + Unpin + Send + 'static>) -> (Self, Option<tokio::task::JoinHandle<()>>) {
+    fn read_from(
+        runtime: &tokio::runtime::Handle,
+        pipe: Option<impl AsyncRead + Unpin + Send + 'static>,
+    ) -> (Self, Option<tokio::task::JoinHandle<()>>) {
         let output = Self::default();
         let reader = pipe.map(|mut pipe| {
             let bytes = Arc::clone(&output.bytes);
-            tokio::spawn(async move {
+            runtime.spawn(async move {
                 let mut chunk = [0_u8; 8192];
                 while let Ok(read) = pipe.read(&mut chunk).await {
                     if read == 0 {
@@ -63,6 +66,7 @@ impl ChildCommand {
     /// it is there but cannot run. Dropping it kills the command.
     pub(crate) fn start(command: &[String], environment: &Environment, read_output: bool) -> Result<Self> {
         let (program, arguments) = command.split_first().ok_or_else(|| Error::invalid_argument("an empty command"))?;
+        let runtime = tokio::runtime::Handle::try_current().map_err(|_| Error::no_runtime())?;
         let mut process = Command::new(program);
         process
             .args(arguments)
@@ -79,11 +83,11 @@ impl ChildCommand {
             if error.kind() == std::io::ErrorKind::NotFound {
                 binary::start_failure(Path::new(program), &format!("it could not be started: {error}"))
             } else {
-                Error::new(ErrorCode::LAUNCH_FAILED, format!("starting {program} failed: {error}")).with_source(error)
+                Error::new(ErrorCode::LaunchFailed, format!("starting {program} failed: {error}")).with_source(error)
             }
         })?;
-        let (output, output_reader) = CapturedOutput::read_from(child.stdout.take());
-        let (error_output, error_reader) = CapturedOutput::read_from(child.stderr.take());
+        let (output, output_reader) = CapturedOutput::read_from(&runtime, child.stdout.take());
+        let (error_output, error_reader) = CapturedOutput::read_from(&runtime, child.stderr.take());
         let readers = output_reader.into_iter().chain(error_reader).collect();
         Ok(Self { child, output, error_output, readers })
     }

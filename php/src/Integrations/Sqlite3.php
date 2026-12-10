@@ -6,7 +6,8 @@ namespace Litebackup\Integrations;
 
 use Exception;
 use Litebackup\Adapter;
-use Litebackup\LitebackupError;
+use Litebackup\Internal\Errors;
+use Litebackup\LitebackupException;
 use SQLite3 as SqliteDatabase;
 
 /**
@@ -15,9 +16,11 @@ use SQLite3 as SqliteDatabase;
  *     $pool = $litebackup->databases->pool(Litebackup\Integrations\Sqlite3::adapter());
  *
  * The adapter opens existing files with SQLITE3_OPEN_READWRITE, which never
- * creates one; a missing file throws LitebackupError with code not_found.
+ * creates one; a missing file throws LitebackupException with code not_found.
  * Closing rolls back a transaction work left open, never commits it, and
  * closes the database. Commit what work should keep.
+ *
+ * @implements Adapter<SqliteDatabase>
  */
 final class Sqlite3 implements Adapter
 {
@@ -37,7 +40,7 @@ final class Sqlite3 implements Adapter
     {
         $listing = $database->query('PRAGMA database_list');
         if ($listing === false) {
-            throw LitebackupError::invalidArgument('PRAGMA database_list failed on this database');
+            throw Errors::invalidArgument('PRAGMA database_list failed on this database');
         }
         $entries = [];
         while (($entry = $listing->fetchArray(SQLITE3_ASSOC)) !== false) {
@@ -47,7 +50,7 @@ final class Sqlite3 implements Adapter
         return SqliteFile::fileFromDatabaseList($entries, $schema);
     }
 
-    public function open(string $path): object
+    public function open(string $path): SqliteDatabase
     {
         SqliteFile::requireExistingFile($path);
         $database = new SqliteDatabase($path, SQLITE3_OPEN_READWRITE, $this->encryptionKey ?? '');
@@ -57,8 +60,9 @@ final class Sqlite3 implements Adapter
 
     public function close(object $handle): void
     {
+        // @phpstan-ignore instanceof.alwaysTrue (a caller without PHPStan can pass another object)
         if (!$handle instanceof SqliteDatabase) {
-            throw LitebackupError::invalidArgument('the SQLite3 adapter closes SQLite3 databases, got ' . get_debug_type($handle));
+            throw Errors::invalidArgument('the SQLite3 adapter closes SQLite3 databases, got ' . get_debug_type($handle));
         }
         try {
             $handle->exec('ROLLBACK');
@@ -68,7 +72,7 @@ final class Sqlite3 implements Adapter
             }
         }
         if (!$handle->close()) {
-            throw LitebackupError::invalidArgument('closing the SQLite3 database failed: ' . $handle->lastErrorMsg());
+            throw Errors::invalidArgument('closing the SQLite3 database failed: ' . $handle->lastErrorMsg());
         }
     }
 }

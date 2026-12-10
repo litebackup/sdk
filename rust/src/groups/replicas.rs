@@ -9,12 +9,13 @@ use crate::client::Client;
 use crate::error::{Error, ErrorCode, Result};
 use crate::models::{DatabaseStatus, PrefixReplica, ReplicaList, ReplicaResult, WriteProtection};
 use crate::options::option_setters;
+use crate::page::{self, Page};
 use crate::wire::{self, Body, Call};
 
 /// Options of [`Replicas::start`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[non_exhaustive]
-pub struct ReplicaOptions {
+pub struct StartReplicaOptions {
     /// The replica file; the path this machine uses when unset.
     pub path: Option<PathBuf>,
     /// How the replica keeps app writes out: lock (the daemon's default),
@@ -24,7 +25,7 @@ pub struct ReplicaOptions {
     pub timeout: Option<Duration>,
 }
 
-option_setters!(ReplicaOptions {
+option_setters!(StartReplicaOptions {
     path: impl AsRef<Path> => Some(path.as_ref().to_path_buf()),
     write_protection: WriteProtection => Some(write_protection),
     timeout: Duration => Some(timeout),
@@ -33,13 +34,13 @@ option_setters!(ReplicaOptions {
 /// Options of [`Replicas::start_prefix`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[non_exhaustive]
-pub struct PrefixReplicaOptions {
+pub struct StartPrefixReplicaOptions {
     /// How each replica keeps app writes out: lock (the daemon's default),
     /// detect, or none.
     pub write_protection: Option<WriteProtection>,
 }
 
-option_setters!(PrefixReplicaOptions {
+option_setters!(StartPrefixReplicaOptions {
     write_protection: WriteProtection => Some(write_protection),
 });
 
@@ -61,7 +62,7 @@ impl<'c> Replicas<'c> {
     ///
     /// `not_found` for a database the server does not have, or
     /// `invalid_response` when the daemon returns no replica.
-    pub async fn start(&self, name: &str, options: ReplicaOptions) -> Result<DatabaseStatus> {
+    pub async fn start(&self, name: &str, options: StartReplicaOptions) -> Result<DatabaseStatus> {
         let path = match wire::supplied(options.path.as_deref()) {
             Some(path) => Some(wire::absolute_path(path)?),
             None => None,
@@ -88,14 +89,14 @@ impl<'c> Replicas<'c> {
         &self,
         prefix: &str,
         directory: impl AsRef<Path>,
-        options: PrefixReplicaOptions,
+        options: StartPrefixReplicaOptions,
     ) -> Result<PrefixReplica> {
         let directory = directory.as_ref();
         if directory.as_os_str().is_empty() {
             return Err(Error::invalid_argument("replicating a prefix needs a directory"));
         }
         let body = Body::new()
-            .text("prefix", prefix)
+            .text("name_prefix", prefix)
             .text("directory", &wire::absolute_path(directory)?)
             .optional_text("write_protection", options.write_protection.as_ref().map(WriteProtection::as_str));
         let started: ReplicaResult = self.client.call(Call::post("/v1/replicas/start", body)).await?;
@@ -109,19 +110,30 @@ impl<'c> Replicas<'c> {
     ///
     /// The daemon's error, or `connection_failed` when it does not answer.
     pub async fn list(&self) -> Result<ReplicaList> {
+        let client = self.client;
+        // The shared page stream ends on a cursor that is none, empty, or
+        // the one just sent, so a daemon that repeats a cursor cannot make
+        // the listing loop.
+        let listed = page::every_item(move |cursor: Option<String>| async move {
+            let query = wire::page_query(cursor.as_deref(), Some(wire::LIST_PAGE_LIMIT))?;
+            let page: ReplicaList = client.call(Call::get("/v1/replicas/list", query)).await?;
+            let items = page
+                .prefixes
+                .into_iter()
+                .map(Listed::Prefix)
+                .chain(page.replicas.into_iter().map(|replica| Listed::Replica(Box::new(replica))))
+                .collect();
+            Ok(Page::new(items, page.next_cursor))
+        });
         let mut prefixes = Vec::new();
         let mut replicas = Vec::new();
-        let mut cursor: Option<String> = None;
-        loop {
-            let query = wire::page_query(cursor.as_deref(), Some(wire::LIST_PAGE_LIMIT))?;
-            let page: ReplicaList = self.client.call(Call::get("/v1/replicas/list", query)).await?;
-            prefixes.extend(page.prefixes);
-            replicas.extend(page.replicas);
-            match page.next_cursor.filter(|next| !next.is_empty()) {
-                Some(next) => cursor = Some(next),
-                None => return Ok(ReplicaList { prefixes, replicas, next_cursor: None }),
+        for item in page::read_listing(listed).await? {
+            match item {
+                Listed::Prefix(prefix) => prefixes.push(prefix),
+                Listed::Replica(replica) => replicas.push(*replica),
             }
         }
+        Ok(ReplicaList { prefixes, replicas, next_cursor: None })
     }
 
     /// Stops a replica. The file stays, unlocked, at its last version.
@@ -145,13 +157,19 @@ impl<'c> Replicas<'c> {
         if directory.as_os_str().is_empty() {
             return Err(Error::invalid_argument("stopping a prefix replica needs a directory"));
         }
-        let body = Body::new().text("prefix", prefix).text("directory", &wire::absolute_path(directory)?);
+        let body = Body::new().text("name_prefix", prefix).text("directory", &wire::absolute_path(directory)?);
         let IgnoredAny = self.client.call(Call::post("/v1/replicas/stop", body)).await?;
         Ok(())
     }
 }
 
+/// One item of a replica listing page: a prefix replica or a replica.
+enum Listed {
+    Prefix(PrefixReplica),
+    Replica(Box<DatabaseStatus>),
+}
+
 /// `invalid_response` for an answer that lacks what the call returns.
 fn missing_answer(message: &str) -> Error {
-    Error::new(ErrorCode::INVALID_RESPONSE, message).with_status(200)
+    Error::new(ErrorCode::InvalidResponse, message).with_status(200)
 }

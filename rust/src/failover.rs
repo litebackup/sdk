@@ -10,14 +10,16 @@ use std::time::Duration;
 use futures_core::Stream;
 use tokio::sync::mpsc;
 use tokio::time::Instant;
-use tokio_util::sync::CancellationToken;
+use tokio_util::sync::{CancellationToken, DropGuard};
 
 use crate::client::Client;
 use crate::error::{Error, ErrorCode, Result};
+use crate::groups::EventPageOptions;
 use crate::models::{DatabaseState, DatabaseStatus, Event, EventList, EventType, FailoverStatus, Role, Writer};
+use crate::models::{ReadinessReason, StopBackupResult};
 use crate::options::option_setters;
+use crate::readiness::{WriterReadiness, WriterReadyOptions};
 use crate::wire::{self, Body, Call, FIRST_RETRY_DELAY, MAXIMUM_RETRY_DELAY};
-use crate::{EventsOptions, StopBackupResult};
 
 /// How many events one failover long-poll reads.
 const EVENT_PAGE: u32 = 1000;
@@ -26,18 +28,13 @@ const EVENT_PAGE: u32 = 1000;
 /// in time.
 const FAILOVER_EVENT_WAIT: Duration = Duration::from_secs(10);
 /// The longest a failover keeps reporting a role the daemon has not
-/// confirmed: 15 s, the default client heartbeat interval and a quarter of
-/// the default 60 s session lease another machine waits out before it takes
+/// confirmed: 15 s, the default lease renewal interval and a quarter of
+/// the default 60 s lease duration another machine waits out before it takes
 /// over.
 const ROLE_CONFIRMATION_LIMIT: Duration = Duration::from_secs(15);
-
-impl Role {
-    /// `unknown`: a failover's role while its daemon does not answer, from a
-    /// draining or denied event until the role is read again, and once the
-    /// failover stopped or its client closed. The SDK sets it; the daemon
-    /// never reports it.
-    pub const UNKNOWN: Self = Self(std::borrow::Cow::Borrowed("unknown"));
-}
+/// How many notices wait for [`Failover::notices`] before it is called; past
+/// that, the oldest is dropped for each new one.
+const UNREAD_NOTICE_LIMIT: usize = 1024;
 
 /// Options of [`Failovers::start`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -64,7 +61,7 @@ option_setters!(FailoverOptions {
 #[non_exhaustive]
 pub enum FailoverNotice {
     /// This machine's role: first the role the start answered, then every
-    /// change, [`Role::UNKNOWN`] included when the daemon stops answering.
+    /// change, [`Role::Unknown`] included when the daemon stops answering.
     Role(Role),
     /// The daemon refused this machine's file and the failover stays
     /// conflicted there, the file as it is: a file that differs from the
@@ -78,7 +75,8 @@ pub enum FailoverNotice {
     Error(Error),
 }
 
-/// A failover's notices, in order, as a stream: see [`Failover::notices`].
+/// A failover's notices, in order, as a stream that ends once following ends:
+/// see [`Failover::notices`].
 #[derive(Debug)]
 pub struct FailoverNotices {
     receiver: mpsc::UnboundedReceiver<FailoverNotice>,
@@ -120,7 +118,7 @@ impl<'c> Failovers<'c> {
         let absolute = wire::absolute_path(path)?;
         // Events after the log's end as of now are this failover's, including
         // those the start itself records.
-        let end = self.client.events().page(EventsOptions::default().after(-1)).await?;
+        let end = self.client.events().list(EventPageOptions::default().after(-1)).await?;
         let body = Body::new()
             .text("path", &absolute)
             .optional_text("name", options.name.as_deref())
@@ -128,7 +126,7 @@ impl<'c> Failovers<'c> {
             .flag("discard_local", options.discard_local);
         let started: FailoverStatus =
             self.client.call(Call::post("/v1/failovers/start", body).with_timeout(options.timeout)).await?;
-        Ok(Failover::follow(self.client, started, end.next))
+        Failover::follow(self.client, started, end.next_event_id)
     }
 }
 
@@ -155,6 +153,9 @@ impl<'c> Failovers<'c> {
 #[derive(Debug, Clone)]
 pub struct Failover {
     shared: Arc<FailoverShared>,
+    /// Stops following once the last handle drops; the follower task holds
+    /// only `shared`.
+    _following: Arc<DropGuard>,
 }
 
 #[derive(Debug)]
@@ -163,11 +164,21 @@ struct FailoverShared {
     name: String,
     path: String,
     state: Mutex<FailoverState>,
-    notices: Mutex<Option<mpsc::UnboundedReceiver<FailoverNotice>>>,
-    sender: mpsc::UnboundedSender<FailoverNotice>,
-    /// Cancelled by stop and by the client's close.
+    notices: Mutex<NoticeQueue>,
+    /// Cancelled by stop, by the client's close, and by dropping the last
+    /// handle.
     stop: CancellationToken,
     follower: Mutex<Option<tokio::task::JoinHandle<()>>>,
+}
+
+/// Where the follower's notices go.
+#[derive(Debug)]
+struct NoticeQueue {
+    /// The stream's end until [`Failover::notices`] hands it out.
+    receiver: Option<mpsc::UnboundedReceiver<FailoverNotice>>,
+    /// None once following ended, which ends the stream, or once the stream
+    /// was dropped.
+    sender: Option<mpsc::UnboundedSender<FailoverNotice>>,
 }
 
 #[derive(Debug)]
@@ -183,22 +194,23 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Failover {
-    fn follow(client: &Client, started: FailoverStatus, cursor: i64) -> Self {
+    fn follow(client: &Client, started: FailoverStatus, cursor: i64) -> Result<Self> {
+        let runtime = tokio::runtime::Handle::try_current().map_err(|_| Error::no_runtime())?;
         let (sender, receiver) = mpsc::unbounded_channel();
         let role = start_role(&started);
+        let stop = client.lifetime().child_token();
         let shared = Arc::new(FailoverShared {
             client: client.clone(),
             name: started.name,
             path: started.path,
             state: Mutex::new(FailoverState { role, confirmed: Instant::now(), stopped: false }),
-            notices: Mutex::new(Some(receiver)),
-            sender,
-            stop: client.lifetime().child_token(),
+            notices: Mutex::new(NoticeQueue { receiver: Some(receiver), sender: Some(sender) }),
+            stop: stop.clone(),
             follower: Mutex::new(None),
         });
-        let follower = tokio::spawn(Arc::clone(&shared).follow(cursor));
+        let follower = runtime.spawn(Arc::clone(&shared).follow(cursor));
         *lock(&shared.follower) = Some(follower);
-        Self { shared }
+        Ok(Self { shared, _following: Arc::new(stop.drop_guard()) })
     }
 
     /// The database's name.
@@ -213,15 +225,15 @@ impl Failover {
         &self.shared.path
     }
 
-    /// This machine's role now: [`Role::ORIGIN`], [`Role::REPLICA`], or
-    /// [`Role::UNKNOWN`] while the daemon does not answer, once the role went
+    /// This machine's role now: [`Role::Origin`], [`Role::Replica`], or
+    /// [`Role::Unknown`] while the daemon does not answer, once the role went
     /// 15 s without the daemon confirming it, and once the failover stopped or
     /// its client closed.
     #[must_use]
     pub fn role(&self) -> Role {
         let state = lock(&self.shared.state);
         if state.stopped || self.shared.client.is_closed() || state.confirmed.elapsed() >= ROLE_CONFIRMATION_LIMIT {
-            return Role::UNKNOWN;
+            return Role::Unknown;
         }
         state.role.clone()
     }
@@ -230,15 +242,19 @@ impl Failover {
     /// is unknown.
     #[must_use]
     pub fn is_origin(&self) -> bool {
-        self.role() == Role::ORIGIN
+        self.role() == Role::Origin
     }
 
     /// The follower's notices, in order, from the role the start answered;
-    /// `None` after the first call, which hands them out. Notices wait in the
-    /// stream until it is read; dropping it does not stop following.
+    /// `None` after the first call, which hands them out. Until then the
+    /// latest 1024 wait for it. Handed out, notices wait in the stream until
+    /// it is read. The stream ends once following ends: after
+    /// [`stop`](Self::stop), the client's close, `sdk_unsupported`,
+    /// `daemon_unsupported`, or dropping every handle. Dropping the stream
+    /// does not stop following.
     #[must_use]
     pub fn notices(&self) -> Option<FailoverNotices> {
-        lock(&self.shared.notices).take().map(|receiver| FailoverNotices { receiver })
+        lock(&self.shared.notices).receiver.take().map(|receiver| FailoverNotices { receiver })
     }
 
     /// Which machine writes the database and how long its lease runs.
@@ -250,9 +266,49 @@ impl Failover {
         self.shared.client.databases().writer(&self.shared.name).await
     }
 
+    /// The database's role, state, and synced versions, read now.
+    ///
+    /// # Errors
+    ///
+    /// The daemon's error, or `closed` after the client closed.
+    pub async fn database(&self) -> Result<DatabaseStatus> {
+        self.shared.client.databases().get(&self.shared.name).await
+    }
+
+    /// Whether this machine may take a write to the database now: see
+    /// [`Databases::writer_ready`](crate::Databases::writer_ready). A role
+    /// this handle has not heard, or one this SDK does not recognize,
+    /// answers [`ReadinessReason::UnknownRole`], and a replica
+    /// [`ReadinessReason::NotOrigin`], without asking the daemon.
+    ///
+    /// ```no_run
+    /// # async fn example(cluster: &litebackup::Failover) -> litebackup::Result<()> {
+    /// let readiness = cluster.writer_ready(Default::default()).await?;
+    /// let status = if readiness.ready { 200 } else { 503 };
+    /// # let _ = status;
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// `closed` once the client closed, before the role is checked, and the
+    /// daemon's `invalid_argument` and `not_found`, as
+    /// [`Databases::writer_ready`](crate::Databases::writer_ready) says.
+    pub async fn writer_ready(&self, options: WriterReadyOptions) -> Result<WriterReadiness> {
+        self.shared.client.check_open()?;
+        match self.role() {
+            Role::Origin => self.shared.client.databases().writer_ready(&self.shared.name, options).await,
+            Role::Replica => Ok(WriterReadiness::not_ready(&self.shared.name, ReadinessReason::NotOrigin)),
+            _ => Ok(WriterReadiness::not_ready(&self.shared.name, ReadinessReason::UnknownRole)),
+        }
+    }
+
     /// Stops following and stops the failover on the daemon, releasing its
-    /// write lock. The file stays, and the role is [`Role::UNKNOWN`] from then
-    /// on; no notice follows once this returns.
+    /// write lock. The file stays, and the role is [`Role::Unknown`] from then
+    /// on; no notice follows once this returns, and the notices stream ends.
+    /// Dropping every handle stops following too, but leaves the failover
+    /// running on the daemon.
     ///
     /// # Errors
     ///
@@ -290,8 +346,8 @@ struct FollowProgress {
 /// origin, as after a draining event, and while the failover's file is
 /// refused (conflicted), as after a denied event.
 fn status_role(status: &DatabaseStatus) -> Role {
-    if status.draining == Some(true) || status.state == DatabaseState::CONFLICTED {
-        return Role::UNKNOWN;
+    if status.draining || status.state == DatabaseState::Conflicted {
+        return Role::Unknown;
     }
     status.role.clone()
 }
@@ -300,8 +356,8 @@ fn status_role(status: &DatabaseStatus) -> Role {
 /// make a status read report it, as while the daemon still has to confirm the
 /// write lock, otherwise the role the start answered.
 fn start_role(started: &FailoverStatus) -> Role {
-    if status_role(&started.database) == Role::UNKNOWN {
-        return Role::UNKNOWN;
+    if status_role(&started.database) == Role::Unknown {
+        return Role::Unknown;
     }
     started.role.clone()
 }
@@ -309,7 +365,7 @@ fn start_role(started: &FailoverStatus) -> Role {
 /// Whether an event type sets a failover's role: `role_changed`, and
 /// `draining` and `refused`, which make it unknown.
 fn changes_role(event_type: &EventType) -> bool {
-    *event_type == EventType::ROLE_CHANGED || *event_type == EventType::DRAINING || *event_type == EventType::DENIED
+    *event_type == EventType::RoleChanged || *event_type == EventType::Draining || *event_type == EventType::Denied
 }
 
 /// Whether a read failed without an answer from the daemon: an error this
@@ -329,22 +385,44 @@ impl FailoverShared {
         lock(&self.state).confirmed = progress.confirmed;
     }
 
-    /// Stops following: no notice after this, and the role is unknown.
+    /// Stops following: no notice after this, the notices stream ends, and
+    /// the role is unknown.
     fn stop_following(&self) {
         let mut state = lock(&self.state);
         state.stopped = true;
-        state.role = Role::UNKNOWN;
+        state.role = Role::Unknown;
         drop(state);
         self.stop.cancel();
+        self.end_notices();
     }
 
-    /// Sends a notice unless the failover stopped or its client closed.
+    /// Ends the notices stream once the notices sent so far are read.
+    fn end_notices(&self) {
+        lock(&self.notices).sender = None;
+    }
+
+    /// Sends a notice unless following ended. A stream nobody took keeps
+    /// only the latest [`UNREAD_NOTICE_LIMIT`], and a dropped one hears
+    /// nothing more while following goes on.
     fn notify(&self, notice: FailoverNotice) {
         let state = lock(&self.state);
-        if !state.stopped && !self.stop.is_cancelled() {
-            // A dropped stream hears nothing more; following goes on.
-            let _ = self.sender.send(notice);
+        if state.stopped || self.stop.is_cancelled() {
+            return;
         }
+        let mut queue = lock(&self.notices);
+        if queue.sender.as_ref().is_some_and(mpsc::UnboundedSender::is_closed) {
+            queue.sender = None;
+        }
+        let NoticeQueue { receiver, sender } = &mut *queue;
+        let Some(sender) = sender else {
+            return;
+        };
+        if let Some(receiver) = receiver
+            && receiver.len() >= UNREAD_NOTICE_LIMIT
+        {
+            let _ = receiver.try_recv();
+        }
+        let _ = sender.send(notice);
     }
 
     /// Saves a role and reports it when it differs; whether it changed.
@@ -361,13 +439,13 @@ impl FailoverShared {
 
     /// Makes the role unknown without a notice, as a closed client does.
     fn clear_role(&self) {
-        lock(&self.state).role = Role::UNKNOWN;
+        lock(&self.state).role = Role::Unknown;
     }
 
     /// Makes the role unknown and, when that changed it, has the follower read
     /// the log's end and the role once the daemon answers again.
     fn lose_role(&self, progress: &mut FollowProgress) {
-        if self.change_role(Role::UNKNOWN) {
+        if self.change_role(Role::Unknown) {
             progress.role_read_pending = true;
             progress.log_end_pending = true;
         }
@@ -385,6 +463,13 @@ impl FailoverShared {
     /// events up to it: when one changed the role, the role read may predate
     /// it, so it reads the role again.
     async fn follow(self: Arc<Self>, cursor: i64) {
+        self.follow_until_stopped(cursor).await;
+        self.end_notices();
+    }
+
+    /// The follower's loop; [`follow`](Self::follow) ends the notices once
+    /// it returns.
+    async fn follow_until_stopped(&self, cursor: i64) {
         self.notify(FailoverNotice::Role(self.current_role()));
         let mut progress = FollowProgress {
             cursor,
@@ -410,14 +495,14 @@ impl FailoverShared {
     /// after now once the role is unknown; one the deadline ends is `timeout`
     /// with status 0.
     async fn deadline_read<T>(&self, progress: &FollowProgress, read: impl Future<Output = Result<T>>) -> Result<T> {
-        let start = if self.current_role() == Role::UNKNOWN { Instant::now() } else { progress.confirmed };
+        let start = if self.current_role() == Role::Unknown { Instant::now() } else { progress.confirmed };
         let deadline = start + ROLE_CONFIRMATION_LIMIT;
         tokio::select! {
             biased;
             () = self.stop.cancelled() => Err(Error::closed()),
             answer = tokio::time::timeout_at(deadline, read) => answer.unwrap_or_else(|_| {
                 Err(Error::new(
-                    ErrorCode::TIMEOUT,
+                    ErrorCode::Timeout,
                     format!(
                         "the daemon did not answer within {} s, so the failover's role is unknown",
                         ROLE_CONFIRMATION_LIMIT.as_secs()
@@ -428,18 +513,18 @@ impl FailoverShared {
     }
 
     async fn log_end(&self, progress: &FollowProgress) -> Result<EventList> {
-        self.deadline_read(progress, self.client.events().page(EventsOptions::default().after(-1))).await
+        self.deadline_read(progress, self.client.events().list(EventPageOptions::default().after(-1))).await
     }
 
     /// Makes the follower's next read: the log's end or the role when a role
     /// read is pending, otherwise one long-poll.
     async fn read_daemon(&self, progress: &mut FollowProgress) -> Result<()> {
-        if self.current_role() != Role::UNKNOWN && progress.confirmed.elapsed() >= ROLE_CONFIRMATION_LIMIT {
+        if self.current_role() != Role::Unknown && progress.confirmed.elapsed() >= ROLE_CONFIRMATION_LIMIT {
             self.lose_role(progress);
         }
         if progress.role_read_pending {
             if progress.log_end_pending {
-                progress.role_read_log_end = self.log_end(progress).await?.next;
+                progress.role_read_log_end = self.log_end(progress).await?.next_event_id;
                 progress.log_end_pending = false;
             }
             let status = self.deadline_read(progress, self.client.databases().get(&self.name)).await?;
@@ -455,13 +540,13 @@ impl FailoverShared {
             }
             return Ok(());
         }
-        let options = EventsOptions::default().after(progress.cursor).wait(FAILOVER_EVENT_WAIT).limit(EVENT_PAGE);
-        let page = match self.deadline_read(progress, self.client.events().page(options)).await {
-            Err(error) if error.code() == ErrorCode::CURSOR_EXPIRED && !self.stop.is_cancelled() => {
+        let options = EventPageOptions::default().after(progress.cursor).wait(FAILOVER_EVENT_WAIT).limit(EVENT_PAGE);
+        let page = match self.deadline_read(progress, self.client.events().list(options)).await {
+            Err(error) if error.is_code(ErrorCode::CursorExpired) && !self.stop.is_cancelled() => {
                 self.notify(FailoverNotice::Error(error));
                 let end = self.log_end(progress).await?;
-                progress.cursor = end.next;
-                progress.role_read_log_end = end.next;
+                progress.cursor = end.next_event_id;
+                progress.role_read_log_end = end.next_event_id;
                 progress.role_read_pending = true;
                 progress.log_end_pending = false;
                 return Ok(());
@@ -480,8 +565,8 @@ impl FailoverShared {
                 }
             }
         }
-        progress.cursor = progress.cursor.max(page.next);
-        if role_events == 0 && self.current_role() == Role::UNKNOWN {
+        progress.cursor = progress.cursor.max(page.next_event_id);
+        if role_events == 0 && self.current_role() == Role::Unknown {
             // A role unknown since a draining event is read again after every
             // long-poll that brought no role change: a drain that failed says
             // nothing more, and its status shows the role once it stopped.
@@ -499,16 +584,16 @@ impl FailoverShared {
     async fn role_superseded(&self, progress: &mut FollowProgress) -> Result<bool> {
         let end = self.log_end(progress).await?;
         let mut superseded = false;
-        while progress.role_read_log_end < end.next {
-            let options = EventsOptions::default().after(progress.role_read_log_end).limit(EVENT_PAGE);
-            let page = match self.deadline_read(progress, self.client.events().page(options)).await {
-                Err(error) if error.code() == ErrorCode::CURSOR_EXPIRED => {
+        while progress.role_read_log_end < end.next_event_id {
+            let options = EventPageOptions::default().after(progress.role_read_log_end).limit(EVENT_PAGE);
+            let page = match self.deadline_read(progress, self.client.events().list(options)).await {
+                Err(error) if error.is_code(ErrorCode::CursorExpired) => {
                     progress.log_end_pending = true;
                     return Ok(true);
                 }
                 answer => answer?,
             };
-            for event in page.events.iter().take_while(|event| event.id <= end.next) {
+            for event in page.events.iter().take_while(|event| event.id <= end.next_event_id) {
                 if event.name.as_deref() == Some(self.name.as_str()) && changes_role(&event.r#type) {
                     superseded = true;
                 }
@@ -518,9 +603,9 @@ impl FailoverShared {
             };
             // Never past the end: a role change after it came after the role
             // read, and the long-poll applies it.
-            progress.role_read_log_end = progress.role_read_log_end.max(last.id.min(end.next));
+            progress.role_read_log_end = progress.role_read_log_end.max(last.id.min(end.next_event_id));
         }
-        progress.role_read_log_end = progress.role_read_log_end.max(end.next);
+        progress.role_read_log_end = progress.role_read_log_end.max(end.next_event_id);
         Ok(superseded)
     }
 
@@ -528,22 +613,25 @@ impl FailoverShared {
     /// the last role read changes no role, because that read holds it; a
     /// refusal among them is still reported.
     fn apply_event(&self, event: &Event, older_than_role_read: bool) {
-        if older_than_role_read && event.r#type != EventType::DENIED {
+        if older_than_role_read && event.r#type != EventType::Denied {
             return;
         }
-        if event.r#type == EventType::ROLE_CHANGED {
-            let role = event.role.as_deref().filter(|role| !role.is_empty()).unwrap_or(&event.message);
-            if !role.is_empty() {
-                self.change_role(Role::new(role));
+        if event.r#type == EventType::RoleChanged {
+            // A role comes only from the event's role field; an event without
+            // one changes nothing, whatever its message says.
+            if let Some(role) = &event.role
+                && !role.as_str().is_empty()
+            {
+                self.change_role(role.clone());
             }
-        } else if event.r#type == EventType::DRAINING {
+        } else if event.r#type == EventType::Draining {
             // The daemon drains: it stops being the origin before it releases
             // the lock, so the app stops writing while no machine may take
             // over yet.
-            self.change_role(Role::UNKNOWN);
-        } else if event.r#type == EventType::DENIED {
+            self.change_role(Role::Unknown);
+        } else if event.r#type == EventType::Denied {
             if !older_than_role_read {
-                self.change_role(Role::UNKNOWN);
+                self.change_role(Role::Unknown);
             }
             self.notify(FailoverNotice::Denied(event.message.clone()));
         }
@@ -552,16 +640,16 @@ impl FailoverShared {
     /// Makes the role unknown when the daemon did not answer or following
     /// ends, reports the failed read, and waits out the backoff, doubling it;
     /// while the role is known, the wait ends when the confirmation limit
-    /// passes. Returns false when following ends: stopped, or `closed` or
-    /// `sdk_unsupported`.
+    /// passes. Returns false when following ends: stopped, or `closed`,
+    /// `sdk_unsupported`, or `daemon_unsupported`.
     async fn retry_after_error(&self, error: Error, progress: &mut FollowProgress) -> bool {
         if self.stop.is_cancelled() {
             // Stopped, or the client closed: no role notice.
             self.clear_role();
             return false;
         }
-        let closed = error.code() == ErrorCode::CLOSED;
-        let ending = closed || error.code() == ErrorCode::SDK_UNSUPPORTED;
+        let closed = error.is_code(ErrorCode::Closed);
+        let ending = closed || error.is_code(ErrorCode::SdkUnsupported) || error.is_code(ErrorCode::DaemonUnsupported);
         if closed {
             self.clear_role();
         } else if ending || unanswered(&error) {
@@ -572,7 +660,7 @@ impl FailoverShared {
             return false;
         }
         let mut delay = progress.delay;
-        if self.current_role() != Role::UNKNOWN {
+        if self.current_role() != Role::Unknown {
             let confirmation_left =
                 (progress.confirmed + ROLE_CONFIRMATION_LIMIT).saturating_duration_since(Instant::now());
             delay = delay.min(confirmation_left);

@@ -18,17 +18,27 @@ class ContractDaemon
     end
   end
 
-  STATUS_BODY = '{"session":"contract","server":"http://example","client_version":"1.19.0",' \
-                '"session_id":"s","watch":"inotify","databases":[]}'
+  STATUS_BODY = '{"session":"contract","server":"http://example","client_version":"2.0.0",' \
+                '"lease_id":"s","watch":"inotify","databases":[]}'
 
   attr_reader :socket_path, :received, :sdk_versions, :directory
 
-  def initialize(client_version: "1.19.0", &reply)
+  # The header a reply names its daemon version in.
+  VERSION_HEADER = "Litebackup-Client-Version"
+
+  # Sets the version every answer but the connect probe's carries; nil sends none.
+  def later_version=(version)
+    @later_version_set = true
+    @later_version = version
+  end
+
+  def initialize(client_version: "2.0.0", &reply)
     @reply = reply
     @client_version = client_version
     @directory = Dir.mktmpdir("lbr-")
     @socket_path = File.join(@directory, "client.sock")
     @received = []
+    @probes = 0
     @sdk_versions = []
     @lock = Mutex.new
     @connections = []
@@ -68,6 +78,11 @@ class ContractDaemon
     FileUtils.rm_rf(@directory)
   end
 
+  # How many requests the daemon received, connect probes included.
+  def request_count
+    @lock.synchronize { @received.size + @probes }
+  end
+
   # The requests other than the connect probe, as their method, path, and query.
   def requests
     @lock.synchronize { @received.dup }
@@ -94,9 +109,13 @@ class ContractDaemon
       # The daemon stopped while this request waited: it gets no answer.
       break if @stopped
 
+      version = probe?(request) || !@later_version_set ? @client_version : @later_version
+      extra_headers = (extra_headers || {}).dup
+      # A reply may name its own daemon version, nil for none.
+      version = extra_headers.delete(VERSION_HEADER) if extra_headers.key?(VERSION_HEADER)
       head = ["HTTP/1.1 #{status} Answer"]
-      head << "Litebackup-Client-Version: #{@client_version}" unless @client_version.nil?
-      (extra_headers || {}).each { |name, value| head << "#{name}: #{value}" }
+      head << "#{VERSION_HEADER}: #{version}" unless version.nil?
+      extra_headers.each { |name, value| head << "#{name}: #{value}" }
       head << "Content-Type: #{content_type}" << "Content-Length: #{body.bytesize}"
       connection.write("#{head.join("\r\n")}\r\n\r\n", body)
     end
@@ -107,9 +126,14 @@ class ContractDaemon
     connection.close
   end
 
+  def probe?(request)
+    request.http_method == "GET" && request.path == "/v1/status/get" && request.query == { "limit" => "1" }
+  end
+
   def answer(request)
     @lock.synchronize { @sdk_versions << request.headers["litebackup-sdk-version"].to_s }
-    if request.http_method == "GET" && request.path == "/v1/status/show" && request.query == { "limit" => "1" }
+    if probe?(request)
+      @lock.synchronize { @probes += 1 }
       return [200, "application/json", STATUS_BODY]
     end
 

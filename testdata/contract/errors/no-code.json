@@ -1,6 +1,6 @@
 {
   "description": "A JSON object without a code keeps its message.",
-  "operation": "rules.list",
+  "operation": "backups.list",
   "response": {
     "status": 500,
     "content_type": "application/json",

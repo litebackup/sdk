@@ -15,7 +15,7 @@ module Litebackup
     module SQLite3
       # Opens existing files with SQLite3::Database.new(path, flags: READWRITE,
       # **options), which never creates one; a missing file raises
-      # Litebackup::Error with code not_found. Closing rolls back a
+      # a Litebackup::Error with code not_found. Closing rolls back a
       # transaction the block left open, never commits it, and closes the
       # database. Commit what the block should keep.
       class Adapter

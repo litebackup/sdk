@@ -1,0 +1,10 @@
+{
+  "description": "A cursor with a number above 2^63-1 is no cursor a page returned, and sends nothing.",
+  "operation": "events.page",
+  "args": {
+    "cursor": "9223372036854775808"
+  },
+  "error": {
+    "code": "invalid_argument"
+  }
+}

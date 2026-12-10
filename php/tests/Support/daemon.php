@@ -24,6 +24,8 @@ declare(strict_types=1);
  *     status, body    the status and the body text, or json: a value to encode
  *     content_type    application/json by default
  *     headers         extra header lines
+ *     client_version  this answer's Litebackup-Client-Version header instead of
+ *                     the plan's; null sends none
  *     raw             bytes to write instead of an answer built from the above
  *     trickle         {bytes, seconds}: writes bytes one at a time, one every
  *                     seconds, then keeps writing spaces, to test deadlines
@@ -39,7 +41,7 @@ declare(strict_types=1);
  *                     every connection close, as when a daemon exits
  *     serve_after_seconds  with stop: listen again on the same path after this long
  *
- * The connect probe (GET /v1/status/show?limit=1) is answered without the
+ * The connect probe (GET /v1/status/get?limit=1) is answered without the
  * plan, after probe_delay_seconds when the plan sets it, and not logged.
  * Commands arrive on standard input as JSON lines and
  * are acknowledged on standard output, {"ack": N} for the Nth:
@@ -49,8 +51,8 @@ declare(strict_types=1);
  *   {"command": "exit"}                      stop and exit
  */
 
-const STATUS_BODY = '{"session":"contract","server":"http://example","client_version":"1.19.0",'
-    . '"session_id":"s","watch":"inotify","databases":[]}';
+const STATUS_BODY = '{"session":"contract","server":"http://example","client_version":"2.0.0",'
+    . '"lease_id":"s","watch":"inotify","databases":[]}';
 const READ_SIZE = 65536;
 
 /**
@@ -262,9 +264,10 @@ final class Daemon
     /** @param array<string, mixed> $request */
     private function answerRequest(DaemonConnection $connection, array $request): void
     {
-        $probe = $request['method'] === 'GET' && $request['path'] === '/v1/status/show'
+        $probe = $request['method'] === 'GET' && $request['path'] === '/v1/status/get'
             && $request['query'] === ['limit' => '1'];
         if ($probe) {
+            file_put_contents($this->plan['log'] . '.probes', "probe\n", FILE_APPEND);
             $this->queueAnswer($connection, [
                 'status' => 200,
                 'body' => STATUS_BODY,
@@ -372,7 +375,10 @@ final class Daemon
         } else {
             $body = array_key_exists('json', $answer) ? json_encode($answer['json']) : (string) ($answer['body'] ?? '');
             $head = ['HTTP/1.1 ' . (int) ($answer['status'] ?? 200) . ' Answer'];
-            $clientVersion = array_key_exists('client_version', $this->plan) ? $this->plan['client_version'] : '1.19.0';
+            $clientVersion = array_key_exists('client_version', $this->plan) ? $this->plan['client_version'] : '2.0.0';
+            if (array_key_exists('client_version', $answer)) {
+                $clientVersion = $answer['client_version'];
+            }
             if ($clientVersion !== null) {
                 $head[] = 'Litebackup-Client-Version: ' . $clientVersion;
             }

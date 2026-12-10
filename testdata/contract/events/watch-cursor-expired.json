@@ -11,7 +11,7 @@
         "method": "GET",
         "path": "/v1/events/list",
         "query": {
-          "after": "7",
+          "after_event_id": "7",
           "wait_millis": "30000"
         }
       },

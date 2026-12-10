@@ -25,6 +25,7 @@ Start with the [README](../README.md), or pick a guide below.
 | Integrate from PHP, Laravel, or Symfony | [PHP guide](sqlite-php.md) |
 | Integrate from Rust | [Rust guide](sqlite-rust.md) |
 | Look up a method or error | [API](sdk-reference.md), [troubleshooting](sqlite-backup-errors.md) |
+| See every SDK's names and types | [SDK API](sdk-api.md) |
 | Check the cross-language contract | [SDK contract](sdk-contract.md) |
 
 TypeScript examples use ESM. Examples importing `node:sqlite` require Node.js

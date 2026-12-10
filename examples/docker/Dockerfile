@@ -13,7 +13,7 @@ COPY examples/docker/package*.json ./
 RUN npm ci --omit=dev --omit=optional
 COPY --from=cli /usr/local/bin/litebackup /usr/local/bin/litebackup
 ENV LITEBACKUP_PATH=/usr/local/bin/litebackup
-RUN litebackup start --help >/dev/null
+RUN litebackup start --help > /dev/null
 COPY examples/docker/app.mjs ./
 RUN mkdir --parents /data /state && chown node:node /data /state
 ENV XDG_STATE_HOME=/state XDG_RUNTIME_DIR=/tmp/litebackup-runtime

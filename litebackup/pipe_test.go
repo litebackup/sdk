@@ -68,6 +68,20 @@ func connectPipe(
 	dial func(context.Context, string, string) (net.Conn, error),
 ) *Client {
 	t.Helper()
+	client := unprobedPipeClient(t, dial)
+	if err := client.checkDaemon(t.Context()); err != nil {
+		t.Fatalf("connect pipe error = %v, want nil", err)
+	}
+	return client
+}
+
+// unprobedPipeClient is a client over a pipe that has sent nothing yet, as
+// Connect returns one: its first call sends the connect probe.
+func unprobedPipeClient(
+	t *testing.T,
+	dial func(context.Context, string, string) (net.Conn, error),
+) *Client {
+	t.Helper()
 	lifetime, end := context.WithCancel(context.Background())
 	client := &Client{
 		customSocket: true,
@@ -78,9 +92,7 @@ func connectPipe(
 				DialContext: dial, MaxIdleConns: 1, MaxIdleConnsPerHost: 1,
 			}},
 	}
+	client.addGroups()
 	t.Cleanup(func() { _ = client.Close() })
-	if err := client.checkDaemon(t.Context()); err != nil {
-		t.Fatalf("connect pipe error = %v, want nil", err)
-	}
 	return client
 }

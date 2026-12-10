@@ -37,6 +37,7 @@ final class FakeDaemon
         $this->socketPath = $directory . '/client.sock';
         $this->logPath = $directory . '/requests.jsonl';
         touch($this->logPath);
+        touch($this->logPath . '.probes');
         $plan = ['socket' => $this->socketPath, 'log' => $this->logPath, 'answers' => $answers] + $options;
         $planPath = $directory . '/plan.json';
         file_put_contents($planPath, json_encode($plan, JSON_THROW_ON_ERROR));
@@ -87,6 +88,13 @@ final class FakeDaemon
             $requests[] = $request;
         }
         return $requests;
+    }
+
+    /** How many requests the daemon received, connect probes included, which requests() leaves out. */
+    public function requestCount(): int
+    {
+        $probes = file($this->logPath . '.probes', FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) ?: [];
+        return count($this->requests()) + count($probes);
     }
 
     /**

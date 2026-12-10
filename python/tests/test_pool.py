@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import enum
 import json
 import os
 import threading
@@ -18,9 +19,25 @@ from typing import Any
 
 import pytest
 
-from litebackup import AsyncLitebackup, ErrorCode, LeaseCleanupError, Litebackup, LitebackupError, _pool, _wire
+from litebackup import (
+    AcquireDecision,
+    AsyncLitebackup,
+    DatabaseState,
+    Durability,
+    ErrorCode,
+    EventType,
+    LeaseCleanupStep,
+    Litebackup,
+    LitebackupError,
+    ReadinessReason,
+    Role,
+    WatchMethod,
+    WriteProtection,
+    _pool,
+)
 from litebackup._generated import models
 from litebackup._pool import _create_empty_file
+from litebackup.enums import known_code
 
 from .contract_daemon import ContractDaemon, Received, Reply
 
@@ -39,7 +56,7 @@ def acquired_status(path: str) -> dict[str, Any]:
         "failover": False,
         "local_changed": False,
         "synced_server": {"version": 3},
-        "synced_cloud": {"version": 3},
+        "synced_bucket": {"version": 3},
         "journal_mode": "wal",
         "page_count": 2,
         "sync_count": 3,
@@ -157,11 +174,11 @@ def test_lease_holds_lock_between_calls(tmp_path: Path, lease_daemons: Callable[
     path = str(tmp_path / "7.sqlite")
     daemon = lease_daemons(acquired_status(path))
     with Litebackup(socket_path=daemon.daemon.socket_path) as client, client.databases.pool(StepAdapter(daemon.steps)) as pool:
-        for durability in (None, "server", None):
+        for durability in (None, Durability.SERVER, None):
             with pool.lease(LEASED_NAME, path=path, durability=durability) as db:
                 assert db == "db"
                 daemon.steps.append("work")
-    assert daemon.steps == ["acquire", "open", "work", "status", "work", "sync", "status", "work", "close", "release"]
+    assert daemon.steps == ["acquire", "open", "work", "get", "work", "sync", "get", "work", "close", "release"]
     assert os.path.exists(path)
 
 
@@ -172,11 +189,11 @@ async def test_async_lease_holds_lock_between_calls(tmp_path: Path, lease_daemon
         AsyncLitebackup(socket_path=daemon.daemon.socket_path) as client,
         client.databases.pool(AsyncStepAdapter(daemon.steps)) as pool,
     ):
-        for durability in (None, "server", None):
+        for durability in (None, Durability.SERVER, None):
             async with pool.lease(LEASED_NAME, path=path, durability=durability) as db:
                 assert db == "db"
                 daemon.steps.append("work")
-    assert daemon.steps == ["acquire", "open", "work", "status", "work", "sync", "status", "work", "close", "release"]
+    assert daemon.steps == ["acquire", "open", "work", "get", "work", "sync", "get", "work", "close", "release"]
 
 
 def test_failed_block_holds_the_lease_and_does_not_offload(tmp_path: Path, lease_daemons: Callable[..., LeaseDaemon]) -> None:
@@ -196,7 +213,7 @@ def test_release_ends_the_lease_and_denies_one_the_pool_does_not_lease(tmp_path:
     path = str(tmp_path / "7.sqlite")
     daemon = lease_daemons(acquired_status(path))
     with Litebackup(socket_path=daemon.daemon.socket_path) as client, client.databases.pool(StepAdapter(daemon.steps)) as pool:
-        with pool.lease(LEASED_NAME, path=path, durability="cloud", offload=True):
+        with pool.lease(LEASED_NAME, path=path, durability=Durability.BUCKET, offload=True):
             pass
         pool.release(LEASED_NAME)
         assert daemon.steps == ["acquire", "open", "sync", "close", "release"]
@@ -217,13 +234,14 @@ def test_idle_release_reports_a_failed_release(
     path = str(tmp_path / "7.sqlite")
     daemon = lease_daemons(acquired_status(path))
     daemon.failing.add("release")
-    reported: list[LeaseCleanupError] = []
+    reported: list[LitebackupError] = []
     with Litebackup(socket_path=daemon.daemon.socket_path) as client:
         pool = client.databases.pool(StepAdapter(daemon.steps), idle_release=0.05, on_release_error=reported.append)
         with pool.lease(LEASED_NAME, path=path):
             pass
         wait_until(lambda: bool(reported))
-        assert reported[0].step == "release" and reported[0].name == LEASED_NAME
+        cleanup = reported[0].lease_cleanup
+        assert cleanup is not None and cleanup.step == LeaseCleanupStep.RELEASE and cleanup.name == LEASED_NAME
         assert pool._entries[LEASED_NAME].leased
         daemon.failing.clear()
         pool.close()
@@ -332,7 +350,7 @@ def test_idle_close_with_offload_rules(
     monkeypatch.setattr(_pool, "DEFAULT_OFFLOAD_IDLE_CLOSE", 0.05)
     path = str(tmp_path / "42.sqlite")
     Path(path).touch()
-    rule = {"id": "rule-1", "path": path, "name": RULE_NAME, "prefix": "", "watch": "inotify", "failover": False}
+    rule = {"id": "rule-1", "path": path, "name": RULE_NAME, "name_prefix": "", "watch": "inotify", "failover": False}
     rule["maximum_local_databases"] = maximum_local_databases
     daemon = lease_daemons(rule_status(path, "synced"), [rule])
     with (
@@ -351,7 +369,7 @@ async def test_async_idle_close_with_offload_rules(
     monkeypatch.setattr(_pool, "POOL_CHECK_SECONDS", 0.01)
     monkeypatch.setattr(_pool, "DEFAULT_OFFLOAD_IDLE_CLOSE", 0.05)
     path = str(tmp_path / "42.sqlite")
-    rule = {"id": "rule-1", "path": path, "name": RULE_NAME, "prefix": "", "watch": "inotify", "maximum_local_databases": 5}
+    rule = {"id": "rule-1", "path": path, "name": RULE_NAME, "name_prefix": "", "watch": "inotify", "maximum_local_databases": 5}
     daemon = lease_daemons(rule_status(path, "synced"), [rule])
     async with (
         AsyncLitebackup(socket_path=daemon.daemon.socket_path) as client,
@@ -372,7 +390,7 @@ def test_pool_denies_bad_settings() -> None:
                 client.databases.pool(StepAdapter([]), **options)  # type: ignore[arg-type]
             assert raised.value.code == ErrorCode.INVALID_ARGUMENT, options
         with client.databases.pool(StepAdapter([])) as pool:
-            for lease_options in ({"durability": "none"}, {"lock_timeout": -1}, {"acquire_timeout": -1}):
+            for lease_options in ({"durability": "none"}, {"lock_timeout": -1}, {"timeout": -1}):
                 with pytest.raises(LitebackupError) as denied, pool.lease(LEASED_NAME, **lease_options):
                     pass
                 assert denied.value.code == ErrorCode.INVALID_ARGUMENT, lease_options
@@ -415,7 +433,7 @@ def test_lease_on_a_lost_lock_raises_lock_lost(
             daemon.status.update(acquired_status(path))
         with pool.lease(LEASED_NAME, path=path):
             pass
-        assert daemon.steps == ["acquire", "open", "status", "close", "acquire", "open"]
+        assert daemon.steps == ["acquire", "open", "get", "close", "acquire", "open"]
 
 
 async def test_async_lease_on_a_lost_lock_raises_lock_lost(tmp_path: Path, lease_daemons: Callable[..., LeaseDaemon]) -> None:
@@ -437,7 +455,7 @@ async def test_async_lease_on_a_lost_lock_raises_lock_lost(tmp_path: Path, lease
             daemon.status.update(acquired_status(path))
         async with pool.lease(LEASED_NAME, path=path):
             pass
-        assert daemon.steps == ["acquire", "open", "status", "close", "acquire", "open"]
+        assert daemon.steps == ["acquire", "open", "get", "close", "acquire", "open"]
 
 
 @pytest.mark.parametrize("client_mode", ["sync", "async"])
@@ -451,7 +469,7 @@ async def test_idle_release_releases_an_unused_lease_with_its_durability(
     if client_mode == "sync":
         with Litebackup(socket_path=daemon.daemon.socket_path) as client:
             pool = client.databases.pool(StepAdapter(daemon.steps), idle_release=0.05)
-            with pool.lease(LEASED_NAME, path=path, durability="cloud"):
+            with pool.lease(LEASED_NAME, path=path, durability=Durability.BUCKET):
                 pass
             await asyncio.to_thread(wait_until, lambda: "release" in daemon.steps)
             pool.close()
@@ -466,11 +484,11 @@ async def test_idle_release_releases_an_unused_lease_with_its_durability(
             AsyncLitebackup(socket_path=daemon.daemon.socket_path) as async_client,
             async_client.databases.pool(AsyncStepAdapter(daemon.steps), idle_release=0.05) as async_pool,
         ):
-            async with async_pool.lease(LEASED_NAME, path=path, durability="cloud"):
+            async with async_pool.lease(LEASED_NAME, path=path, durability=Durability.BUCKET):
                 pass
             await wait_until_async(lambda: "release" in daemon.steps)
     assert daemon.steps[:5] == ["acquire", "open", "sync", "close", "release"]
-    assert daemon.request_bodies("/v1/databases/release")[0]["durability"] == "cloud"
+    assert daemon.request_bodies("/v1/databases/release")[0]["durability"] == "bucket"
 
 
 @pytest.mark.parametrize("call", ["use", "lease"])
@@ -545,7 +563,7 @@ async def test_lease_reopens_the_handle_after_a_failed_release(
             with pool.lease(LEASED_NAME, path=path):
                 pass
             daemon.failing.add("release")
-            with pytest.raises(LeaseCleanupError) as raised:
+            with pytest.raises(LitebackupError) as raised:
                 pool.release(LEASED_NAME)
             daemon.failing.clear()
             with pool.lease(LEASED_NAME, path=path) as db:
@@ -558,13 +576,13 @@ async def test_lease_reopens_the_handle_after_a_failed_release(
             async with async_pool.lease(LEASED_NAME, path=path):
                 pass
             daemon.failing.add("release")
-            with pytest.raises(LeaseCleanupError) as raised:
+            with pytest.raises(LitebackupError) as raised:
                 await async_pool.release(LEASED_NAME)
             daemon.failing.clear()
             async with async_pool.lease(LEASED_NAME, path=path) as db:
                 assert db == "db"
-    assert raised.value.step == "release"
-    assert daemon.steps == ["acquire", "open", "close", "release", "status", "open", "close", "release"]
+    assert raised.value.lease_cleanup is not None and raised.value.lease_cleanup.step == LeaseCleanupStep.RELEASE
+    assert daemon.steps == ["acquire", "open", "close", "release", "get", "open", "close", "release"]
 
 
 def test_failed_idle_close_holds_the_handle(
@@ -597,9 +615,10 @@ def test_on_release_error_calls_the_pool(
     with Litebackup(socket_path=daemon.daemon.socket_path) as client:
         pool = client.databases.pool(StepAdapter(daemon.steps), idle_release=0.05)
 
-        def release_again(error: LeaseCleanupError) -> None:
+        def release_again(error: LitebackupError) -> None:
             daemon.failing.clear()
-            pool.release(error.name)
+            assert error.lease_cleanup is not None
+            pool.release(error.lease_cleanup.name)
             released.set()
 
         pool._settings = dataclasses.replace(pool._settings, on_release_error=release_again)
@@ -629,13 +648,56 @@ async def test_cancelled_async_close_still_releases(tmp_path: Path, lease_daemon
         await pool.close()
 
 
-def test_wire_constants_match_the_generated_models() -> None:
-    hints = typing.get_type_hints(models.DatabaseStatus)
-    assert {_wire.STATE_OFFLOADED, _wire.STATE_CONFLICTED} <= set(typing.get_args(hints["state"]))
-    assert typing.get_args(_wire.DatabaseState) == typing.get_args(hints["state"])
-    assert typing.get_args(_wire.DatabaseRole) == typing.get_args(hints["role"])
-    assert _wire.ROLE_ORIGIN in typing.get_args(hints["role"])
-    assert {_wire.DURABILITY_SERVER, _wire.DURABILITY_CLOUD} == set(typing.get_args(models.Durability))
+def literal_values(hint: Any) -> set[str]:
+    """The strings of a generated Literal, with an optional None dropped."""
+    return {value for arg in typing.get_args(hint) for value in (typing.get_args(arg) or (arg,)) if isinstance(value, str)}
+
+
+# Values a closed set has that no generated protocol type names: what the SDK decides
+# itself (a durability of none, a readiness it answers without the daemon, errors raised
+# before or without a daemon answer), beside UNKNOWN.
+SDK_ONLY_VALUES: dict[type[enum.StrEnum], set[str]] = {
+    Durability: {"none"},
+    ReadinessReason: {"unavailable", "unknown_role"},
+    ErrorCode: {
+        "backup_failed",
+        "binary_not_found",
+        "closed",
+        "connection_failed",
+        "daemon_unsupported",
+        "invalid_response",
+        "lease_cleanup_failed",
+    },
+}
+
+
+def test_closed_sets_match_the_generated_models() -> None:
+    """Each closed set holds exactly the values its generated protocol type names, its SDK-only values,
+    and UNKNOWN (none for ErrorCode): no value the wire no longer sends, such as a 1.x durability, stays."""
+    status = typing.get_type_hints(models.DatabaseStatus)
+    pairs: list[tuple[type[enum.StrEnum], Any]] = [
+        (DatabaseState, status["state"]),
+        (Role, status["role"]),
+        (Durability, models.Durability),
+        (EventType, models.EventType),
+        (ReadinessReason, models.ReadinessReason),
+        (ErrorCode, models.ErrorCode),
+        (AcquireDecision, typing.get_type_hints(models.AcquireResult)["decision"]),
+        (WatchMethod, typing.get_type_hints(models.BackupRequest)["watch"]),
+        (WriteProtection, typing.get_type_hints(models.ReplicaRequest)["write_protection"]),
+    ]
+    for closed_set, hint in pairs:
+        generated = literal_values(hint)
+        assert generated, closed_set
+        expected = generated | SDK_ONLY_VALUES.get(closed_set, set())
+        if closed_set is ErrorCode:
+            # An error keeps a code this SDK does not know as sent, so ErrorCode has no UNKNOWN.
+            assert known_code("no such value") == "no such value"
+            assert not hasattr(ErrorCode, "UNKNOWN")
+        else:
+            expected.add("unknown")
+            assert closed_set("no such value") is closed_set.UNKNOWN  # type: ignore[attr-defined]
+        assert {option.value for option in closed_set} == expected, closed_set
 
 
 def journal_rule(path: str, offload_rollback_journal: bool) -> dict[str, Any]:
@@ -643,7 +705,7 @@ def journal_rule(path: str, offload_rollback_journal: bool) -> dict[str, Any]:
         "id": "rule-1",
         "path": path,
         "name": RULE_NAME,
-        "prefix": "",
+        "name_prefix": "",
         "watch": "inotify",
         "maximum_local_databases": 5,
         "offload_rollback_journal": offload_rollback_journal,
@@ -675,9 +737,9 @@ def test_use_closes_a_rollback_database_its_rule_offloads(
         assert (RULE_NAME not in pool._entries) == closed_after_use
         assert daemon.steps.count("rules") == 1
         if closed_after_use:
-            assert daemon.steps == ["status", "open", "rules", "close", "status", "open", "close"]
+            assert daemon.steps == ["get", "open", "rules", "close", "get", "open", "close"]
         else:
-            assert daemon.steps == ["status", "open", "rules"]
+            assert daemon.steps == ["get", "open", "rules"]
 
 
 @pytest.mark.parametrize(("journal_mode", "offload_rollback_journal", "closed_after_use"), ROLLBACK_CASES)
@@ -703,10 +765,10 @@ async def test_async_use_closes_a_rollback_database_its_rule_offloads(
         await asyncio.gather(use_database(), use_database())
         await use_database()
         if closed_after_use:
-            assert daemon.steps == ["status", "open", "rules", "close", "status", "open", "close"]
+            assert daemon.steps == ["get", "open", "rules", "close", "get", "open", "close"]
             assert RULE_NAME not in pool._entries
         else:
-            assert daemon.steps == ["status", "open", "rules"]
+            assert daemon.steps == ["get", "open", "rules"]
 
 
 def test_failed_close_after_use_is_reported_and_retried(
@@ -717,13 +779,14 @@ def test_failed_close_after_use_is_reported_and_retried(
     path = str(tmp_path / "42.sqlite")
     Path(path).touch()
     daemon = lease_daemons({**rule_status(path, "synced"), "journal_mode": "rollback"}, [journal_rule(path, True)])
-    reported: list[LeaseCleanupError] = []
+    reported: list[LitebackupError] = []
     with Litebackup(socket_path=daemon.daemon.socket_path) as client:
         pool = client.databases.pool(StepAdapter(daemon.steps, failing_closes=1), on_release_error=reported.append)
         with pool.use(RULE_NAME):
             pass
         wait_until(lambda: bool(reported))
-        assert reported[0].step == "close" and reported[0].attributes["acquired"] is False
+        cleanup = reported[0].lease_cleanup
+        assert cleanup is not None and cleanup.step == LeaseCleanupStep.CLOSE and cleanup.acquired is False
         wait_until(lambda: daemon.steps.count("close") == 2)
         wait_until(lambda: RULE_NAME not in pool._entries)
         pool.close()

@@ -4,41 +4,43 @@ declare(strict_types=1);
 
 namespace Litebackup;
 
-use Litebackup\Generated\ShutdownResult;
-use Litebackup\Generated\Status;
-use Litebackup\Generated\StatusSummary;
+use Litebackup\Internal\Daemon;
+use Litebackup\Internal\Wire;
 
-/** The session and its daemon. */
-final class Session extends Group
+/** The session and its daemon: $litebackup->session. */
+final class Session
 {
-    /** Counts of all tracked databases by public state. */
-    public function summary(): StatusSummary
-    {
-        return $this->client->call(Wire::summary());
-    }
+    /** @internal Use $litebackup->session. */
+    public function __construct(private readonly Daemon $daemon) {}
 
     /**
-     * @param string $after
-     * @param int $limit
+     * The session, its daemon, and the first page of its databases in name
+     * order; pass nextCursor as cursor to read the next page.
      */
-    public function status(mixed $after = '', mixed $limit = 100): Status
+    public function status(?string $cursor = null, int $limit = Wire::DEFAULT_PAGE_LIMIT): Status
     {
-        return $this->client->call(Wire::status($after, $limit));
+        return $this->daemon->call(Wire::status($cursor, $limit));
+    }
+
+    /** Counts of all tracked databases by state. */
+    public function summary(): StatusSummary
+    {
+        return $this->daemon->call(Wire::summary());
     }
 
     /**
      * Final-syncs every database, releases every write lock, and stops the
-     * daemon. A backup another machine writes has no lock and stays waiting.
-     * Each database it could not sync or release is in failures, with its
-     * code, and keeps any write lock it has; the session and the daemon then
-     * stay. An empty failures is the only complete shutdown. Client::close()
+     * daemon, waiting for durability: None, Server (the default), or Bucket.
+     * A backup another machine writes has no lock and stays waiting. Each
+     * database it could not sync or release is in failures, with its code,
+     * and keeps any write lock it has; the session and the daemon then stay.
+     * An empty failures is the only complete shutdown. Client::close()
      * never does this.
      *
-     * @param string|null $durability
      * @param int|float|null $timeout seconds
      */
-    public function shutdown(mixed $durability = null, mixed $timeout = null): ShutdownResult
+    public function shutdown(?Durability $durability = null, int|float|null $timeout = null): ShutdownResult
     {
-        return $this->client->call(Wire::shutdown($durability, $timeout));
+        return $this->daemon->call(Wire::shutdown($durability, $timeout));
     }
 }

@@ -16,7 +16,8 @@ from collections.abc import Mapping
 
 from ._binary import BINARY_PATH_ENVIRONMENT, litebackup_binary, start_failure_message
 from ._credential import API_KEY_ENVIRONMENT
-from .errors import ErrorCode, LitebackupError
+from .enums import ErrorCode
+from .errors import LitebackupError, new_error
 
 LAUNCH_TIMEOUT_SECONDS = 30.0
 
@@ -71,7 +72,7 @@ def launch_denial(output: str) -> tuple[str, str]:
 
 def _launch_failed(output: str, cause: str) -> LitebackupError:
     code, denial = launch_denial(output)
-    return LitebackupError(code, f"starting Litebackup failed: {denial or cause}")
+    return new_error(code, f"starting Litebackup failed: {denial or cause}")
 
 
 def launch_daemon(session: str, socket_path: str, environment: Mapping[str, str], api_key: str | None, binary_path: str | None) -> None:

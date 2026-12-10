@@ -1,0 +1,10 @@
+{
+  "description": "A cursor with a leading zero is no cursor a page returned, and sends nothing.",
+  "operation": "events.page",
+  "args": {
+    "cursor": "05"
+  },
+  "error": {
+    "code": "invalid_argument"
+  }
+}

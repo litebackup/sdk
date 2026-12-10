@@ -23,8 +23,9 @@ from collections.abc import AsyncIterator, Callable, Mapping
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from typing import Any, TypeVar
 
-from .._wire import Durability, PathSource
+from .._wire import PathSource
 from ..client import AsyncLitebackup
+from ..enums import Durability
 from ..errors import LitebackupError, invalid_argument
 from ._startup import Acquire, acquire_databases_async, acquire_pairs, drain_async
 
@@ -38,7 +39,7 @@ def backup_lifespan(
     prefix: str | None = None,
     exclude: list[str] | None = None,
     maximum_local_databases: int | None = None,
-    offload_durability: Durability = "server",
+    offload_durability: Durability = Durability.SERVER,
     offload_rollback_journal: bool = False,
     lifespan: Lifespan[App] | None = None,
     acquire: Acquire | None = None,
@@ -59,7 +60,7 @@ def backup_lifespan(
     after ``lifespan``'s shutdown; it stops the session's daemon, which other processes
     may share. A database in ``acquire`` must not also be a source; an acquire answered
     without the write lock raises ``invalid_argument``. Under ``litebackup run``, run's own
-    drain after it is harmless; with ``--drain-durability cloud`` leave it off.
+    drain after it is harmless; with ``--drain-durability bucket`` leave it off.
     """
     pairs = acquire_pairs(acquire)
     if not sources and not pairs and not drain_on_shutdown:

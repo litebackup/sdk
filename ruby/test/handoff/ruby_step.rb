@@ -19,7 +19,7 @@ name, path, expected, added = ARGV
 client = Litebackup::Client.new
 begin
   client.databases.pool(Litebackup::Integrations::SQLite3.adapter) do |pool|
-    pool.lease(name, path: path, durability: "server") do |db|
+    pool.lease(name, path: path, durability: Litebackup::Durability::SERVER) do |db|
       step_count = db.get_first_value("SELECT count(*) FROM steps")
       raise "found #{step_count} rows, want #{expected}" unless step_count == Integer(expected)
 
@@ -31,7 +31,7 @@ begin
   puts("ruby handoff ok")
 ensure
   begin
-    shutdown = client.session.shutdown(durability: "server")
+    shutdown = client.session.shutdown(durability: Litebackup::Durability::SERVER)
     warn("the session kept #{shutdown.failures.map(&:name).join(", ")}") unless shutdown.failures.empty?
   ensure
     client.close

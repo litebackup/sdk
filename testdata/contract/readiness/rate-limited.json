@@ -1,0 +1,28 @@
+{
+  "description": "The server's rate_limited, relayed by the daemon with 503 as client-openapi.yaml gives it, is unavailable with the error attached; nothing is raised.",
+  "operation": "databases.writer_ready",
+  "args": {
+    "name": "main.sqlite"
+  },
+  "request": {
+    "method": "GET",
+    "path": "/v1/databases/check-writer-readiness",
+    "query": {
+      "name": "main.sqlite"
+    }
+  },
+  "response": {
+    "status": 503,
+    "body": {
+      "code": "rate_limited",
+      "message": "the server limits requests; try again in 2 seconds"
+    }
+  },
+  "expect": {
+    "ready": false,
+    "reason": "unavailable",
+    "lease_remaining": null,
+    "error": true,
+    "error_code": "rate_limited"
+  }
+}

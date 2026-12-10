@@ -1,5 +1,5 @@
 {
-  "description": "A watch from the start follows next and the largest event ID.",
+  "description": "A watch from the start follows next_event_id and the largest event ID.",
   "operation": "events.watch",
   "args": {},
   "item_key": "id",
@@ -31,7 +31,7 @@
               "message": "version 2"
             }
           ],
-          "next": 2
+          "next_event_id": 2
         }
       }
     },
@@ -40,7 +40,7 @@
         "method": "GET",
         "path": "/v1/events/list",
         "query": {
-          "after": "2",
+          "after_event_id": "2",
           "wait_millis": "30000"
         }
       },
@@ -48,7 +48,7 @@
         "status": 200,
         "body": {
           "events": [],
-          "next": 2
+          "next_event_id": 2
         }
       }
     },
@@ -57,7 +57,7 @@
         "method": "GET",
         "path": "/v1/events/list",
         "query": {
-          "after": "2",
+          "after_event_id": "2",
           "wait_millis": "30000"
         }
       },
@@ -73,7 +73,7 @@
               "message": "version 5"
             }
           ],
-          "next": 4
+          "next_event_id": 4
         }
       }
     }

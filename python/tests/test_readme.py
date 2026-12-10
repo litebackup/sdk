@@ -20,7 +20,7 @@ BLOCKS = re.findall(r"^```python\n(.*?)^```$", README.read_text(), re.MULTILINE 
 def reply(received: Received) -> Reply:
     body: Any = received.json()
     if received.path == "/v1/backup-rules/start":
-        answer: Any = {"id": "rule", "path": body["path"], "name": "app.sqlite", "prefix": "", "watch": "inotify", "failover": False}
+        answer: Any = {"id": "rule", "path": body["path"], "name": "app.sqlite", "name_prefix": "", "watch": "inotify", "failover": False}
     elif received.path == "/v1/databases/list":
         answer = {"databases": []}
     elif received.path == "/v1/databases/acquire":
@@ -28,10 +28,20 @@ def reply(received: Received) -> Reply:
         answer = {"database": database, "decision": "created"}
     elif received.path == "/v1/databases/sync":
         synced = {"version": 1}
-        answer = {"name": body["name"], "path": "/x", "role": "origin", "state": "synced", "synced_server": synced, "synced_cloud": synced}
+        answer = {"name": body["name"], "path": "/x", "role": "origin", "state": "synced", "synced_server": synced, "synced_bucket": synced}
     elif received.path == "/v1/databases/release":
         database = {"name": body["name"], "path": "/x", "role": "origin", "state": "synced"}
         answer = {"database": database, "checkpointed": False, "vacuumed": False}
+    elif received.path == "/v1/failovers/start":
+        database = {"name": body["name"], "path": body["path"], "role": "origin", "state": "synced", "failover": True}
+        writer = {"name": body["name"], "active": True, "this_machine": True, "lease_remaining_millis": 20_000}
+        answer = {"name": body["name"], "path": body["path"], "role": "origin", "database": database, "writer": writer}
+    elif received.path == "/v1/databases/check-writer-readiness":
+        answer = {"name": received.query["name"], "ready": True, "lease_remaining_millis": 20_000}
+    elif received.path == "/v1/events/list":
+        answer = {"events": [], "next_event_id": 0}
+    elif received.path == "/v1/backup-rules/stop":
+        answer = {"lease_pending": False}
     else:
         return 404, "application/json", json.dumps({"code": "not_found", "message": received.path}).encode()
     return 200, "application/json", json.dumps(answer).encode()

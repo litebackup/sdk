@@ -1,5 +1,5 @@
 {
-  "description": "Sync posts the name; an origin whose syncs keep failing answers retrying.",
+  "description": "Sync posts the name; an origin whose syncs keep failing answers retrying. Its synced state digest is 32 digits, as a newer hash algorithm writes, and passes through unchanged.",
   "operation": "databases.sync",
   "args": {
     "name": "main.sqlite"
@@ -26,9 +26,9 @@
     "local_changed": false,
     "synced_server": {
       "version": 3,
-      "state_digest": "1234567890abcdef"
+      "state_digest": "0123456789abcdeffedcba9876543210"
     },
-    "synced_cloud": {
+    "synced_bucket": {
       "version": 2
     },
     "journal_mode": "wal",

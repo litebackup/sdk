@@ -6,7 +6,7 @@
   },
   "request": {
     "method": "GET",
-    "path": "/v1/databases/writer",
+    "path": "/v1/databases/get-writer",
     "query": {
       "name": "main.sqlite"
     }

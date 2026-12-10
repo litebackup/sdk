@@ -1,64 +1,53 @@
 export { Litebackup } from "./client.js";
+export type { LitebackupOptions } from "./client.js";
+export type { PageOptions, SignalOptions } from "./arguments.js";
+export type { Backups, StartBackupOptions } from "./backups.js";
+export type { BackupOnceOptions, BackupSource } from "./foreground-backup.js";
 export type {
   AcquireOptions,
-  DatabasePageOptions,
-  EventPageOptions,
-  EventsOptions,
-  LitebackupOptions,
+  Databases,
   OffloadOptions,
-  PageOptions,
   ReleaseOptions,
-  ReplicateOptions,
-  ReplicatePrefixOptions,
   RestoreOptions,
   RevertOptions,
-  ShutdownOptions,
-  SignalOptions,
   SyncOptions,
   VersionsOptions,
-} from "./client.js";
-export type { BackupOptions, BackupSource, StartBackupOptions } from "./backup.js";
-export type { PathSource } from "./location.js";
+  WriterReadyOptions,
+} from "./databases.js";
+export type { Failover, FailoverOptions, Failovers } from "./failover.js";
+export type { Replicas, StartPrefixReplicaOptions, StartReplicaOptions } from "./replicas.js";
+export type { EventPageOptions, Events, WatchEventsOptions } from "./events.js";
+export type { Session, SessionStatusOptions, ShutdownOptions } from "./session.js";
 export { Lifecycle } from "./lifecycle.js";
 export type { LifecycleDatabase, LifecycleOptions } from "./lifecycle.js";
-export { defaultCleanupTimeout, defaultOffloadIdleClose, LeaseCleanupError, Pool } from "./pool.js";
-export type { Adapter, LeaseCleanupStep, LeaseOptions, PoolOptions, PoolWork } from "./pool.js";
-export type { Failover } from "./failover.js";
-export type { FailoverEvents, FailoverOptions, FailoverRole } from "./failover.js";
-export { DatabaseStates, Durabilities, ErrorCode, JournalModes, LitebackupError, minimumDaemonVersion, Roles, sdkVersion } from "./types.js";
+export type { Adapter, LeaseOptions, Pool, PoolOptions, PoolWork } from "./pool.js";
+export { AcquireDecision, DatabaseState, Durability, ErrorCode, EventType, LeaseCleanupStep, ReadinessReason, Role, WatchMethod, WriteProtection } from "./closed-sets.js";
+export { LitebackupError, isCode } from "./errors.js";
+export type { LeaseCleanup, LitebackupErrorOptions } from "./errors.js";
+export { minimumDaemonVersion, sdkVersion } from "./types.js";
 export type {
   AcquireResult,
   ArchivedVersion,
   BackupRule,
-  DatabaseStatusList,
   DatabaseStatus,
   DrainFailure,
-  Durability,
-  EventList,
-  FailoverStatus,
-  LitebackupErrorOptions,
   Event,
+  FailoverStatus,
+  FullScanCount,
+  Page,
   PrefixReplica,
   ReleaseResult,
   ReplicaList,
+  RestorableVersion,
   RestoreResult,
   RevertResult,
-  Role,
   ShutdownResult,
-  DatabaseState,
   Status,
   StatusSummary,
   StopBackupResult,
   SyncedState,
-  RestorableVersion,
-  VersionList,
-  WriteProtection,
   Writer,
-} from "./types.js";
-export type { Camelize } from "./case.js";
+  WriterReadiness,
+} from "./results.js";
 export type { Duration } from "./duration.js";
-export { apiKeyEnvironment, binaryPathEnvironment, installCommand, litebackupBinary } from "./launch.js";
-export { sessionSocket, systemConfigurationPath } from "./paths.js";
-export { findRelease, releaseKeys, SignatureError } from "./release.js";
-export type { FindReleaseOptions, Release, ReleaseFile } from "./release.js";
-export type { components, paths } from "./generated/client.js";
+export type { PathSource } from "./location.js";

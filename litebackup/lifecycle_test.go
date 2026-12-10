@@ -9,7 +9,7 @@ import (
 // TestLifecycleDrainMessage checks that a drain's failures are named as
 // litebackup drain names them.
 func TestLifecycleDrainMessage(t *testing.T) {
-	version := "1.19.0"
+	version := "2.0.0"
 	daemon := newContractDaemon(t, &version, func(receivedRequest) (int, string, []byte) {
 		return http.StatusOK, "application/json", []byte(`{"released_count":0,"failures":[` +
 			`{"name":"a.sqlite","code":"unavailable","message":"the server did not answer"},` +
@@ -31,7 +31,7 @@ func TestLifecycleDrainMessage(t *testing.T) {
 // TestNewLifecycleRequiresNames checks that a database without a name is
 // refused before anything is sent.
 func TestNewLifecycleRequiresNames(t *testing.T) {
-	_, err := NewLifecycle(&Client{}, &LifecycleArgs{
+	_, err := NewLifecycle(new(Client), &LifecycleArgs{
 		Acquire: []LifecycleDatabase{{Path: "data/app.sqlite"}},
 	})
 	if !IsCode(err, CodeInvalidArgument) {
@@ -43,13 +43,13 @@ func TestNewLifecycleRequiresNames(t *testing.T) {
 // backup rule keeps, which the daemon matches without the write lock, and
 // acquires nothing after it.
 func TestLifecycleStartRuleDatabase(t *testing.T) {
-	version := "1.19.0"
+	version := "2.0.0"
 	daemon := newContractDaemon(t, &version, func(receivedRequest) (int, string, []byte) {
 		return http.StatusOK, "application/json", []byte(`{"database":{"name":"app.sqlite",` +
 			`"path":"/var/lib/app/app.sqlite","role":"origin","state":"syncing",` +
 			`"acquired":false,"failover":false,"local_changed":false,` +
 			`"synced_server":{"version":1,"state_digest":"0000000000000000"},` +
-			`"synced_cloud":{"version":0},"journal_mode":"wal","page_count":1,` +
+			`"synced_bucket":{"version":0},"journal_mode":"wal","page_count":1,` +
 			`"sync_count":1,"hint_misses":0},"decision":"matched"}`)
 	})
 	lifecycle, err := NewLifecycle(daemon.connect(t), &LifecycleArgs{

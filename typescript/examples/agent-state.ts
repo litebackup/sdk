@@ -31,7 +31,7 @@ if (process.argv[2] && process.argv[3]) {
   try {
     console.log(await saveAgentStep(process.argv[2], process.argv[3]), "steps");
   } finally {
-    // Closing the pool releases the lease; a failed release is a LeaseCleanupError naming its step.
+    // Closing the pool releases the lease; a failed release is lease_cleanup_failed, and its leaseCleanup names the step.
     await pool.close();
     litebackup.close();
   }

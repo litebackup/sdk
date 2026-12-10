@@ -1,9 +1,17 @@
 <?php
 
-// Code generated from client-openapi.yaml by scripts/generate. DO NOT EDIT.
-
 declare(strict_types=1);
 
 namespace Litebackup;
 
-class_alias(Generated\ShutdownResult::class, 'Litebackup\ShutdownResult');
+/** What a session shutdown did; an empty failures is the only complete shutdown. */
+final readonly class ShutdownResult
+{
+    /**
+     * @param list<DrainFailure> $failures
+     */
+    public function __construct(
+        public int $releasedCount,
+        public array $failures,
+    ) {}
+}

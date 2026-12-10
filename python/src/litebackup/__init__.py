@@ -8,22 +8,57 @@ starts it when it is not running, with the credential in LITEBACKUP_API_KEY::
     with Litebackup() as litebackup:
         litebackup.backups.start("/var/lib/app/main.sqlite")
 
-AsyncLitebackup has the same groups for asyncio. Driver and framework support is
-in litebackup.integrations: sqlite3, aiosqlite, sqlalchemy, django, and fastapi.
+AsyncLitebackup has the same groups for asyncio. Results are the dataclasses in
+litebackup.models and closed sets the enums in litebackup.enums, all exported here.
+Driver and framework support is in litebackup.integrations: sqlite3, aiosqlite,
+sqlalchemy, django, and fastapi.
 """
 
-from ._binary import BINARY_PATH_ENVIRONMENT, install_command, litebackup_binary
+from ._binary import BINARY_PATH_ENVIRONMENT
 from ._credential import API_KEY_ENVIRONMENT
 from ._failover import AsyncFailover, Failover
-from ._generated.models import (
+from ._pool import DEFAULT_CLEANUP_TIMEOUT, Adapter, AsyncAdapter, AsyncPool, Pool
+from ._version import MINIMUM_DAEMON_VERSION, SDK_VERSION
+from ._wire import Duration, PathSource
+from .client import (
+    AsyncBackups,
+    AsyncDatabases,
+    AsyncEvents,
+    AsyncFailovers,
+    AsyncLitebackup,
+    AsyncReplicas,
+    AsyncSession,
+    Backups,
+    Databases,
+    Events,
+    Failovers,
+    Litebackup,
+    Replicas,
+    Session,
+)
+from .enums import (
+    AcquireDecision,
+    DatabaseState,
+    Durability,
+    ErrorCode,
+    EventType,
+    LeaseCleanupStep,
+    ReadinessReason,
+    Role,
+    WatchMethod,
+    WriteProtection,
+)
+from .errors import LeaseCleanup, LitebackupError
+from .models import (
     AcquireResult,
     ArchivedVersion,
     BackupRule,
     DatabaseStatus,
-    DatabaseStatusList,
     DrainFailure,
     Event,
-    EventList,
+    FailoverStatus,
+    FullScanCount,
+    Page,
     PrefixReplica,
     ReleaseResult,
     ReplicaList,
@@ -35,15 +70,9 @@ from ._generated.models import (
     StatusSummary,
     StopBackupResult,
     SyncedState,
-    VersionList,
     Writer,
+    WriterReadiness,
 )
-from ._paths import SYSTEM_CONFIGURATION_PATH, session_socket
-from ._pool import DEFAULT_CLEANUP_TIMEOUT, Adapter, AsyncAdapter, AsyncPool, Pool
-from ._version import MINIMUM_DAEMON_VERSION, SDK_VERSION
-from ._wire import Durability, Duration, PathSource, WriteProtection
-from .client import AsyncLitebackup, Litebackup
-from .errors import ErrorCode, LeaseCleanupError, LitebackupError
 
 __version__ = SDK_VERSION
 
@@ -53,44 +82,60 @@ __all__ = [
     "DEFAULT_CLEANUP_TIMEOUT",
     "MINIMUM_DAEMON_VERSION",
     "SDK_VERSION",
-    "SYSTEM_CONFIGURATION_PATH",
+    "AcquireDecision",
     "AcquireResult",
     "Adapter",
     "ArchivedVersion",
     "AsyncAdapter",
+    "AsyncBackups",
+    "AsyncDatabases",
+    "AsyncEvents",
     "AsyncFailover",
+    "AsyncFailovers",
     "AsyncLitebackup",
     "AsyncPool",
+    "AsyncReplicas",
+    "AsyncSession",
     "BackupRule",
+    "Backups",
+    "DatabaseState",
     "DatabaseStatus",
-    "DatabaseStatusList",
+    "Databases",
     "DrainFailure",
     "Durability",
     "Duration",
     "ErrorCode",
     "Event",
-    "EventList",
+    "EventType",
+    "Events",
     "Failover",
-    "LeaseCleanupError",
+    "FailoverStatus",
+    "Failovers",
+    "FullScanCount",
+    "LeaseCleanup",
+    "LeaseCleanupStep",
     "Litebackup",
     "LitebackupError",
+    "Page",
     "PathSource",
     "Pool",
     "PrefixReplica",
+    "ReadinessReason",
     "ReleaseResult",
     "ReplicaList",
+    "Replicas",
     "RestorableVersion",
     "RestoreResult",
     "RevertResult",
+    "Role",
+    "Session",
     "ShutdownResult",
     "Status",
     "StatusSummary",
     "StopBackupResult",
     "SyncedState",
-    "VersionList",
+    "WatchMethod",
     "WriteProtection",
     "Writer",
-    "install_command",
-    "litebackup_binary",
-    "session_socket",
+    "WriterReadiness",
 ]

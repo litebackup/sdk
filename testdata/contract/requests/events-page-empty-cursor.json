@@ -1,0 +1,22 @@
+{
+  "description": "An empty cursor is no cursor, so after is used.",
+  "operation": "events.page",
+  "args": {
+    "after": 5,
+    "cursor": ""
+  },
+  "request": {
+    "method": "GET",
+    "path": "/v1/events/list",
+    "query": {
+      "after_event_id": "5"
+    }
+  },
+  "response": {
+    "events": [],
+    "next_event_id": 5
+  },
+  "result": {
+    "next_cursor": "5"
+  }
+}

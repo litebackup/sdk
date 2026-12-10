@@ -25,7 +25,7 @@ module Litebackup
       def initialize(acquire: nil, drain_on_shutdown: false)
         @acquire = (acquire || []).map do |pair|
           unless pair.is_a?(Array) && pair.length == 2
-            raise Litebackup.invalid_argument("acquire takes name and path pairs, not #{pair.inspect}")
+            raise Internal.invalid_argument("acquire takes name and path pairs, not #{pair.inspect}")
           end
 
           [pair[0].to_s, pair[1]]
@@ -48,7 +48,7 @@ module Litebackup
           result = client.databases.acquire(name, path: path, lock_timeout: ACQUIRE_LOCK_TIMEOUT)
           next if result.database.acquired
 
-          raise Litebackup.invalid_argument(
+          raise Internal.invalid_argument(
             "#{name} was not acquired (decision #{result.decision}): a backup rule on this machine tracks " \
             "#{result.database.path}, so stop its backup or leave it out of acquire"
           )
@@ -68,7 +68,7 @@ module Litebackup
         return result if result.failures.empty?
 
         failures = result.failures.map { |failure| "#{failure.name}: #{failure.code}: #{failure.message}" }
-        raise Litebackup::Error.new(SpecErrorCodes::UNAVAILABLE, "drain incomplete: #{failures.join("; ")}")
+        raise Internal.error(ErrorCode::UNAVAILABLE, "drain incomplete: #{failures.join("; ")}")
       end
     end
   end

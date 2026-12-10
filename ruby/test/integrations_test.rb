@@ -65,7 +65,7 @@ class SQLite3IntegrationTest < Minitest::Test
         assert_equal(1, count)
       end
     end
-    assert_equal(%w[acquire status release], daemon.requests.map { |received| received.path.split("/").last })
+    assert_equal(%w[acquire get release], daemon.requests.map { |received| received.path.split("/").last })
   ensure
     daemon&.close
   end

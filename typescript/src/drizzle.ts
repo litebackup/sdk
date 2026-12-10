@@ -14,7 +14,7 @@ import type { DatabaseSync } from "node:sqlite";
 
 import { databasePath as betterSqlite3Path, type BetterSqlite3Database, type DatabasePathOptions } from "./better-sqlite3.js";
 import { databasePath as nodeSqlitePath } from "./node-sqlite-path.js";
-import { LitebackupError } from "./types.js";
+import { LitebackupError } from "./errors.js";
 
 export type { DatabasePathOptions } from "./better-sqlite3.js";
 

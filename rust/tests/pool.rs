@@ -69,9 +69,9 @@ impl Adapter for CountingAdapter {
     }
 }
 
-fn database_status(acquired: bool, server: i64, cloud: i64) -> Value {
+fn database_status(acquired: bool, server: i64, bucket: i64) -> Value {
     json!({"name": NAME, "path": "/var/lib/app/agents/42.sqlite", "role": "origin", "state": "synced",
-           "acquired": acquired, "synced_server": {"version": server}, "synced_cloud": {"version": cloud}})
+           "acquired": acquired, "synced_server": {"version": server}, "synced_bucket": {"version": bucket}})
 }
 
 /// A daemon that acquires, syncs, reads, and releases successfully.
@@ -79,7 +79,7 @@ fn leasing_daemon() -> FakeDaemon {
     FakeDaemon::start(vec![
         Answer::json("/v1/databases/acquire", &json!({"database": database_status(true, 3, 3), "decision": "created"})),
         Answer::json("/v1/databases/sync", &database_status(true, 3, 3)),
-        Answer::json("/v1/databases/status", &database_status(true, 3, 3)),
+        Answer::json("/v1/databases/get", &database_status(true, 3, 3)),
         Answer::json("/v1/databases/release", &json!({"database": database_status(false, 3, 3)})),
     ])
 }
@@ -120,10 +120,10 @@ async fn a_lease_holds_its_lock_and_connection_between_calls() {
     let pool = client.databases().pool(adapter.clone(), PoolOptions::default()).unwrap();
     lease_once(&pool, LeaseOptions::default()).await.unwrap();
     lease_once(&pool, LeaseOptions::default()).await.unwrap();
-    assert_eq!(paths(&daemon), ["acquire", "status"]);
+    assert_eq!(paths(&daemon), ["acquire", "get"]);
     assert_eq!(adapter.opened.load(Ordering::SeqCst), 1);
     pool.close().await.unwrap();
-    assert_eq!(paths(&daemon), ["acquire", "status", "release"]);
+    assert_eq!(paths(&daemon), ["acquire", "get", "release"]);
     assert_eq!(adapter.closed.load(Ordering::SeqCst), 1);
 }
 
@@ -131,7 +131,7 @@ async fn a_lease_holds_its_lock_and_connection_between_calls() {
 async fn a_lost_lock_fails_the_call_and_the_next_one_acquires_again() {
     let daemon = FakeDaemon::start(vec![
         Answer::json("/v1/databases/acquire", &json!({"database": database_status(true, 3, 3)})),
-        Answer::json("/v1/databases/status", &database_status(false, 3, 3)).uses(1),
+        Answer::json("/v1/databases/get", &database_status(false, 3, 3)).uses(1),
         Answer::json("/v1/databases/release", &json!({})),
     ]);
     let client = client_to(&daemon).await;
@@ -139,26 +139,26 @@ async fn a_lost_lock_fails_the_call_and_the_next_one_acquires_again() {
     let pool = client.databases().pool(adapter.clone(), PoolOptions::default()).unwrap();
     lease_once(&pool, LeaseOptions::default()).await.unwrap();
     let error = lease_once(&pool, LeaseOptions::default()).await.expect_err("the lock was lost");
-    assert_eq!(error.code(), Some(ErrorCode::LOCK_LOST));
+    assert_eq!(error.code(), Some(&ErrorCode::LockLost));
     lease_once(&pool, LeaseOptions::default()).await.unwrap();
-    assert_eq!(paths(&daemon), ["acquire", "status", "acquire"]);
+    assert_eq!(paths(&daemon), ["acquire", "get", "acquire"]);
     assert_eq!(adapter.opened.load(Ordering::SeqCst), 2);
     pool.close().await.unwrap();
 }
 
 #[tokio::test(start_paused = true)]
-async fn cloud_durability_waits_until_the_bucket_holds_the_version() {
+async fn bucket_durability_waits_until_the_bucket_holds_the_version() {
     let daemon = FakeDaemon::start(vec![
         Answer::json("/v1/databases/acquire", &json!({"database": database_status(true, 3, 2)})),
         Answer::json("/v1/databases/sync", &database_status(true, 5, 3)),
-        Answer::json("/v1/databases/status", &database_status(true, 5, 4)).uses(2),
-        Answer::json("/v1/databases/status", &database_status(true, 5, 5)),
+        Answer::json("/v1/databases/get", &database_status(true, 5, 4)).uses(2),
+        Answer::json("/v1/databases/get", &database_status(true, 5, 5)),
         Answer::json("/v1/databases/release", &json!({})),
     ]);
     let client = client_to(&daemon).await;
     let pool = client.databases().pool(CountingAdapter::new(), PoolOptions::default()).unwrap();
-    lease_once(&pool, LeaseOptions::default().durability(Durability::CLOUD)).await.unwrap();
-    assert_eq!(paths(&daemon), ["acquire", "sync", "status", "status", "status"]);
+    lease_once(&pool, LeaseOptions::default().durability(Durability::Bucket)).await.unwrap();
+    assert_eq!(paths(&daemon), ["acquire", "sync", "get", "get", "get"]);
     assert_eq!(daemon.requests()[1].body, json!({"name": NAME}));
     pool.close().await.unwrap();
 }
@@ -278,7 +278,7 @@ async fn a_close_that_holds_the_connection_is_tried_again_on_release() {
     adapter.close_as(Closing::FailsWithTheConnection);
     let error = pool.release(NAME).await.expect_err("the close failed");
     assert_eq!(error.lease_cleanup().map(|cleanup| cleanup.step.as_str()), Some("close"));
-    assert_eq!(error.attributes().get("acquired"), Some(&Value::Bool(true)));
+    assert_eq!(error.lease_cleanup().and_then(|cleanup| cleanup.acquired), Some(true));
     assert_eq!(release_bodies(&daemon).len(), 0);
     adapter.close_as(Closing::Succeeds);
     pool.release(NAME).await.unwrap();
@@ -307,7 +307,7 @@ async fn a_lease_after_a_failed_release_reopens_its_connection() {
     let daemon = FakeDaemon::start(vec![
         Answer::json("/v1/databases/acquire", &json!({"database": database_status(true, 3, 3)})),
         Answer::status("/v1/databases/release", 503, &json!({"code": "unavailable", "message": "no server"})).uses(1),
-        Answer::json("/v1/databases/status", &database_status(true, 3, 3)),
+        Answer::json("/v1/databases/get", &database_status(true, 3, 3)),
         Answer::json("/v1/databases/release", &json!({})),
     ]);
     let client = client_to(&daemon).await;
@@ -318,7 +318,7 @@ async fn a_lease_after_a_failed_release_reopens_its_connection() {
     assert_eq!(error.lease_cleanup().map(|cleanup| cleanup.step.as_str()), Some("release"));
     lease_once(&pool, LeaseOptions::default()).await.unwrap();
     assert_eq!(adapter.opened.load(Ordering::SeqCst), 2);
-    assert_eq!(paths(&daemon), ["acquire", "release", "status"]);
+    assert_eq!(paths(&daemon), ["acquire", "release", "get"]);
     pool.close().await.unwrap();
 }
 
@@ -349,7 +349,7 @@ async fn close_awaits_a_running_call_and_denies_new_ones() {
     tokio::time::sleep(Duration::from_millis(50)).await;
     assert!(!closing.is_finished(), "close returned while a call ran");
     let denied = lease_once(&pool, LeaseOptions::default()).await.expect_err("the pool is closing");
-    assert_eq!(denied.code(), Some(ErrorCode::CLOSED));
+    assert_eq!(denied.code(), Some(&ErrorCode::Closed));
     release_work.send(()).unwrap();
     running.await.unwrap().unwrap();
     closing.await.unwrap().unwrap();
@@ -357,13 +357,13 @@ async fn close_awaits_a_running_call_and_denies_new_ones() {
 }
 
 #[tokio::test]
-async fn a_lease_denies_a_durability_besides_server_and_cloud() {
+async fn a_lease_denies_a_durability_besides_server_and_bucket() {
     let daemon = leasing_daemon();
     let client = client_to(&daemon).await;
     let pool = client.databases().pool(CountingAdapter::new(), PoolOptions::default()).unwrap();
     let error =
-        lease_once(&pool, LeaseOptions::default().durability(Durability::new("disk"))).await.expect_err("denied");
-    assert_eq!(error.code(), Some(ErrorCode::INVALID_ARGUMENT));
+        lease_once(&pool, LeaseOptions::default().durability(Durability::from("disk"))).await.expect_err("denied");
+    assert_eq!(error.code(), Some(&ErrorCode::InvalidArgument));
     assert!(daemon.requests().is_empty());
 }
 
@@ -425,7 +425,7 @@ async fn a_lease_dropped_while_it_opens_is_closed_before_it_is_released() {
 fn slow_status_daemon() -> FakeDaemon {
     FakeDaemon::start(vec![
         Answer::json("/v1/databases/acquire", &json!({"database": database_status(true, 3, 3)})),
-        Answer::json("/v1/databases/status", &database_status(true, 3, 3)).delay(Duration::from_secs(60)),
+        Answer::json("/v1/databases/get", &database_status(true, 3, 3)).delay(Duration::from_secs(60)),
         Answer::json("/v1/databases/release", &json!({})),
     ])
 }
@@ -448,7 +448,7 @@ async fn cancelling_during_the_status_read_ends_the_call_without_its_work() {
     let client = client_to(&daemon).await;
     let pool = client.databases().pool(CountingAdapter::new(), PoolOptions::default()).unwrap();
     lease_once(&pool, LeaseOptions::default()).await.unwrap();
-    let token = litebackup::CancellationToken::new();
+    let token = litebackup::Cancellation::new();
     let cancelling = token.clone();
     tokio::spawn(async move {
         tokio::time::sleep(Duration::from_millis(50)).await;
@@ -466,7 +466,7 @@ async fn cancelling_during_the_status_read_ends_the_call_without_its_work() {
     )
     .await
     .expect("the cancellation ended the wait");
-    assert_eq!(cancelled.expect_err("cancelled").code(), Some(ErrorCode::CANCELLED));
+    assert_eq!(cancelled.expect_err("cancelled").code(), Some(&ErrorCode::Cancelled));
     assert_eq!(worked.load(Ordering::SeqCst), 0, "the work ran after the cancellation");
     pool.close().await.unwrap();
 }
@@ -475,7 +475,7 @@ async fn cancelling_during_the_status_read_ends_the_call_without_its_work() {
 async fn a_lost_lease_whose_close_failed_blocks_calls_until_a_close_succeeds() {
     let daemon = FakeDaemon::start(vec![
         Answer::json("/v1/databases/acquire", &json!({"database": database_status(true, 3, 3)})),
-        Answer::json("/v1/databases/status", &database_status(false, 3, 3)),
+        Answer::json("/v1/databases/get", &database_status(false, 3, 3)),
         Answer::json("/v1/databases/release", &json!({})),
     ]);
     let client = client_to(&daemon).await;
@@ -484,11 +484,11 @@ async fn a_lost_lease_whose_close_failed_blocks_calls_until_a_close_succeeds() {
     lease_once(&pool, LeaseOptions::default()).await.unwrap();
     adapter.close_as(Closing::FailsWithTheConnection);
     let lost = lease_once(&pool, LeaseOptions::default()).await.expect_err("the lock was lost");
-    assert_eq!(lost.code(), Some(ErrorCode::LOCK_LOST));
+    assert_eq!(lost.code(), Some(&ErrorCode::LockLost));
     let blocked = lease_once(&pool, LeaseOptions::default()).await.expect_err("the lost connection is open");
-    assert_eq!(blocked.code(), Some(ErrorCode::LEASE_CLEANUP_FAILED));
+    assert_eq!(blocked.code(), Some(&ErrorCode::LeaseCleanupFailed));
     let denied = pool.use_database(NAME, async |_connection| -> Result<(), String> { Ok(()) }).await;
-    assert_eq!(denied.expect_err("no work on a lost lease").code(), Some(ErrorCode::LEASE_CLEANUP_FAILED));
+    assert_eq!(denied.expect_err("no work on a lost lease").code(), Some(&ErrorCode::LeaseCleanupFailed));
     adapter.close_as(Closing::Succeeds);
     lease_once(&pool, LeaseOptions::default()).await.unwrap();
     assert_eq!(paths(&daemon).iter().filter(|path| *path == "acquire").count(), 2, "the next lease acquires again");
@@ -503,7 +503,7 @@ fn rule_daemon() -> FakeDaemon {
     let rule =
         json!({"id": "r1", "path": "/var/lib/app", "maximum_local_databases": 2, "offload_rollback_journal": true});
     FakeDaemon::start(vec![
-        Answer::json("/v1/databases/status", &status),
+        Answer::json("/v1/databases/get", &status),
         Answer::json("/v1/backup-rules/list", &json!({"rules": [rule]})),
     ])
 }
@@ -544,7 +544,7 @@ async fn rule_use_acquires_offloading_and_offloaded_copies() {
             "state": database_state, "acquired": false, "failover": false,
             "backup_rule_id": "r1", "journal_mode": "wal"});
         let daemon = FakeDaemon::start(vec![
-            Answer::json("/v1/databases/status", &status),
+            Answer::json("/v1/databases/get", &status),
             Answer::json("/v1/databases/acquire", &json!({"database": status, "decision": "downloaded"})),
             Answer::json("/v1/backup-rules/list", &json!({"rules": [{"id": "r1"}]})),
         ]);
@@ -553,7 +553,63 @@ async fn rule_use_acquires_offloading_and_offloaded_copies() {
         let pool = client.databases().pool(adapter.clone(), PoolOptions::default()).unwrap();
         pool.use_database(NAME, async |_connection| -> Result<(), String> { Ok(()) }).await.unwrap();
         pool.close().await.unwrap();
-        assert_eq!(paths(&daemon), ["status", "acquire", "/v1/backup-rules/list"]);
+        assert_eq!(paths(&daemon), ["get", "acquire", "/v1/backup-rules/list"]);
         assert_eq!(adapter.opened.load(Ordering::SeqCst), 1);
     }
+}
+
+/// Runs a future to its end on this thread, outside any tokio runtime.
+fn block_outside_tokio<F: Future>(future: F) -> F::Output {
+    struct ThreadWaker(std::thread::Thread);
+    impl std::task::Wake for ThreadWaker {
+        fn wake(self: Arc<Self>) {
+            self.0.unpark(); // vocabulary:allow std::thread::Thread::unpark
+        }
+    }
+    let waker = std::task::Waker::from(Arc::new(ThreadWaker(std::thread::current())));
+    let mut context = std::task::Context::from_waker(&waker);
+    let mut future = std::pin::pin!(future);
+    loop {
+        if let std::task::Poll::Ready(output) = future.as_mut().poll(&mut context) {
+            return output;
+        }
+        std::thread::park(); // vocabulary:allow std::thread::park
+    }
+}
+
+#[test]
+fn a_cleanup_whose_runtime_shut_down_is_closed_not_a_panic() {
+    let daemon_runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().unwrap();
+    let daemon = daemon_runtime.block_on(async {
+        FakeDaemon::start(vec![
+            Answer::json("/v1/databases/acquire", &json!({"database": database_status(true, 3, 3)})),
+            Answer::json("/v1/databases/get", &database_status(true, 3, 3)),
+            Answer::json("/v1/databases/release", &json!({})).delay(Duration::from_secs(600)),
+        ])
+    });
+    let pool_runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().unwrap();
+    let pool = pool_runtime.block_on(async {
+        let client = client_to(&daemon).await;
+        let pool = client.databases().pool(CountingAdapter::new(), PoolOptions::default()).unwrap();
+        lease_once(&pool, LeaseOptions::default()).await.unwrap();
+        pool
+    });
+    let closing = pool.clone();
+    // Polled outside a runtime, the cleanup runs on the pool's own, which
+    // shuts down while the release waits for the daemon.
+    let releasing = std::thread::spawn(move || block_outside_tokio(pool.release(NAME)));
+    while release_bodies(&daemon).is_empty() {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    pool_runtime.shutdown_background();
+    let error = releasing.join().expect("the release panicked").expect_err("the release finished");
+    assert!(error.is_code(ErrorCode::Closed), "{error}");
+    let closed = std::thread::spawn(move || block_outside_tokio(closing.close()))
+        .join()
+        .expect("the close panicked")
+        .expect_err("the close finished");
+    assert_eq!(closed.errors.len(), 1, "{closed}");
+    assert!(closed.errors[0].is_code(ErrorCode::Closed), "{closed}");
+    drop(daemon);
+    drop(daemon_runtime);
 }

@@ -5,8 +5,10 @@ import (
 	"encoding/json/jsontext"
 	json "encoding/json/v2"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
+	"iter"
 	"net"
 	"net/http"
 	"os"
@@ -20,6 +22,8 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/litebackup/sdk/v2/litebackup/internal/protocol"
 )
 
 // The contract tests run the language-neutral fixtures in
@@ -32,6 +36,9 @@ type contractExchange struct {
 		Status      int            `json:"status"`
 		ContentType string         `json:"content_type"`
 		Body        jsontext.Value `json:"body"`
+		// ClientVersion, when present, is the daemon version this answer
+		// carries; null sends none.
+		ClientVersion jsontext.Value `json:"client_version"`
 	} `json:"response"`
 }
 
@@ -61,8 +68,17 @@ type contractDaemon struct {
 
 	mutex    sync.Mutex
 	received []receivedRequest
-	headers  map[string]string
-	answer   func(request receivedRequest) (status int, contentType string, body []byte)
+	// probes counts the connect probes, which received leaves out.
+	probes  int
+	headers map[string]string
+	// laterVersion, when laterVersionSet, replaces clientVersion in every
+	// answer but the connect probe's; nil sends no version.
+	laterVersion    *string
+	laterVersionSet bool
+	// answerVersion, when set, gives the daemon version of one answer after
+	// answer has chosen it, and whether that answer chooses one.
+	answerVersion func() (version *string, chosen bool)
+	answer        func(request receivedRequest) (status int, contentType string, body []byte)
 }
 
 // newContractDaemon serves on a fresh unix socket until the test ends.
@@ -149,13 +165,16 @@ func (d *contractDaemon) ServeHTTP(writer http.ResponseWriter, request *http.Req
 	if d.clientVersion != nil {
 		writer.Header().Set(clientVersionHeader, *d.clientVersion)
 	}
-	if received.Method == http.MethodGet && received.Path == "/v1/status/show" &&
+	if received.Method == http.MethodGet && received.Path == "/v1/status/get" &&
 		reflect.DeepEqual(received.Query, map[string]string{"limit": "1"}) {
+		d.mutex.Lock()
+		d.probes++
+		d.mutex.Unlock()
 		writer.Header().Set("Content-Type", "application/json")
 		_, _ = writer.Write(
 			[]byte(
 				"{\"session\":\"contract\",\"server\":\"http://example\",\"" +
-					"client_version\":\"1.19.0\",\"session_id\":\"s\",\"watch\":" +
+					"client_version\":\"2.0.0\",\"lease_id\":\"s\",\"watch\":" +
 					"\"inotify\",\"databases\":[]}",
 			),
 		)
@@ -166,8 +185,24 @@ func (d *contractDaemon) ServeHTTP(writer http.ResponseWriter, request *http.Req
 	for key, header := range d.headers {
 		writer.Header().Set(key, header)
 	}
+	if d.laterVersionSet {
+		writer.Header().Del(clientVersionHeader)
+		if d.laterVersion != nil {
+			writer.Header().Set(clientVersionHeader, *d.laterVersion)
+		}
+	}
+	answerVersion := d.answerVersion
 	d.mutex.Unlock()
 	status, contentType, answer := d.answer(received)
+	if answerVersion != nil {
+		version, chosen := answerVersion()
+		if chosen {
+			writer.Header().Del(clientVersionHeader)
+			if version != nil {
+				writer.Header().Set(clientVersionHeader, *version)
+			}
+		}
+	}
 	writer.Header().Set("Content-Type", contentType)
 	writer.WriteHeader(status)
 	_, _ = writer.Write(answer)
@@ -178,6 +213,13 @@ func (d *contractDaemon) requests() []receivedRequest {
 	d.mutex.Lock()
 	defer d.mutex.Unlock()
 	return append([]receivedRequest(nil), d.received...)
+}
+
+// requestCount counts every request, connect probes included.
+func (d *contractDaemon) requestCount() int {
+	d.mutex.Lock()
+	defer d.mutex.Unlock()
+	return len(d.received) + d.probes
 }
 
 // connect connects a client and closes it when the test ends.
@@ -299,6 +341,55 @@ func (a fixtureArgs) umask(key string) *fs.FileMode {
 	return &mask
 }
 
+// optionalLimit is a limit argument, nil when absent.
+func (a fixtureArgs) optionalLimit(key string) *int {
+	number, ok := a[key].(float64)
+	if !ok {
+		return nil
+	}
+	return new(int(number))
+}
+
+// optionalNumber is a number argument, nil when absent.
+func (a fixtureArgs) optionalNumber(key string) *int64 {
+	number, ok := a[key].(float64)
+	if !ok {
+		return nil
+	}
+	return new(int64(number))
+}
+
+// eventPage is the arguments of an events.page fixture; after is set only
+// when the fixture has it, so an explicit 0 reaches the SDK.
+func (a fixtureArgs) eventPage(t *testing.T) *EventPageArgs {
+	t.Helper()
+	return &EventPageArgs{
+		After:  a.optionalNumber("after"),
+		Cursor: a.text(t, "cursor"),
+		Wait:   a.duration(t, "wait"),
+		Limit:  int(a.number("limit")),
+	}
+}
+
+// eventTypes is an event type list argument, nil when absent and empty
+// but not nil when the fixture gives [].
+func (a fixtureArgs) eventTypes(t *testing.T, key string) []EventType {
+	t.Helper()
+	listed, ok := a[key].([]any)
+	if !ok {
+		return nil
+	}
+	types := []EventType{}
+	for _, listedType := range listed {
+		text, isText := listedType.(string)
+		if !isText {
+			t.Fatalf("argument %s holds %T", key, listedType)
+		}
+		types = append(types, EventType(text))
+	}
+	return types
+}
+
 func (a fixtureArgs) flag(key string) bool {
 	flag, _ := a[key].(bool)
 	return flag
@@ -342,18 +433,14 @@ func invokeOperation(
 	var err error
 	switch operation {
 	case "session.summary":
-		_, err = client.StatusSummary(ctx)
+		_, err = client.Session.Summary(ctx)
 	case "session.status":
-		if args["after"] != nil || args["limit"] != nil {
-			_, err = client.StatusPage(
-				ctx,
-				&StatusPageArgs{After: args.text(t, "after"), Limit: int(args.number("limit"))},
-			)
-		} else {
-			_, err = client.Status(ctx)
-		}
+		_, err = client.Session.Status(
+			ctx,
+			&SessionStatusArgs{Cursor: args.text(t, "cursor"), Limit: int(args.number("limit"))},
+		)
 	case "session.shutdown":
-		_, err = client.Shutdown(
+		_, err = client.Session.Shutdown(
 			ctx,
 			&ShutdownArgs{
 				Durability: Durability(args.text(t, "durability")),
@@ -361,61 +448,61 @@ func invokeOperation(
 			},
 		)
 	case "databases.page":
-		_, err = client.DatabasesPage(
+		_, err = client.Databases.Page(
 			ctx,
-			&DatabasesPageArgs{Cursor: args.text(t, "cursor"), Limit: int(args.number("limit"))},
+			&PageArgs{Cursor: args.text(t, "cursor"), Limit: int(args.number("limit"))},
 		)
 	case "databases.get":
-		_, err = client.Database(ctx, args.text(t, "name"))
+		_, err = client.Databases.Get(ctx, args.text(t, "name"))
 	case "databases.sync":
-		_, err = client.Sync(ctx, args.text(t, "name"))
+		_, err = client.Databases.Sync(
+			ctx,
+			args.text(t, "name"),
+			&SyncArgs{
+				Durability: Durability(args.text(t, "durability")),
+				Timeout:    args.duration(t, "timeout"),
+			},
+		)
 	case "databases.offload":
-		_, err = client.Offload(
+		_, err = client.Databases.Offload(
 			ctx,
 			args.text(t, "name"),
 			&OffloadArgs{Durability: Durability(args.text(t, "durability"))},
 		)
 	case "databases.writer":
-		_, err = client.Writer(ctx, args.text(t, "name"))
+		_, err = client.Databases.Writer(ctx, args.text(t, "name"))
 	case "databases.restore":
-		_, err = client.Restore(
+		_, err = client.Databases.Restore(
 			ctx,
 			args.text(t, "name"),
+			args.text(t, "path"),
 			&RestoreArgs{
-				Path:    args.text(t, "path"),
 				Version: args.number("version"),
 				Time:    args.moment(t, "time"),
 				Umask:   args.umask("umask"),
 			},
 		)
 	case "databases.revert":
-		_, err = client.Revert(
+		_, err = client.Databases.Revert(
 			ctx,
 			args.text(t, "name"),
 			&RevertArgs{Version: args.number("version"), Time: args.moment(t, "time")},
 		)
 	case "databases.acquire":
-		_, err = client.Acquire(ctx, args.text(t, "name"), &AcquireArgs{
-			Path: args.text(
-				t,
-				"path",
-			), Maintenance: args.flag(
-				"maintenance",
-			), OffloadOnRelease: args.flag(
-				"offload_on_release",
-			),
+		_, err = client.Databases.Acquire(ctx, args.text(t, "name"), &AcquireArgs{
+			Path:              args.text(t, "path"),
+			Maintenance:       args.flag("maintenance"),
+			OffloadOnRelease:  args.flag("offload_on_release"),
 			OffloadDurability: Durability(args.text(t, "offload_durability")),
-			MachineLabel: args.text(
-				t,
-				"machine_label",
-			), Timeout: args.duration(t, "timeout"),
-			LockTimeout:  args.duration(t, "lock_timeout"),
-			Umask:        args.umask("umask"),
-			DiscardLocal: args.flag("discard_local"),
-			Existing:     args.flag("existing"),
+			MachineLabel:      args.text(t, "machine_label"),
+			Timeout:           args.duration(t, "timeout"),
+			LockTimeout:       args.duration(t, "lock_timeout"),
+			Umask:             args.umask("umask"),
+			DiscardLocal:      args.flag("discard_local"),
+			RequireExisting:   args.flag("require_existing"),
 		})
 	case "databases.release":
-		_, err = client.Release(
+		_, err = client.Databases.Release(
 			ctx,
 			args.text(t, "name"),
 			&ReleaseArgs{
@@ -430,7 +517,7 @@ func invokeOperation(
 		for _, pattern := range patterns {
 			exclude = append(exclude, pattern.(string))
 		}
-		_, err = client.StartBackup(
+		_, err = client.Backups.Start(
 			ctx,
 			args.text(t, "source"),
 			&StartBackupArgs{
@@ -441,57 +528,58 @@ func invokeOperation(
 				OffloadDurability:      Durability(args.text(t, "offload_durability")),
 				OffloadRollbackJournal: args.flag("offload_rollback_journal"),
 				Latency:                args.duration(t, "latency"),
+				Watch:                  WatchMethod(args.text(t, "watch")),
 			},
 		)
 	case "backups.stop":
-		_, err = client.StopBackup(ctx, args.text(t, "name"))
-	case "rules.list":
-		_, err = client.BackupRules(ctx)
-	case "rules.stop":
-		_, err = client.StopBackupRule(ctx, args.text(t, "id"))
+		_, err = client.Backups.Stop(ctx, args.text(t, "name"))
+	case "backups.list":
+		_, err = readAll(client.Backups.List(ctx))
+	case "backups.stop_rule":
+		_, err = client.Backups.StopRule(ctx, args.text(t, "id"))
 	case "replicas.start":
-		_, err = client.Replicate(
+		_, err = client.Replicas.Start(
 			ctx,
 			args.text(t, "name"),
-			&ReplicateArgs{
-				Path:            args.text(t, "path"),
+			args.text(t, "path"),
+			&StartReplicaArgs{
 				WriteProtection: WriteProtection(args.text(t, "write_protection")),
 				Timeout:         args.duration(t, "timeout"),
 			},
 		)
 	case "replicas.start_prefix":
-		_, err = client.ReplicatePrefix(
+		_, err = client.Replicas.StartPrefix(
 			ctx,
 			args.text(t, "prefix"),
-			&ReplicatePrefixArgs{
-				Directory:       args.text(t, "directory"),
+			args.text(t, "directory"),
+			&StartPrefixReplicaArgs{
 				WriteProtection: WriteProtection(args.text(t, "write_protection")),
 			},
 		)
 	case "replicas.list":
-		_, err = client.Replicas(ctx)
+		_, err = client.Replicas.List(ctx)
 	case "replicas.stop":
-		err = client.StopReplica(ctx, args.text(t, "name"))
+		err = client.Replicas.Stop(ctx, args.text(t, "name"))
 	case "replicas.stop_prefix":
-		err = client.StopReplicaPrefix(
-			ctx,
-			args.text(t, "prefix"),
-			&StopReplicaPrefixArgs{Directory: args.text(t, "directory")},
-		)
+		err = client.Replicas.StopPrefix(ctx, args.text(t, "prefix"), args.text(t, "directory"))
 	case "events.page":
-		_, err = client.Events(
-			ctx,
-			&EventsArgs{
-				After:  args.number("after"),
-				Cursor: args.text(t, "cursor"),
-				Wait:   args.duration(t, "wait"),
-				Limit:  int(args.number("limit")),
-			},
-		)
+		_, err = client.Events.Page(ctx, args.eventPage(t))
 	default:
 		t.Fatalf("no Go mapping for operation %s", operation)
 	}
 	return err
+}
+
+// readAll returns what an iterator yields, stopping at its first error.
+func readAll[T any](sequence iter.Seq2[T, error]) ([]T, error) {
+	var yielded []T
+	for element, err := range sequence {
+		if err != nil {
+			return yielded, err
+		}
+		yielded = append(yielded, element)
+	}
+	return yielded, nil
 }
 
 // sameJSON reports whether two JSON documents decode to equal values.
@@ -565,7 +653,11 @@ func TestContractRequests(t *testing.T) {
 		Args      fixtureArgs      `json:"args"`
 		Request   *contractRequest `json:"request"`
 		Response  jsontext.Value   `json:"response"`
-		Error     *struct {
+		// Result is what the operation returns, checked where it is given.
+		Result *struct {
+			NextCursor *string `json:"next_cursor"`
+		} `json:"result"`
+		Error *struct {
 			Code string `json:"code"`
 		} `json:"error"`
 	}
@@ -574,19 +666,49 @@ func TestContractRequests(t *testing.T) {
 			cwd := contractDirectory(t)
 			t.Chdir(cwd)
 			fixture := contractFixtures[requestFixture](t, "requests", cwd)[name]
-			version := "1.19.0"
+			version := "2.0.0"
 			daemon := newContractDaemon(t, &version, func(receivedRequest) (int, string, []byte) {
 				return http.StatusOK, "application/json", fixture.Response
 			})
 			client := daemon.connect(t)
-			err := invokeOperation(t, t.Context(), client, fixture.Operation, fixture.Args)
+			var nextCursor *string
+			var err error
+			if fixture.Result != nil {
+				if fixture.Operation != "events.page" {
+					t.Fatalf("no Go result check for %s", fixture.Operation)
+				}
+				var page *Page[Event]
+				page, err = client.Events.Page(t.Context(), fixture.Args.eventPage(t))
+				if page != nil {
+					nextCursor = page.NextCursor
+				}
+			} else {
+				err = invokeOperation(t, t.Context(), client, fixture.Operation, fixture.Args)
+			}
 			sent := daemon.requests()
+			// An error with a request is the answer's: the request is sent
+			// as given, and the answer fails with the code.
+			if fixture.Error != nil && fixture.Request != nil {
+				if !IsCode(err, ErrorCode(fixture.Error.Code)) || len(sent) != 1 {
+					t.Fatalf(
+						"got %v after %d requests, want %s after 1",
+						err,
+						len(sent),
+						fixture.Error.Code,
+					)
+				}
+				checkRequest(t, sent[0], *fixture.Request)
+				return
+			}
 			if fixture.Error != nil {
-				if !IsCode(err, fixture.Error.Code) || len(sent) != 0 {
+				// Nothing at all is sent, the connect probe included: the
+				// client is not connected yet, so a probe would show here.
+				sentAll := daemon.requestCount()
+				if !IsCode(err, ErrorCode(fixture.Error.Code)) || sentAll != 0 {
 					t.Fatalf(
 						"got %v after %d requests, want %s before any",
 						err,
-						len(sent),
+						sentAll,
 						fixture.Error.Code,
 					)
 				}
@@ -599,6 +721,11 @@ func TestContractRequests(t *testing.T) {
 				t.Fatalf("sent %d requests, want 1", len(sent))
 			}
 			checkRequest(t, sent[0], *fixture.Request)
+			if fixture.Result != nil &&
+				valueOrEmpty(nextCursor) != valueOrEmpty(fixture.Result.NextCursor) ||
+				fixture.Result != nil && (nextCursor == nil) != (fixture.Result.NextCursor == nil) {
+				t.Fatalf("next cursor %v, want %v", nextCursor, fixture.Result.NextCursor)
+			}
 		})
 	}
 }
@@ -626,11 +753,17 @@ func TestContractErrors(t *testing.T) {
 			RequestID  *string        `json:"request_id"`
 			Field      *string        `json:"field"`
 			Attributes map[string]any `json:"attributes"`
+			CodeChecks []struct {
+				Code    string `json:"code"`
+				Matches bool   `json:"matches"`
+			} `json:"code_checks"`
 		} `json:"expect"`
+		Skip map[string]string `json:"skip"`
 	}
 	for name, fixture := range contractFixtures[errorFixture](t, "errors", "/") {
 		t.Run(name, func(t *testing.T) {
-			version := "1.19.0"
+			skipInGo(t, fixture.Skip)
+			version := "2.0.0"
 			daemon := newContractDaemon(t, &version, func(receivedRequest) (int, string, []byte) {
 				return fixture.Response.Status, fixture.Response.ContentType, []byte(
 					fixture.Response.Body,
@@ -639,12 +772,13 @@ func TestContractErrors(t *testing.T) {
 			daemon.mutex.Lock()
 			daemon.headers = fixture.Response.Headers
 			daemon.mutex.Unlock()
-			_, err := daemon.connect(t).BackupRules(t.Context())
+			_, err := readAll(daemon.connect(t).Backups.List(t.Context()))
 			var answered *Error
 			if !errors.As(err, &answered) {
 				t.Fatalf("got %v", err)
 			}
-			if answered.Code != fixture.Expect.Code || answered.Message != fixture.Expect.Message ||
+			if answered.Code != ErrorCode(fixture.Expect.Code) ||
+				answered.Message != fixture.Expect.Message ||
 				answered.Status != fixture.Expect.Status {
 				t.Fatalf(
 					"got %q %q %d, want %q %q %d",
@@ -666,8 +800,24 @@ func TestContractErrors(t *testing.T) {
 					fixture.Expect.Field,
 				)
 			}
-			if !reflect.DeepEqual(answered.Attributes, fixture.Expect.Attributes) {
-				t.Fatalf("attributes %v, want %v", answered.Attributes, fixture.Expect.Attributes)
+			if !reflect.DeepEqual(answered.attributes, fixture.Expect.Attributes) {
+				t.Fatalf("attributes %v, want %v", answered.attributes, fixture.Expect.Attributes)
+			}
+			// The rule a rule_exists answer carries is typed.
+			expectedRule, _ := fixture.Expect.Attributes["rule"].(map[string]any)
+			if (expectedRule == nil) != (answered.Rule() == nil) ||
+				expectedRule != nil && answered.Rule().ID != expectedRule["id"] {
+				t.Fatalf("Rule() = %+v, want %v", answered.Rule(), expectedRule)
+			}
+			for _, check := range fixture.Expect.CodeChecks {
+				wrapped := fmt.Errorf("listing rules: %w", err)
+				if IsCode(wrapped, ErrorCode(check.Code)) != check.Matches {
+					t.Fatalf("IsCode(%v, %q) = %v, want %v",
+						err, check.Code, !check.Matches, check.Matches)
+				}
+			}
+			if answered.LeaseCleanup != nil {
+				t.Fatalf("LeaseCleanup = %+v on a daemon answer, want nil", answered.LeaseCleanup)
 			}
 		})
 	}
@@ -680,20 +830,29 @@ func TestContractVersion(t *testing.T) {
 		Expect        struct {
 			Code            string   `json:"code"`
 			MessageContains []string `json:"message_contains"`
+			MessageExcludes []string `json:"message_excludes"`
 		} `json:"expect"`
 	}
 	for name, fixture := range contractFixtures[versionFixture](t, "version", "/") {
 		t.Run(name, func(t *testing.T) {
-			daemon := newContractDaemon(t, fixture.ClientVersion, nil)
+			summary := func(receivedRequest) (int, string, []byte) {
+				return http.StatusOK, "application/json", []byte("{}")
+			}
+			daemon := newContractDaemon(t, fixture.ClientVersion, summary)
+			// Connect asks nothing; the first call checks the version.
 			client, err := Connect(t.Context(), &ConnectArgs{SocketPath: daemon.socket})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer client.Close()
+			_, err = client.Session.Summary(t.Context())
 			if fixture.Accepted {
 				if err != nil {
 					t.Fatal(err)
 				}
-				_ = client.Close()
 				return
 			}
-			if !IsCode(err, fixture.Expect.Code) ||
+			if !IsCode(err, ErrorCode(fixture.Expect.Code)) ||
 				!strings.Contains(err.Error(), MinimumDaemonVersion) ||
 				!strings.Contains(err.Error(), "litebackup drain") {
 				t.Fatalf(
@@ -708,7 +867,83 @@ func TestContractVersion(t *testing.T) {
 					t.Errorf("%v does not say %q", err, phrase)
 				}
 			}
+			for _, phrase := range fixture.Expect.MessageExcludes {
+				if strings.Contains(err.Error(), phrase) {
+					t.Errorf("%v says %q", err, phrase)
+				}
+			}
 		})
+	}
+}
+
+// TestContractVersionEveryResponse checks the daemon version on an answer
+// after the connect probe: an older daemon, or one reporting none, fails the
+// call before its answer is decoded.
+func TestContractVersionEveryResponse(t *testing.T) {
+	type laterCase struct {
+		Name          string  `json:"name"`
+		ClientVersion *string `json:"client_version"`
+		Response      struct {
+			Status int            `json:"status"`
+			Body   jsontext.Value `json:"body"`
+		} `json:"response"`
+		Expect struct {
+			Code            string   `json:"code"`
+			Status          int      `json:"status"`
+			MessageContains []string `json:"message_contains"`
+			MessageExcludes []string `json:"message_excludes"`
+		} `json:"expect"`
+	}
+	type laterFixture struct {
+		ConnectVersion string          `json:"connect_version"`
+		Operation      string          `json:"operation"`
+		Args           fixtureArgs     `json:"args"`
+		Request        contractRequest `json:"request"`
+		Cases          []laterCase     `json:"cases"`
+	}
+	for name, fixture := range contractFixtures[laterFixture](t, "version-every-response", "/") {
+		for _, laterCase := range fixture.Cases {
+			t.Run(name+"/"+laterCase.Name, func(t *testing.T) {
+				daemon := newContractDaemon(
+					t,
+					&fixture.ConnectVersion,
+					func(received receivedRequest) (int, string, []byte) {
+						if received.Method != fixture.Request.Method ||
+							received.Path != fixture.Request.Path ||
+							!reflect.DeepEqual(received.Query, fixture.Request.Query) {
+							t.Errorf("sent %s %s %v, want %s %s %v", received.Method,
+								received.Path, received.Query, fixture.Request.Method,
+								fixture.Request.Path, fixture.Request.Query)
+						}
+						response := laterCase.Response
+						return response.Status, "application/json", response.Body
+					},
+				)
+				daemon.laterVersion = laterCase.ClientVersion
+				daemon.laterVersionSet = true
+				client := daemon.connect(t)
+				err := invokeOperation(t, t.Context(), client, fixture.Operation, fixture.Args)
+				failure, isError := errors.AsType[*Error](err)
+				if !isError || failure.Code != ErrorCode(laterCase.Expect.Code) ||
+					failure.Status != laterCase.Expect.Status {
+					t.Fatalf("got %v, want %s with status %d", err, laterCase.Expect.Code,
+						laterCase.Expect.Status)
+				}
+				for _, phrase := range laterCase.Expect.MessageContains {
+					if !strings.Contains(err.Error(), phrase) {
+						t.Errorf("%v does not say %q", err, phrase)
+					}
+				}
+				for _, phrase := range laterCase.Expect.MessageExcludes {
+					if strings.Contains(err.Error(), phrase) {
+						t.Errorf("%v says %q", err, phrase)
+					}
+				}
+				if len(daemon.requests()) != 1 {
+					t.Fatalf("sent %d requests after connecting, want 1", len(daemon.requests()))
+				}
+			})
+		}
 	}
 }
 
@@ -717,10 +952,12 @@ func exchangeDaemon(t *testing.T, exchanges []contractExchange) *contractDaemon 
 	t.Helper()
 	var mutex sync.Mutex
 	next := 0
-	version := "1.19.0"
-	return newContractDaemon(t, &version, func(received receivedRequest) (int, string, []byte) {
+	version := "2.0.0"
+	var answered jsontext.Value
+	daemon := newContractDaemon(t, &version, func(received receivedRequest) (int, string, []byte) {
 		mutex.Lock()
 		defer mutex.Unlock()
+		answered = nil
 		if next >= len(exchanges) {
 			t.Errorf("unexpected request %s %s %v", received.Method, received.Path, received.Query)
 			return http.StatusInternalServerError, "application/json", []byte(
@@ -729,6 +966,7 @@ func exchangeDaemon(t *testing.T, exchanges []contractExchange) *contractDaemon 
 		}
 		exchange := exchanges[next]
 		next++
+		answered = exchange.Response.ClientVersion
 		if received.Method != exchange.Request.Method || received.Path != exchange.Request.Path ||
 			!reflect.DeepEqual(received.Query, exchange.Request.Query) {
 			t.Errorf(
@@ -744,6 +982,21 @@ func exchangeDaemon(t *testing.T, exchanges []contractExchange) *contractDaemon 
 		}
 		return exchange.Response.Status, "application/json", exchange.Response.Body
 	})
+	daemon.mutex.Lock()
+	defer daemon.mutex.Unlock()
+	daemon.answerVersion = func() (*string, bool) {
+		mutex.Lock()
+		defer mutex.Unlock()
+		if len(answered) == 0 {
+			return nil, false
+		}
+		var chosen *string
+		if err := json.Unmarshal(answered, &chosen); err != nil {
+			t.Errorf("client_version %s: %v", answered, err)
+		}
+		return chosen, true
+	}
+	return daemon
 }
 
 func TestContractPaginationAndEvents(t *testing.T) {
@@ -779,35 +1032,33 @@ func TestContractPaginationAndEvents(t *testing.T) {
 				}
 				ctx := t.Context()
 				switch fixture.Operation {
-				case "databases.all":
-					for database, err := range client.AllDatabases(ctx) {
+				case "databases.list":
+					for database, err := range client.Databases.List(ctx) {
 						if !appendItem(database.Name, err) {
 							break
 						}
 					}
 				case "databases.versions":
-					for version, err := range client.AllVersions(
+					for version, err := range client.Databases.Versions(
 						ctx,
 						fixture.Args.text(t, "name"),
 						&VersionsArgs{
-							After: fixture.Args.number("after"),
-							Limit: int(fixture.Args.number("limit")),
+							Cursor: fixture.Args.text(t, "cursor"),
+							Limit:  fixture.Args.optionalLimit("limit"),
 						},
 					) {
 						if !appendItem(versionItem(t, version, fixture.ItemKey), err) {
 							break
 						}
 					}
-				case "rules.list":
-					rules, err := client.BackupRules(ctx)
-					for _, rule := range rules {
-						appendItem(rule.ID, nil)
-					}
-					if err != nil {
-						appendItem(nil, err)
+				case "backups.list":
+					for rule, err := range client.Backups.List(ctx) {
+						if !appendItem(rule.ID, err) {
+							break
+						}
 					}
 				case "replicas.list":
-					list, err := client.Replicas(ctx)
+					list, err := client.Replicas.List(ctx)
 					if err != nil {
 						appendItem(nil, err)
 						break
@@ -819,10 +1070,12 @@ func TestContractPaginationAndEvents(t *testing.T) {
 						appendItem(replica.Name, nil)
 					}
 				case "events.watch":
-					for event, err := range client.WatchEvents(
+					for event, err := range client.Events.Watch(
 						ctx,
 						&WatchEventsArgs{
 							After: fixture.Args.number("after"),
+							Types: fixture.Args.eventTypes(t, "types"),
+							Name:  fixture.Args.text(t, "name"),
 							Wait:  fixture.Args.duration(t, "wait"),
 						},
 					) {
@@ -841,7 +1094,7 @@ func TestContractPaginationAndEvents(t *testing.T) {
 					t.Fatalf("yielded %v, want %v", items, expected)
 				}
 				if fixture.Expect.Error != nil {
-					if !IsCode(lastErr, fixture.Expect.Error.Code) {
+					if !IsCode(lastErr, ErrorCode(fixture.Expect.Error.Code)) {
 						t.Fatalf("ended with %v, want %s", lastErr, fixture.Expect.Error.Code)
 					}
 				} else if lastErr != nil {
@@ -863,7 +1116,7 @@ func versionItem(t *testing.T, version RestorableVersion, itemKey string) any {
 	case "version":
 		return float64(version.Version)
 	case "archived":
-		if version.Archived == nil {
+		if version.Archived.IsZero() {
 			return nil
 		}
 		return version.Archived.UTC().Format(time.RFC3339)
@@ -953,7 +1206,7 @@ func TestContractLifecycle(t *testing.T) {
 					failing[step] = true
 				}
 				steps := &scopeSteps{}
-				version := "1.19.0"
+				version := "2.0.0"
 				daemon := newMemoryContractDaemon(
 					t,
 					&version,
@@ -962,7 +1215,7 @@ func TestContractLifecycle(t *testing.T) {
 							// The pool's watch for lock events: nothing happens.
 							time.Sleep(50 * time.Millisecond)
 							return http.StatusOK, "application/json", []byte(
-								`{"events":[],"next":0}`,
+								`{"events":[],"next_event_id":0}`,
 							)
 						}
 						step := strings.TrimPrefix(received.Path, "/v1/databases/")
@@ -1116,7 +1369,8 @@ func TestContractLifecycle(t *testing.T) {
 							}
 						case expected.Code != "":
 							var answered *Error
-							if !errors.As(actual, &answered) || answered.Code != expected.Code {
+							if !errors.As(actual, &answered) ||
+								answered.Code != ErrorCode(expected.Code) {
 								t.Fatalf(
 									"%s error %d is %v, want %s",
 									call,
@@ -1125,19 +1379,27 @@ func TestContractLifecycle(t *testing.T) {
 									expected.Code,
 								)
 							}
-							if expected.Attributes != nil &&
-								!reflect.DeepEqual(answered.Attributes, expected.Attributes) {
-								t.Fatalf(
-									"attributes %v, want %v",
-									answered.Attributes, expected.Attributes,
-								)
+							if expected.Attributes != nil {
+								cleanup := answered.LeaseCleanup
+								if cleanup == nil {
+									t.Fatalf("%s error %d is %v, want a lease cleanup",
+										call, index, actual)
+								}
+								if attributes := cleanupAttributes(cleanup); !reflect.DeepEqual(
+									attributes,
+									expected.Attributes,
+								) {
+									t.Fatalf(
+										"attributes %v, want %v",
+										attributes, expected.Attributes,
+									)
+								}
 							}
 							if expected.Step != "" {
-								var cleanup *LeaseCleanupError
-								if !errors.As(actual, &cleanup) ||
-									string(cleanup.Step) != expected.Step {
+								cleanup := answered.LeaseCleanup
+								if cleanup == nil || string(cleanup.Step) != expected.Step {
 									t.Fatalf(
-										"%s error %d is %v, want a %s LeaseCleanupError",
+										"%s error %d is %v, want a %s lease cleanup",
 										call,
 										index,
 										actual,
@@ -1147,7 +1409,7 @@ func TestContractLifecycle(t *testing.T) {
 							}
 							if expected.Cause == "close" && !errors.Is(actual, closeErr) ||
 								expected.Cause == "release" &&
-									!IsCode(answered.Err, "unavailable") {
+									!IsCode(answered.Err, CodeUnavailable) {
 								t.Fatalf(
 									"%s error %d's cause is %v, want the %s error",
 									call,
@@ -1228,7 +1490,7 @@ func TestContractIntegrations(t *testing.T) {
 					continue
 				}
 				var raised *Error
-				if !errors.As(err, &raised) || raised.Code != fixture.Raised.Code {
+				if !errors.As(err, &raised) || raised.Code != ErrorCode(fixture.Raised.Code) {
 					t.Fatalf("%s raised %v, want %s", phase.phase, err, fixture.Raised.Code)
 				}
 				if phase.phase == "shutdown" &&
@@ -1257,7 +1519,7 @@ func TestContractCredentials(t *testing.T) {
 			found, err := checkCredential(fixture.APIKey)
 			if fixture.Expect != nil {
 				var denied *Error
-				if !errors.As(err, &denied) || denied.Code != fixture.Expect.Code {
+				if !errors.As(err, &denied) || denied.Code != ErrorCode(fixture.Expect.Code) {
 					t.Fatalf("got %v, want %s", err, fixture.Expect.Code)
 				}
 				if denied.Message != fixture.Expect.Message {
@@ -1301,20 +1563,18 @@ func credentialSecretParts(keyAndServer string) []string {
 
 // TestContractStatusTimes decodes the databases-get fixture's answer: the
 // server time under synced_server.time and the archive time under
-// synced_cloud.archived.
+// synced_bucket.archived.
 func TestContractStatusTimes(t *testing.T) {
 	type answerFixture struct {
 		Response jsontext.Value `json:"response"`
 	}
 	fixture := contractFixtures[answerFixture](t, "requests", "/")["databases-get"]
-	var status DatabaseStatus
-	if err := json.Unmarshal(fixture.Response, &status); err != nil {
-		t.Fatal(err)
-	}
+	status := decodeWire(t, fixture.Response, databaseStatusValue)
 	serverTime := time.Date(2026, 11, 15, 9, 31, 0, 0, time.UTC)
 	archived := time.Date(2026, 11, 15, 9, 30, 0, 0, time.UTC)
-	if !status.SyncedServer.Time.Equal(serverTime) || !status.SyncedCloud.Archived.Equal(archived) {
-		t.Fatalf("synced_server %+v, synced_cloud %+v", status.SyncedServer, status.SyncedCloud)
+	if !status.SyncedServer.Time.Equal(serverTime) ||
+		!status.SyncedBucket.Archived.Equal(archived) {
+		t.Fatalf("synced_server %+v, synced_bucket %+v", status.SyncedServer, status.SyncedBucket)
 	}
 }
 
@@ -1329,10 +1589,7 @@ func TestContractStateTimes(t *testing.T) {
 	fixtureTime := func(minute, second int) time.Time {
 		return time.Date(2026, 11, 15, 9, minute, second, 0, time.UTC)
 	}
-	var offloaded DatabaseStatus
-	if err := json.Unmarshal(fixtures["databases-offload"].Response, &offloaded); err != nil {
-		t.Fatal(err)
-	}
+	offloaded := decodeWire(t, fixtures["databases-offload"].Response, databaseStatusValue)
 	if !offloaded.Offloaded.Equal(fixtureTime(32, 0)) ||
 		!offloaded.Synced.Equal(fixtureTime(31, 0)) ||
 		!offloaded.Released.Equal(fixtureTime(31, 30)) {
@@ -1343,21 +1600,15 @@ func TestContractStateTimes(t *testing.T) {
 			offloaded.Released,
 		)
 	}
-	var retrying DatabaseStatus
-	if err := json.Unmarshal(fixtures["databases-sync"].Response, &retrying); err != nil {
-		t.Fatal(err)
-	}
-	if retrying.State != "retrying" || !retrying.Retrying.Equal(fixtureTime(25, 0)) ||
+	retrying := decodeWire(t, fixtures["databases-sync"].Response, databaseStatusValue)
+	if retrying.State != StateRetrying || !retrying.Retrying.Equal(fixtureTime(25, 0)) ||
 		!retrying.Failed.Equal(fixtureTime(29, 0)) || !retrying.Syncing.Equal(fixtureTime(20, 0)) ||
 		(retrying.Error == nil || *retrying.Error != "unavailable: the server did not answer") {
 		t.Fatalf("retrying status %+v", retrying)
 	}
-	var pending DatabaseStatus
-	if err := json.Unmarshal(fixtures["databases-get-pending"].Response, &pending); err != nil {
-		t.Fatal(err)
-	}
-	if pending.State != "pending" || !pending.Pending.Equal(fixtureTime(33, 0)) ||
-		pending.Syncing != nil {
+	pending := decodeWire(t, fixtures["databases-get-pending"].Response, databaseStatusValue)
+	if pending.State != StatePending || !pending.Pending.Equal(fixtureTime(33, 0)) ||
+		!pending.Syncing.IsZero() {
 		t.Fatalf("pending status %+v", pending)
 	}
 }
@@ -1370,18 +1621,12 @@ func TestContractReleaseOffloaded(t *testing.T) {
 		Response jsontext.Value `json:"response"`
 	}
 	fixtures := contractFixtures[answerFixture](t, "requests", "/")
-	var offloaded ReleaseResult
-	if err := json.Unmarshal(fixtures["release-all"].Response, &offloaded); err != nil {
-		t.Fatal(err)
-	}
+	offloaded := decodeWire(t, fixtures["release-all"].Response, releaseResultValue)
 	if want := time.Date(2026, 11, 15, 9, 32, 0, 0, time.UTC); !offloaded.Offloaded.Equal(want) {
 		t.Fatalf("offloaded %v, want %v", offloaded.Offloaded, want)
 	}
-	var noOffload ReleaseResult
-	if err := json.Unmarshal(fixtures["release-no-offload"].Response, &noOffload); err != nil {
-		t.Fatal(err)
-	}
-	if noOffload.Offloaded != nil {
+	noOffload := decodeWire(t, fixtures["release-no-offload"].Response, releaseResultValue)
+	if !noOffload.Offloaded.IsZero() {
 		t.Fatalf("offloaded %v after a release that kept the file", noOffload.Offloaded)
 	}
 }
@@ -1394,17 +1639,12 @@ func TestContractShutdownFailed(t *testing.T) {
 		Response jsontext.Value `json:"response"`
 	}
 	fixture := contractFixtures[answerFixture](t, "requests", "/")["shutdown-all"]
-	var shutdown ShutdownResult
-	if err := json.Unmarshal(fixture.Response, &shutdown); err != nil {
-		t.Fatal(err)
-	}
-	var defaultShutdown ShutdownResult
-	if err := json.Unmarshal(
+	shutdown := decodeWire(t, fixture.Response, shutdownResultValue)
+	defaultShutdown := decodeWire(
+		t,
 		contractFixtures[answerFixture](t, "requests", "/")["shutdown-default"].Response,
-		&defaultShutdown,
-	); err != nil {
-		t.Fatal(err)
-	}
+		shutdownResultValue,
+	)
 	failed := []DrainFailure{
 		{
 			Name:    "orders.sqlite",
@@ -1425,29 +1665,28 @@ func TestContractShutdownFailed(t *testing.T) {
 }
 
 // TestContractStatusOffloadDurability decodes the acquire-all fixture's answer, an
-// acquired database with offload_durability cloud, and the databases-get one, a
+// acquired database with offload_durability bucket, and the databases-get one, a
 // database that is not acquired and has none.
 func TestContractStatusOffloadDurability(t *testing.T) {
 	type answerFixture struct {
 		Response jsontext.Value `json:"response"`
 	}
 	fixtures := contractFixtures[answerFixture](t, "requests", "/")
-	var acquired AcquireResult
-	if err := json.Unmarshal(fixtures["acquire-all"].Response, &acquired); err != nil {
-		t.Fatal(err)
-	}
-	if acquired.Database.OffloadDurability == nil ||
-		*acquired.Database.OffloadDurability != DurabilityCloud {
+	acquired := decodeWire(
+		t,
+		fixtures["acquire-all"].Response,
+		func(wire *protocol.AcquireResult) DatabaseStatus {
+			return databaseStatusValue(&wire.Database)
+		},
+	)
+	if acquired.OffloadDurability != DurabilityBucket {
 		t.Fatalf(
 			"an acquired database's offload_durability %v",
-			acquired.Database.OffloadDurability,
+			acquired.OffloadDurability,
 		)
 	}
-	var status DatabaseStatus
-	if err := json.Unmarshal(fixtures["databases-get"].Response, &status); err != nil {
-		t.Fatal(err)
-	}
-	if status.OffloadDurability != nil {
+	status := decodeWire(t, fixtures["databases-get"].Response, databaseStatusValue)
+	if status.OffloadDurability != "" {
 		t.Fatalf(
 			"a database that is not acquired has offload_durability %v",
 			status.OffloadDurability,
@@ -1502,7 +1741,7 @@ func TestContractMissingOverride(t *testing.T) {
 			}
 			binary, err := resolveBinary(binaryPathArgument)
 			var sdkError *Error
-			if !errors.As(err, &sdkError) || sdkError.Code != fixture.Code ||
+			if !errors.As(err, &sdkError) || sdkError.Code != ErrorCode(fixture.Code) ||
 				!strings.Contains(sdkError.Message, fixture.MessageContains) ||
 				!strings.Contains(sdkError.Message, missing) {
 				t.Fatalf("a missing %s override resolved to %q, %v", override, binary, err)
@@ -1545,8 +1784,8 @@ func TestContractOverrideThatExists(t *testing.T) {
 	if err := os.WriteFile(client.binaryPath, []byte(fixture.Interpreter), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	err = client.Backup(t.Context(), "a.db", nil)
-	if !IsCode(err, fixture.InterpreterCode) ||
+	err = client.Backups.Once(t.Context(), "a.db", nil)
+	if !IsCode(err, ErrorCode(fixture.InterpreterCode)) ||
 		!strings.Contains(err.Error(), fixture.InterpreterText) {
 		t.Fatalf("a script whose interpreter is missing: %v", err)
 	}
@@ -1574,8 +1813,8 @@ func TestContractOverrideUnderFile(t *testing.T) {
 	client := foregroundClient(t, "exit 0")
 	existing := client.binaryPath
 	client.binaryPath = underFile
-	err = client.Backup(t.Context(), "a.db", nil)
-	if !IsCode(err, fixture.Code) {
+	err = client.Backups.Once(t.Context(), "a.db", nil)
+	if !IsCode(err, ErrorCode(fixture.Code)) {
 		t.Fatalf("a foreground backup of an override under a file: %v", err)
 	}
 	notDirectory := &fs.PathError{Op: "fork/exec", Path: underFile, Err: syscall.ENOTDIR}
@@ -1585,4 +1824,36 @@ func TestContractOverrideUnderFile(t *testing.T) {
 	if binaryMissing(existing, notDirectory) {
 		t.Fatal("ENOTDIR for a file that exists is a missing binary")
 	}
+}
+
+// decodeWire decodes a daemon answer into its wire type and converts it, as
+// a call does.
+func decodeWire[Wire any, Result any](
+	t *testing.T,
+	body []byte,
+	convert func(*Wire) Result,
+) Result {
+	t.Helper()
+	var wire Wire
+	if err := json.Unmarshal(body, &wire); err != nil {
+		t.Fatalf("decoding %s: %v", body, err)
+	}
+	return convert(&wire)
+}
+
+// cleanupAttributes are a LeaseCleanup's typed fields under the wire names
+// the lifecycle fixtures give them.
+func cleanupAttributes(cleanup *LeaseCleanup) map[string]any {
+	attributes := map[string]any{
+		"step": string(cleanup.Step),
+		"name": cleanup.Name,
+		"path": cleanup.Path,
+	}
+	switch cleanup.Step {
+	case LeaseCleanupStepClose:
+		attributes["acquired"] = cleanup.Acquired
+	case LeaseCleanupStepRelease:
+		attributes["durability"] = string(cleanup.Durability)
+	}
+	return attributes
 }

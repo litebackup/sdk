@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 
-import { ErrorCode, LitebackupError } from "./types.js";
+import { ErrorCode } from "./closed-sets.js";
+import { LitebackupError } from "./errors.js";
 
 /**
  * This process's file mode creation mask, which acquire and restore send so a

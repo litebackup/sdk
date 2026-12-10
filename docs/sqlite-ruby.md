@@ -5,6 +5,14 @@ Python and TypeScript SDKs do. It needs Ruby 3.2 or later on Linux or macOS
 and has no runtime dependencies. Install it with `gem install litebackup`, or
 `gem "litebackup"` in your `Gemfile`; see [`ruby/`](../ruby/README.md).
 
+<!-- mdformat-toc start --slug=github --no-anchors --maxlevel=2 --minlevel=2 -->
+
+- [Plain Ruby](#plain-ruby)
+- [Leases with the sqlite3 gem](#leases-with-the-sqlite3-gem)
+- [Rails](#rails)
+
+<!-- mdformat-toc end -->
+
 ## Plain Ruby
 
 ```ruby
@@ -26,14 +34,15 @@ Durations are seconds, so `timeout: 90` and `timeout: 1.5` are both
 accepted, and so is an `ActiveSupport::Duration` such as `5.minutes`. Times
 are `Time`, and paths are a `String` or a `Pathname`. `databases.acquire`
 creates a database neither the server nor this machine has, an empty file at
-its path; `existing: true` refuses it with `not_found`. Listings and watches
-without a block return an `Enumerator`:
+its path; `require_existing: true` refuses it with a `Litebackup::Error`
+whose `error.code?(Litebackup::ErrorCode::NOT_FOUND)` is true. Listings and
+watches without a block return an `Enumerator`:
 
 ```ruby
 require "litebackup"
 
 litebackup = Litebackup::Client.new
-litebackup.events.watch(after: -1).lazy.select { |event| event.type == "released" }.first(3)
+litebackup.events.watch(after: -1, types: [Litebackup::EventType::RELEASED]).first(3)
 litebackup.close
 ```
 
@@ -49,7 +58,8 @@ require "litebackup/integrations/sqlite3"
 
 Litebackup::Client.open do |litebackup|
   litebackup.databases.pool(Litebackup::Integrations::SQLite3.adapter, idle_release: 300) do |pool|
-    pool.lease("agents/42.sqlite", path: "data/agents/42.sqlite", durability: "cloud", offload: true) do |db|
+    durability = Litebackup::Durability::BUCKET
+    pool.lease("agents/42.sqlite", path: "data/agents/42.sqlite", durability: durability, offload: true) do |db|
       db.transaction do
         db.execute("CREATE TABLE IF NOT EXISTS steps (body TEXT)")
         db.execute("INSERT INTO steps (body) VALUES (?)", ["tests passed"])
@@ -61,11 +71,13 @@ end
 
 The first lease of a name locks the database for this machine and opens it,
 creating an empty file when none is there unless `require_existing: true`,
-which leaves a missing file missing and acquires with `existing: true`.
+which leaves a missing file missing and refuses a database neither the
+server nor this machine has.
 Later leases reuse the lock and the open database. The pool releases it after
 `idle_release` seconds unused (a minute by default), on `pool.release(name)`,
 or when the pool closes. With `durability`, a block that finishes returns once
-the server, or with `"cloud"` the bucket, has what it committed.
+the server, or with `Litebackup::Durability::BUCKET` the bucket, has what it
+committed.
 
 A block that raises, or that the code leaves with `break` or `return`, counts
 as unfinished: the lease stays, and its release never offloads the file.
@@ -73,8 +85,9 @@ as unfinished: the lease stays, and its release never offloads the file.
 this machine covers; uses of one database share its handle across threads.
 
 A close that fails never releases, because a connection could still be open:
-the pool raises `Litebackup::LeaseCleanupError` with `step` `"close"`, and the
-database stays locked for this machine until every connection is closed and
+the pool raises a `Litebackup::Error` with code `lease_cleanup_failed`,
+whose `error.lease_cleanup.step` is `Litebackup::LeaseCleanupStep::CLOSE`,
+and the database stays locked for this machine until every connection is closed and
 `pool.release(name)` succeeds. Several failures at once are a
 `Litebackup::ErrorGroup`.
 
@@ -98,17 +111,18 @@ end
 
 Each key of `databases` is a database name of the environment's
 `config/database.yml`, replicas and hidden databases included. Its options
-are those of `backups.start`: `name`, `prefix`, `maximum_local_databases`,
-`offload_durability`, and `offload_rollback_journal`. `config.litebackup`
+are those of `backups.start`: `name`, `prefix`, `exclude`, `latency`,
+`offload_durability`, `watch`, `maximum_local_databases`, and
+`offload_rollback_journal`. `config.litebackup`
 also takes the client's `api_key`, `session`, `socket_path`, and
 `binary_path`.
 
-| Setting | Default | What happens |
-| --- | --- | --- |
-| `databases` | none | Nothing is registered until a database is named |
-| `enabled` | false in the test environment and in Rake tasks, true otherwise | The server, the console, and `bin/jobs` register the backups; `assets:precompile` and `db:migrate` do not |
-| `acquire` | none | Each name and path is acquired at startup, in order |
-| `drain_on_shutdown` | false | The process that started the app drains the session at exit |
+| Setting             | Default                                                         | What happens                                                                                              |
+| ------------------- | --------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| `databases`         | none                                                            | Nothing is registered until a database is named                                                           |
+| `enabled`           | false in the test environment and in Rake tasks, true otherwise | The server, the console, and `bin/jobs` register the backups; `assets:precompile` and `db:migrate` do not |
+| `acquire`           | none                                                            | Each name and path is acquired at startup, in order                                                       |
+| `drain_on_shutdown` | false                                                           | The process that started the app drains the session at exit                                               |
 
 After the app initializes, each named database's backup is started with a
 client that closes once the rules are saved. Startup stops with
@@ -121,8 +135,9 @@ the database SQLite would create on first connect.
 Registration runs once each time the app initializes: in Puma's master when
 it preloads the app before forking workers (`preload_app!`), in each worker
 when it does not, and in `bin/jobs`. The daemon returns the saved rule for the
-same settings, so registering again is safe; changed settings raise `rule_exists` at startup until the old rule is
-stopped with `litebackup.rules.stop(id)`.
+same settings, so registering again is safe; changed settings raise
+`rule_exists` at startup until the old rule is
+stopped with `litebackup.backups.stop_rule(id)`.
 
 ### Acquire at startup, drain at shutdown
 
@@ -148,19 +163,21 @@ databases named in `databases`.
 `drain_on_shutdown` installs an `at_exit` hook, never a signal trap: on
 SIGTERM Puma stops serving and returns, then the hook disconnects Active
 Record and calls `session.shutdown`. A drain with failures is logged to
-`Rails.logger` as `unavailable: drain incomplete: <name>: <code>: <message>;
-...`, and the process still exits. A startup whose acquire failed drains too.
+`Rails.logger` as
+`unavailable: drain incomplete: <name>: <code>: <message>; ...`, and the
+process still exits. A startup whose acquire failed drains too.
 Only the process that started the app drains: with Puma workers, use
 `preload_app!` so the master drains once its workers stopped. A drain stops
 the session's daemon, which other processes may share, so it is off by
 default. Both settings follow `enabled`. Under `litebackup run`, which drains
-after the app exits, the second drain is harmless. With `litebackup run
---drain-durability cloud`, leave `drain_on_shutdown` off: the app's drain
+after the app exits, the second drain is harmless. With
+`litebackup run --drain-durability bucket`, leave `drain_on_shutdown` off: the
+app's drain
 uses server durability and releases first, so run's drain would find nothing
 left to wait for in the bucket.
 
-`Litebackup::Integrations::Lifecycle` (`require
-"litebackup/integrations/lifecycle"`) does the same outside Rails:
+`Litebackup::Integrations::Lifecycle`
+(`require "litebackup/integrations/lifecycle"`) does the same outside Rails:
 `Lifecycle.new(acquire:, drain_on_shutdown:)`, then `start(client)` before the
 app opens its databases and `shutdown(client)` after it closed them, which
 raises the `unavailable` error.

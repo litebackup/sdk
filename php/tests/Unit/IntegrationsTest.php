@@ -9,8 +9,8 @@ use Litebackup\Integrations\Laravel\LitebackupServiceProvider;
 use Litebackup\Integrations\PdoSqlite;
 use Litebackup\Integrations\Sqlite3;
 use Litebackup\Integrations\SqliteFile;
-use Litebackup\LeaseCleanupError;
-use Litebackup\LitebackupError;
+use Litebackup\LeaseCleanupStep;
+use Litebackup\LitebackupException;
 use Litebackup\Tests\Support\DaemonTestCase;
 use Litebackup\Tests\Support\FakeDaemon;
 use PDO;
@@ -58,8 +58,8 @@ final class IntegrationsTest extends DaemonTestCase
         try {
             SqliteFile::databaseFile($filename, '/base');
             self::fail('a file was found');
-        } catch (LitebackupError $error) {
-            self::assertSame(ErrorCode::INVALID_ARGUMENT, $error->errorCode);
+        } catch (LitebackupException $error) {
+            self::assertSame(ErrorCode::InvalidArgument, $error->errorCode);
         }
     }
 
@@ -71,8 +71,8 @@ final class IntegrationsTest extends DaemonTestCase
         try {
             $adapter->open($path);
             self::fail('a missing file was opened');
-        } catch (LitebackupError $error) {
-            self::assertSame(ErrorCode::NOT_FOUND, $error->errorCode);
+        } catch (LitebackupException $error) {
+            self::assertSame(ErrorCode::NotFound, $error->errorCode);
         }
         self::assertFileDoesNotExist($path);
         touch($path);
@@ -83,14 +83,14 @@ final class IntegrationsTest extends DaemonTestCase
         try {
             PdoSqlite::adapter([PDO::ATTR_PERSISTENT => true]);
             self::fail('a persistent adapter was made');
-        } catch (LitebackupError $error) {
-            self::assertSame(ErrorCode::INVALID_ARGUMENT, $error->errorCode);
+        } catch (LitebackupException $error) {
+            self::assertSame(ErrorCode::InvalidArgument, $error->errorCode);
         }
         try {
             PdoSqlite::databasePath(new PDO('sqlite::memory:'));
             self::fail('a memory database has a path');
-        } catch (LitebackupError $error) {
-            self::assertSame(ErrorCode::INVALID_ARGUMENT, $error->errorCode);
+        } catch (LitebackupException $error) {
+            self::assertSame(ErrorCode::InvalidArgument, $error->errorCode);
         }
     }
 
@@ -124,7 +124,7 @@ final class IntegrationsTest extends DaemonTestCase
         ]);
         $pool = $this->clientTo($daemon)->databases->pool(PdoSqlite::adapter());
         $retained = null;
-        $pool->lease('agents/42.sqlite', static function (object $connection) use (&$retained): void {
+        $pool->lease('agents/42.sqlite', static function (PDO $connection) use (&$retained): void {
             self::assertInstanceOf(PDO::class, $connection);
             $connection->exec('CREATE TABLE steps (body TEXT)');
             $retained = $connection->query('SELECT count(*) FROM steps');
@@ -133,10 +133,13 @@ final class IntegrationsTest extends DaemonTestCase
         try {
             $pool->close();
             self::fail('the pool closed');
-        } catch (LeaseCleanupError $error) {
-            self::assertSame(LeaseCleanupError::STEP_CLOSE, $error->step);
-            self::assertSame(['step' => 'close', 'name' => 'agents/42.sqlite', 'path' => $path, 'acquired' => true], $error->attributes);
-            self::assertInstanceOf(LitebackupError::class, $error->getPrevious());
+        } catch (LitebackupException $error) {
+            self::assertTrue($error->isCode(ErrorCode::LeaseCleanupFailed));
+            $cleanup = $error->leaseCleanup;
+            self::assertNotNull($cleanup);
+            self::assertSame(LeaseCleanupStep::Close, $cleanup->step);
+            self::assertSame(['agents/42.sqlite', $path, true], [$cleanup->name, $cleanup->path, $cleanup->acquired]);
+            self::assertInstanceOf(LitebackupException::class, $error->getPrevious());
         }
         self::assertSame(['/v1/databases/acquire'], array_column($daemon->requests(), 'path'));
         // Once the statement goes, the release goes through.
@@ -153,8 +156,8 @@ final class IntegrationsTest extends DaemonTestCase
         try {
             $adapter->open($path);
             self::fail('a missing file was opened');
-        } catch (LitebackupError $error) {
-            self::assertSame(ErrorCode::NOT_FOUND, $error->errorCode);
+        } catch (LitebackupException $error) {
+            self::assertSame(ErrorCode::NotFound, $error->errorCode);
         }
         $setup = new SqliteDatabase($path);
         $setup->exec('CREATE TABLE steps (body TEXT)');
@@ -180,7 +183,14 @@ final class IntegrationsTest extends DaemonTestCase
         self::assertSame([LitebackupServiceProvider::class], $composer['extra']['laravel']['providers'] ?? null);
     }
 
-    /** Hands an object over without keeping a reference, as the pool does. */
+    /**
+     * Hands an object over without keeping a reference, as the pool does.
+     *
+     * @template T of object
+     * @param T $handle
+     * @param-out object $handle
+     * @return T
+     */
     private function detach(object &$handle): object
     {
         $detached = $handle;

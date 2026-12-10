@@ -1,10 +1,10 @@
 {
-  "description": "An offload durability other than server or cloud sends nothing.",
+  "description": "An offload durability other than server or bucket, such as the old name cloud, sends nothing.",
   "operation": "backups.start",
   "args": {
     "source": "/var/lib/app/tenants/**/*.sqlite",
     "maximum_local_databases": 10,
-    "offload_durability": "bucket"
+    "offload_durability": "cloud"
   },
   "error": {
     "code": "invalid_argument"

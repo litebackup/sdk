@@ -36,7 +36,7 @@ const POOL_SIZE: usize = 4;
 pub(crate) struct Answer {
     pub(crate) status: u16,
     /// The daemon's version, empty when the answer has none.
-    pub(crate) client_version: String,
+    pub(crate) daemon_version: String,
     /// The `Litebackup-Request-ID` header, when the answer has one.
     pub(crate) request_id: Option<String>,
     pub(crate) body: Bytes,
@@ -129,7 +129,7 @@ impl Transport {
                 Err(error) => return Err(TransportFailure::connection(error.to_string(), error)),
             };
             let status = response.status();
-            let client_version = response
+            let daemon_version = response
                 .headers()
                 .get(CLIENT_VERSION_HEADER)
                 .and_then(|value| value.to_str().ok())
@@ -156,7 +156,7 @@ impl Transport {
             if reusable {
                 self.return_connection(connection);
             }
-            return Ok(Answer { status: status_code(status), client_version, request_id, body: body.to_bytes() });
+            return Ok(Answer { status: status_code(status), daemon_version, request_id, body: body.to_bytes() });
         }
     }
 
@@ -191,7 +191,8 @@ impl Transport {
         let (sender, driver) = http1::handshake(TokioIo::new(counted)).await.map_err(|error| failed(error.into()))?;
         // The connection's task ends when the daemon closes it or every
         // sender is dropped.
-        tokio::spawn(async move {
+        let runtime = tokio::runtime::Handle::try_current().map_err(|error| failed(error.into()))?;
+        runtime.spawn(async move {
             let _ = driver.await;
         });
         Ok(Connection { sender, bytes_read })

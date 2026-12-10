@@ -1,0 +1,37 @@
+{
+  "description": "Offload with durability bucket sends it, so the copy goes only once the bucket holds it.",
+  "operation": "databases.offload",
+  "args": {
+    "name": "main.sqlite",
+    "durability": "bucket"
+  },
+  "request": {
+    "method": "POST",
+    "path": "/v1/databases/offload",
+    "query": {},
+    "body": {
+      "name": "main.sqlite",
+      "durability": "bucket"
+    }
+  },
+  "response": {
+    "name": "main.sqlite",
+    "path": "/var/lib/app/main.sqlite",
+    "role": "origin",
+    "state": "offloaded",
+    "acquired": false,
+    "failover": false,
+    "local_changed": false,
+    "synced_server": {
+      "version": 3,
+      "state_digest": "1234567890abcdef"
+    },
+    "synced_bucket": {
+      "version": 2
+    },
+    "journal_mode": "wal",
+    "page_count": 2,
+    "sync_count": 3,
+    "hint_misses": 0
+  }
+}

@@ -13,7 +13,7 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::routing::post;
 use litebackup::integrations::rusqlite::RusqliteAdapter;
-use litebackup::{LeaseError, LeaseOptions, Pool, PoolOptions};
+use litebackup::{ErrorCode, LeaseError, LeaseOptions, Pool, PoolOptions};
 
 /// What every request shares: the pool of tenant databases.
 struct Tenants {
@@ -40,7 +40,7 @@ async fn add_note(
         })
         .await
         .map_err(|error| match error {
-            LeaseError::Litebackup(error) if error.code() == litebackup::ErrorCode::LOCK_UNAVAILABLE => {
+            LeaseError::Litebackup(error) if error.is_code(ErrorCode::LockUnavailable) => {
                 (StatusCode::SERVICE_UNAVAILABLE, "another machine serves this tenant".to_owned())
             }
             error => (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),

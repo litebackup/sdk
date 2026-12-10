@@ -4,12 +4,21 @@ There are two ways to use Litebackup from code. Pick by who owns the database.
 Either way every database stays on local disk and your SQLite code runs
 unchanged; offloading local files is an option you turn on.
 
-| Your code | Use | What it does |
-| --- | --- | --- |
-| An app that keeps one database open on one machine | **Backup registration**: `backups.start(path)` at startup | Saves a continuous backup rule. The daemon backs up every change in the background. |
+| Your code                                                | Use                                                              | What it does                                                                                                                                                        |
+| -------------------------------------------------------- | ---------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| An app that keeps one database open on one machine       | **Backup registration**: `backups.start(path)` at startup        | Saves a continuous backup rule. The daemon backs up every change in the background.                                                                                 |
 | A worker or agent that moves a database between machines | **A lease from a pool**: `pool.lease(name, ...)` around the work | Acquires the database on its first call, keeps it open for later calls, and releases it to the server after a minute unused, on `release`, or when the pool closes. |
 
 Never both for one database: an acquired database already syncs while you write.
+
+<!-- mdformat-toc start --slug=github --no-anchors --maxlevel=2 --minlevel=2 -->
+
+- [Register a backup at startup](#register-a-backup-at-startup)
+- [Keep databases open in a pool](#keep-databases-open-in-a-pool)
+- [Supported drivers and frameworks](#supported-drivers-and-frameworks)
+- [Write an adapter](#write-an-adapter)
+
+<!-- mdformat-toc end -->
 
 ## Register a backup at startup
 
@@ -17,7 +26,7 @@ Get the file path from the handle or configuration the app already has, and
 register it on every start. Registration is idempotent: the same path and
 settings return the saved rule, so every process, worker, and restart may call
 it. Other settings for a saved path fail with `rule_exists`, and the error's
-`details.rule` is the saved rule. Stop it with `rules.stop(rule.id)` to change it.
+`rule` is the saved rule. Stop it with `backups.stop_rule(rule.id)` to change it.
 
 Pass the file your app opens:
 
@@ -47,7 +56,11 @@ db, err := sql.Open("sqlite", "file:"+path+"?_pragma=journal_mode(WAL)")
 if err != nil {
     return err
 }
-_, err = litebackup.StartBackup(ctx, path, nil)
+client, err := litebackup.Default(ctx)
+if err != nil {
+    return err
+}
+_, err = client.Backups.Start(ctx, path, nil)
 ```
 
 ### What the path helpers do
@@ -83,7 +96,7 @@ if err := db.QueryRowContext(ctx, "SELECT file FROM pragma_database_list WHERE n
 if file == "" {
     return errors.New("an in-memory database has no file to back up")
 }
-_, err = litebackup.StartBackup(ctx, file, nil)
+_, err = client.Backups.Start(ctx, file, nil)
 ```
 
 The helpers run this query (`node:sqlite`'s uses `DatabaseSync.location()`, its
@@ -115,7 +128,7 @@ path, err := sqlitedsn.Modernc(dsn) // sqlitedsn.Mattn for github.com/mattn/go-s
 if err != nil {
     return err
 }
-_, err = litebackup.StartBackup(ctx, path, nil)
+_, err = client.Backups.Start(ctx, path, nil)
 ```
 
 ### Django
@@ -155,12 +168,13 @@ Django's connections and calls `session.shutdown()` from `atexit`, once the
 server returned. Under SIGTERM's default disposition the app raises
 `SystemExit(143)` so `atexit` runs; a server's own SIGTERM handler, such as
 gunicorn's, stays in place and the drain runs when that server exits. A drain
-with failures raises `unavailable`, `drain incomplete: <name>: <code>:
-<message>; ...`, and the process still exits. Every process that runs
+with failures raises `unavailable`,
+`drain incomplete: <name>: <code>: <message>; ...`, and the process still
+exits. Every process that runs
 `django.setup()` drains at exit, management commands included, and a drain
 stops the session's daemon, which other processes may share: set it only for
 the serving process. Under `litebackup run`, which drains after the app exits,
-the second drain is harmless; with `--drain-durability cloud`, leave
+the second drain is harmless; with `--drain-durability bucket`, leave
 `drain_on_shutdown` off, because the SDK's drain waits only for the server.
 
 ### FastAPI and other ASGI apps
@@ -173,8 +187,8 @@ app = FastAPI(lifespan=backup_lifespan("/var/lib/app/main.sqlite", lifespan=exis
 ```
 
 `backup_lifespan` runs an existing lifespan's startup first, so a database it
-creates exists, then registers before the app serves, puts the client in the lifespan state as `litebackup`, and closes it on
-exit. See [examples/fastapi](../examples/fastapi).
+creates exists, then registers before the app serves, puts the client in the
+lifespan state as `litebackup`, and closes it on exit. See [examples/fastapi](../examples/fastapi).
 
 ```python
 app = FastAPI(
@@ -188,11 +202,12 @@ app = FastAPI(
 
 `acquire` runs first: each database in order, before the wrapped lifespan's
 startup opens it, with the same five-minute lock timeout and errors as
-Django's; a database in `acquire` must not also be one of its sources. `drain_on_shutdown` (default false) calls `session.shutdown()` after
+Django's; a database in `acquire` must not also be one of its sources.
+`drain_on_shutdown` (default false) calls `session.shutdown()` after
 the server stopped serving and the wrapped lifespan's shutdown ran; a failed
 startup drains too. A drain with failures raises `unavailable` from the
 lifespan, which the server logs as a failed shutdown. Under `litebackup run`
-the second drain is harmless; with `--drain-durability cloud`, leave
+the second drain is harmless; with `--drain-durability bucket`, leave
 `drain_on_shutdown` off.
 
 ### Go
@@ -262,9 +277,9 @@ count), the signal runs `shutdown()`, logs a failure to stderr, and ends the
 process with the signal; a second signal ends it at once. If the app listens
 itself, `Lifecycle` does nothing on the signal: the app's listener calls
 `await lifecycle.shutdown()` and exits. Under `litebackup run`, which drains
-after the app exits, the second drain is harmless. Under `litebackup run
---drain-durability cloud`, leave `drainOnShutdown` off: the SDK's drain waits
-only for the server.
+after the app exits, the second drain is harmless. Under
+`litebackup run --drain-durability bucket`, leave `drainOnShutdown` off: the
+SDK's drain waits only for the server.
 
 ## Keep databases open in a pool
 
@@ -323,7 +338,7 @@ A lease keeps its lock until the pool releases it:
   `requireExisting: true` (`require_existing=True`, Go `RequireExisting: true`)
   to require a database the server or this machine already has.
 - With `durability`, a call returns once your server, or the bucket with
-  `cloud`, holds what it committed, without releasing. The release that ends
+  `bucket`, holds what it committed, without releasing. The release that ends
   the lease waits for the server by default.
 - The pool releases the lease after `idleRelease` (a minute unused by
   default), on `release(name)`, or on `close()`; it never gives it up because
@@ -335,10 +350,11 @@ A lease keeps its lock until the pool releases it:
   and run even after the caller cancels. The release gets what closing left.
 - If closing fails, the pool **does not release**: a connection may still be
   open, so the database stays acquired by this machine and its file is left as
-  it is. The error is a `LeaseCleanupError` with `step` `"close"`. Close every
-  connection, then call `pool.release(name)`.
-- If releasing fails, the error is a `LeaseCleanupError` with `step`
-  `"release"` and the durability that was asked for.
+  it is. The error's code is `lease_cleanup_failed`, and its lease cleanup's
+  `step` is `close`. Close every connection, then call `pool.release(name)`.
+- If releasing fails, the error's code is `lease_cleanup_failed`, and its
+  lease cleanup's `step` is `release`, with the durability that was asked
+  for.
 - Several failures at once are raised together: an `AggregateError` in
   TypeScript, an `ExceptionGroup` in Python, and `errors.Join` in Go.
 
@@ -405,7 +421,7 @@ if err != nil {
 }
 file.Close()
 
-acquired, err := client.Acquire(ctx, name, &litebackup.AcquireArgs{Path: path})
+acquired, err := client.Databases.Acquire(ctx, name, &litebackup.AcquireArgs{Path: path})
 if err != nil {
     return err
 }
@@ -418,32 +434,32 @@ if err := db.Close(); err != nil {
     return errors.Join(workErr, err) // the database stays acquired
 }
 // Release even when ctx was cancelled; it returns once your server has the final version.
-_, err = client.Release(context.WithoutCancel(ctx), name, nil)
+_, err = client.Databases.Release(context.WithoutCancel(ctx), name, nil)
 return errors.Join(workErr, err)
 ```
 
 A pool adds what this leaves out: the lock and the open connection kept for
 later calls, a release after it is idle, offload only after a call
 that succeeded, a cleanup timeout that holds after cancellation, rollback of
-what the work did not commit, and `LeaseCleanupError`s that say how to
-recover.
+what the work did not commit, and `lease_cleanup_failed` errors whose lease
+cleanup says how to recover.
 
 See [agent state](sqlite-agent-state.md) for retries and concurrency.
 
 ## Supported drivers and frameworks
 
-| Language | Driver or framework | Register a path | Pool adapter |
-| --- | --- | --- | --- |
-| TypeScript | better-sqlite3 | `databasePath(db, { schema? })` from `@litebackup/sdk/better-sqlite3` | `adapter(Database, options?)` |
-| TypeScript | node:sqlite | `databasePath(db, { schema? })` from `@litebackup/sdk/node-sqlite` (Node 24+, `DatabaseSync.location()`) | `adapter(options?)` |
-| TypeScript | Drizzle (better-sqlite3 or node:sqlite client) | `databasePath(db)` from `@litebackup/sdk/drizzle` | the client's adapter |
-| Python | sqlite3 | `database_path(connection, schema="main")` | `adapter(**connect_options)` |
-| Python | aiosqlite (`litebackup[aiosqlite]`) | `await database_path(connection)` | `adapter(**connect_options)` |
-| Python | SQLAlchemy (`litebackup[sqlalchemy]`) | `database_path(connection \| engine \| url)`, `await async_database_path(async_connection \| async_engine)`; pass a connection for an engine with a custom creator | open your own connections; pass a custom adapter |
-| Python | Django (`litebackup[django]`) | the `litebackup.integrations.django` app | not applicable |
-| Python | FastAPI, Starlette, any ASGI | `backup_lifespan(*paths)` | not applicable |
-| Go | modernc.org/sqlite, mattn/go-sqlite3 | `DatabasePath(ctx, db)`, or `sqlitedsn.Modernc(dsn)`, `sqlitedsn.Mattn(dsn)` for a DSN | `SQLAdapter("sqlite", nil)`, `SQLAdapter("sqlite3", nil)`, with `SQLAdapterArgs{DSN}` for driver options |
-| Any | any other driver | the file path you open | write an adapter |
+| Language   | Driver or framework                            | Register a path                                                                                                                                                    | Pool adapter                                                                                             |
+| ---------- | ---------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------- |
+| TypeScript | better-sqlite3                                 | `databasePath(db, { schema? })` from `@litebackup/sdk/better-sqlite3`                                                                                              | `adapter(Database, options?)`                                                                            |
+| TypeScript | node:sqlite                                    | `databasePath(db, { schema? })` from `@litebackup/sdk/node-sqlite` (Node 24+, `DatabaseSync.location()`)                                                           | `adapter(options?)`                                                                                      |
+| TypeScript | Drizzle (better-sqlite3 or node:sqlite client) | `databasePath(db)` from `@litebackup/sdk/drizzle`                                                                                                                  | the client's adapter                                                                                     |
+| Python     | sqlite3                                        | `database_path(connection, schema="main")`                                                                                                                         | `adapter(**connect_options)`                                                                             |
+| Python     | aiosqlite (`litebackup[aiosqlite]`)            | `await database_path(connection)`                                                                                                                                  | `adapter(**connect_options)`                                                                             |
+| Python     | SQLAlchemy (`litebackup[sqlalchemy]`)          | `database_path(connection \| engine \| url)`, `await async_database_path(async_connection \| async_engine)`; pass a connection for an engine with a custom creator | open your own connections; pass a custom adapter                                                         |
+| Python     | Django (`litebackup[django]`)                  | the `litebackup.integrations.django` app                                                                                                                           | not applicable                                                                                           |
+| Python     | FastAPI, Starlette, any ASGI                   | `backup_lifespan(*paths)`                                                                                                                                          | not applicable                                                                                           |
+| Go         | modernc.org/sqlite, mattn/go-sqlite3           | `DatabasePath(ctx, db)`, or `sqlitedsn.Modernc(dsn)`, `sqlitedsn.Mattn(dsn)` for a DSN                                                                             | `SQLAdapter("sqlite", nil)`, `SQLAdapter("sqlite3", nil)`, with `SQLAdapterArgs{DSN}` for driver options |
+| Any        | any other driver                               | the file path you open                                                                                                                                             | write an adapter                                                                                         |
 
 `schema` names an attached database. Every other driver works with the path
 it opens: `backups.start("/var/lib/app/main.sqlite")`.

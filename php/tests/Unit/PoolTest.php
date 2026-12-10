@@ -4,10 +4,11 @@ declare(strict_types=1);
 
 namespace Litebackup\Tests\Unit;
 
+use Litebackup\Durability;
 use Litebackup\ErrorCode;
-use Litebackup\LeaseCleanupError;
-use Litebackup\LitebackupError;
-use Litebackup\Pool;
+use Litebackup\Internal\Timing;
+use Litebackup\LeaseCleanupStep;
+use Litebackup\LitebackupException;
 use Litebackup\Tests\Support\DaemonTestCase;
 use Litebackup\Tests\Support\FakeDaemon;
 use Litebackup\Tests\Support\StepAdapter;
@@ -44,10 +45,10 @@ final class PoolTest extends DaemonTestCase
         return [
             FakeDaemon::json(['path' => '/v1/databases/acquire'], $this->acquired(), 200, ['uses' => 0]),
             FakeDaemon::json(['path' => '/v1/databases/release'], self::released(), 200, ['uses' => 0]),
-            FakeDaemon::json(['path' => '/v1/databases/status'], ['name' => self::NAME, 'path' => '/x', 'role' => 'origin'] + $status, 200, ['uses' => 0]),
+            FakeDaemon::json(['path' => '/v1/databases/get'], ['name' => self::NAME, 'path' => '/x', 'role' => 'origin'] + $status, 200, ['uses' => 0]),
             FakeDaemon::json(['path' => '/v1/databases/sync'], [
                 'name' => self::NAME, 'path' => '/x', 'role' => 'origin', 'state' => 'synced',
-                'synced_server' => ['version' => 3], 'synced_cloud' => ['version' => 3],
+                'synced_server' => ['version' => 3], 'synced_bucket' => ['version' => 3],
             ], 200, ['uses' => 0]),
         ];
     }
@@ -73,7 +74,7 @@ final class PoolTest extends DaemonTestCase
         self::assertSame($handles[0], $handles[1]);
         unset($handles);
         $pool->close();
-        self::assertSame(['acquire', 'status', 'release'], self::paths($daemon));
+        self::assertSame(['acquire', 'get', 'release'], self::paths($daemon));
         self::assertFileExists($this->workingDirectory . '/' . self::NAME);
     }
 
@@ -88,13 +89,13 @@ final class PoolTest extends DaemonTestCase
                 $called = true;
             });
             self::fail('the lease ran');
-        } catch (LitebackupError $error) {
-            self::assertSame(ErrorCode::LOCK_LOST, $error->errorCode);
+        } catch (LitebackupException $error) {
+            self::assertSame(ErrorCode::LockLost, $error->errorCode);
         }
         self::assertFalse($called);
         $pool->lease(self::NAME, static fn(object $handle): null => null);
         $pool->close();
-        self::assertSame(['acquire', 'status', 'acquire', 'release'], self::paths($daemon));
+        self::assertSame(['acquire', 'get', 'acquire', 'release'], self::paths($daemon));
     }
 
     public function testIdleReleaseIsCooperative(): void
@@ -122,17 +123,19 @@ final class PoolTest extends DaemonTestCase
         $pool = $this->clientTo($daemon)->databases->pool(
             new StepAdapter([]),
             idleRelease: 0.1,
-            onReleaseError: function (LeaseCleanupError $error) use (&$reported, &$pool): void {
-                $reported[] = $error->step;
+            onReleaseError: function (LitebackupException $error) use (&$reported, &$pool): void {
+                $cleanup = $error->leaseCleanup;
+                self::assertNotNull($cleanup);
+                $reported[] = $cleanup->step;
                 // The call is done, so the callback may release and close.
-                $pool?->release($error->name);
+                $pool?->release($cleanup->name);
                 $pool?->close();
             },
         );
         $pool->lease(self::NAME, static fn(object $handle): null => null);
         usleep(200_000);
         $pool->lease('other.sqlite', static fn(object $handle): null => null);
-        self::assertSame([LeaseCleanupError::STEP_RELEASE], $reported);
+        self::assertSame([LeaseCleanupStep::Release], $reported);
         self::assertSame(['acquire', 'release', 'acquire', 'release', 'release'], self::paths($daemon));
     }
 
@@ -149,8 +152,8 @@ final class PoolTest extends DaemonTestCase
                 try {
                     $denied();
                     self::fail('the call inside the lease ran');
-                } catch (LitebackupError $error) {
-                    self::assertSame(ErrorCode::INVALID_ARGUMENT, $error->errorCode);
+                } catch (LitebackupException $error) {
+                    self::assertSame(ErrorCode::InvalidArgument, $error->errorCode);
                 }
             }
         });
@@ -158,8 +161,8 @@ final class PoolTest extends DaemonTestCase
         try {
             $pool->lease(self::NAME, static fn(object $handle): null => null);
             self::fail('a closed pool leased');
-        } catch (LitebackupError $error) {
-            self::assertSame(ErrorCode::CLOSED, $error->errorCode);
+        } catch (LitebackupException $error) {
+            self::assertSame(ErrorCode::Closed, $error->errorCode);
         }
     }
 
@@ -179,28 +182,28 @@ final class PoolTest extends DaemonTestCase
         self::assertArrayNotHasKey('offload', $release);
     }
 
-    public function testCloudDurabilityWaitsUntilTheBucketHoldsTheVersion(): void
+    public function testBucketDurabilityWaitsUntilTheBucketHoldsTheVersion(): void
     {
-        $previous = Pool::$cloudPollSeconds;
-        Pool::$cloudPollSeconds = 0.01;
+        $previous = Timing::$bucketPollSeconds;
+        Timing::$bucketPollSeconds = 0.01;
         $daemon = $this->startDaemon([
             FakeDaemon::json(['path' => '/v1/databases/acquire'], $this->acquired(), 200, ['uses' => 0]),
             FakeDaemon::json(['path' => '/v1/databases/sync'], [
                 'name' => self::NAME, 'path' => '/x', 'role' => 'origin', 'state' => 'synced',
-                'synced_server' => ['version' => 5], 'synced_cloud' => ['version' => 3],
+                'synced_server' => ['version' => 5], 'synced_bucket' => ['version' => 3],
             ]),
-            FakeDaemon::json(['path' => '/v1/databases/status'], ['name' => self::NAME, 'path' => '/x', 'role' => 'origin', 'synced_cloud' => ['version' => 4]]),
-            FakeDaemon::json(['path' => '/v1/databases/status'], ['name' => self::NAME, 'path' => '/x', 'role' => 'origin', 'synced_cloud' => ['version' => 5]]),
+            FakeDaemon::json(['path' => '/v1/databases/get'], ['name' => self::NAME, 'path' => '/x', 'role' => 'origin', 'synced_bucket' => ['version' => 4]]),
+            FakeDaemon::json(['path' => '/v1/databases/get'], ['name' => self::NAME, 'path' => '/x', 'role' => 'origin', 'synced_bucket' => ['version' => 5]]),
             FakeDaemon::json(['path' => '/v1/databases/release'], self::released(), 200, ['uses' => 0]),
         ]);
         try {
             $pool = $this->clientTo($daemon)->databases->pool(new StepAdapter([]));
-            $pool->lease(self::NAME, static fn(object $handle): null => null, durability: 'cloud');
+            $pool->lease(self::NAME, static fn(object $handle): null => null, durability: Durability::Bucket);
             $pool->close();
         } finally {
-            Pool::$cloudPollSeconds = $previous;
+            Timing::$bucketPollSeconds = $previous;
         }
-        self::assertSame(['acquire', 'sync', 'status', 'status', 'release'], self::paths($daemon));
+        self::assertSame(['acquire', 'sync', 'get', 'get', 'release'], self::paths($daemon));
     }
 
     #[\PHPUnit\Framework\Attributes\TestWith(['offloaded'])]
@@ -211,10 +214,10 @@ final class PoolTest extends DaemonTestCase
         touch($path);
         $status = ['name' => 'main.sqlite', 'path' => $path, 'role' => 'origin', 'backup_rule_id' => 'rule-1', 'journal_mode' => 'wal'];
         $daemon = $this->startDaemon([
-            FakeDaemon::json(['path' => '/v1/databases/status'], $status + ['state' => $databaseState]),
+            FakeDaemon::json(['path' => '/v1/databases/get'], $status + ['state' => $databaseState]),
             FakeDaemon::json(['path' => '/v1/databases/acquire'], ['database' => $status]),
             FakeDaemon::json(['path' => '/v1/backup-rules/list'], ['rules' => [['id' => 'rule-1', 'path' => $path, 'maximum_local_databases' => 5]]]),
-            FakeDaemon::json(['path' => '/v1/databases/status'], ['name' => 'x.sqlite', 'path' => '/x', 'role' => 'origin', 'acquired' => true]),
+            FakeDaemon::json(['path' => '/v1/databases/get'], ['name' => 'x.sqlite', 'path' => '/x', 'role' => 'origin', 'acquired' => true]),
         ]);
         $adapter = new StepAdapter([]);
         $pool = $this->clientTo($daemon)->databases->pool($adapter);
@@ -223,13 +226,13 @@ final class PoolTest extends DaemonTestCase
         try {
             $pool->use('x.sqlite', static fn(object $handle): null => null);
             self::fail('an acquired database was used');
-        } catch (LitebackupError $error) {
-            self::assertSame(ErrorCode::INVALID_ARGUMENT, $error->errorCode);
+        } catch (LitebackupException $error) {
+            self::assertSame(ErrorCode::InvalidArgument, $error->errorCode);
         }
         $pool->close();
         self::assertSame(['open', 'close'], array_column($adapter->steps, 0));
         self::assertSame(
-            ['/v1/databases/status', '/v1/databases/acquire', '/v1/backup-rules/list', '/v1/databases/status'],
+            ['/v1/databases/get', '/v1/databases/acquire', '/v1/backup-rules/list', '/v1/databases/get'],
             array_column($daemon->requests(), 'path'),
         );
     }
@@ -239,7 +242,7 @@ final class PoolTest extends DaemonTestCase
         $path = $this->workingDirectory . '/main.sqlite';
         touch($path);
         $daemon = $this->startDaemon([
-            FakeDaemon::json(['path' => '/v1/databases/status'], ['name' => 'main.sqlite', 'path' => $path, 'role' => 'origin', 'state' => 'synced', 'backup_rule_id' => 'rule-1', 'journal_mode' => 'rollback'], 200, ['uses' => 0]),
+            FakeDaemon::json(['path' => '/v1/databases/get'], ['name' => 'main.sqlite', 'path' => $path, 'role' => 'origin', 'state' => 'synced', 'backup_rule_id' => 'rule-1', 'journal_mode' => 'rollback'], 200, ['uses' => 0]),
             FakeDaemon::json(['path' => '/v1/backup-rules/list'], ['rules' => [['id' => 'rule-1', 'path' => $path, 'offload_rollback_journal' => true]]]),
         ]);
         $adapter = new StepAdapter([]);
@@ -264,13 +267,13 @@ final class PoolTest extends DaemonTestCase
             try {
                 $pool->lease(self::NAME, static fn(object $handle): null => null);
                 file_put_contents($reportPath, 'leased');
-            } catch (LitebackupError $error) {
-                file_put_contents($reportPath, $error->errorCode);
+            } catch (LitebackupException $error) {
+                file_put_contents($reportPath, $error->errorCode->value);
             }
             posix_kill(posix_getpid(), SIGKILL);
         }
         pcntl_waitpid($pid, $status);
-        self::assertSame(ErrorCode::INVALID_ARGUMENT, file_get_contents($reportPath));
+        self::assertSame(ErrorCode::InvalidArgument->value, file_get_contents($reportPath));
         $pool->close();
         self::assertSame([], self::paths($daemon));
     }
@@ -343,7 +346,7 @@ final class PoolTest extends DaemonTestCase
     {
         $daemon = $this->startDaemon([
             FakeDaemon::json(['path' => '/v1/databases/acquire'], $this->acquired(), 200, ['uses' => 0]),
-            FakeDaemon::json(['path' => '/v1/databases/status'], ['code' => 'unavailable', 'message' => 'the daemon is busy'], 503),
+            FakeDaemon::json(['path' => '/v1/databases/get'], ['code' => 'unavailable', 'message' => 'the daemon is busy'], 503),
             FakeDaemon::json(['path' => '/v1/databases/release'], self::released(), 200, ['uses' => 0]),
         ]);
         $pool = $this->clientTo($daemon)->databases->pool(new StepAdapter([]));
@@ -351,11 +354,11 @@ final class PoolTest extends DaemonTestCase
         try {
             $pool->lease(self::NAME, static fn(object $handle): null => null, offload: true);
             self::fail('the lease ran');
-        } catch (LitebackupError $error) {
-            self::assertSame('unavailable', $error->errorCode);
+        } catch (LitebackupException $error) {
+            self::assertSame('unavailable', $error->errorCode->value);
         }
         $pool->close();
-        self::assertSame(['acquire', 'status', 'release'], self::paths($daemon));
+        self::assertSame(['acquire', 'get', 'release'], self::paths($daemon));
         self::assertArrayNotHasKey('offload', self::requestBody($daemon->requests()[2]));
     }
 }

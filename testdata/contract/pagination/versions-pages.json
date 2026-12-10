@@ -1,5 +1,5 @@
 {
-  "description": "Version iteration passes next as after until next is 0.",
+  "description": "Version iteration passes next_cursor as cursor until it is null.",
   "operation": "databases.versions",
   "args": {
     "name": "main.sqlite"
@@ -9,7 +9,7 @@
     {
       "request": {
         "method": "GET",
-        "path": "/v1/databases/versions",
+        "path": "/v1/databases/list-versions",
         "query": {
           "name": "main.sqlite"
         }
@@ -29,17 +29,17 @@
               "time": "2026-11-15T09:02:00Z"
             }
           ],
-          "next": 2
+          "next_cursor": "WyJhc2NlbmRpbmciLCIwMTk3YTAwMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwMDEiLDJd"
         }
       }
     },
     {
       "request": {
         "method": "GET",
-        "path": "/v1/databases/versions",
+        "path": "/v1/databases/list-versions",
         "query": {
           "name": "main.sqlite",
-          "after": "2"
+          "cursor": "WyJhc2NlbmRpbmciLCIwMTk3YTAwMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwMDEiLDJd"
         }
       },
       "response": {
@@ -52,7 +52,7 @@
               "time": "2026-11-15T09:03:00Z"
             }
           ],
-          "next": 0
+          "next_cursor": null
         }
       }
     }

@@ -1,6 +1,6 @@
 {
   "description": "Database iteration passes next_cursor as cursor until it is null.",
-  "operation": "databases.all",
+  "operation": "databases.list",
   "args": {},
   "item_key": "name",
   "exchanges": [
@@ -28,7 +28,7 @@
                 "version": 3,
                 "state_digest": "1234567890abcdef"
               },
-              "synced_cloud": {
+              "synced_bucket": {
                 "version": 2
               },
               "journal_mode": "wal",
@@ -48,7 +48,7 @@
                 "version": 3,
                 "state_digest": "1234567890abcdef"
               },
-              "synced_cloud": {
+              "synced_bucket": {
                 "version": 2
               },
               "journal_mode": "wal",
@@ -86,7 +86,7 @@
                 "version": 3,
                 "state_digest": "1234567890abcdef"
               },
-              "synced_cloud": {
+              "synced_bucket": {
                 "version": 2
               },
               "journal_mode": "wal",

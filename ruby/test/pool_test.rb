@@ -13,7 +13,7 @@ RULE_NAME = "tenants/42.sqlite"
 def acquired_status(path)
   { "name" => LEASED_NAME, "path" => path, "role" => "origin", "state" => "synced", "acquired" => true,
     "failover" => false, "local_changed" => false, "synced_server" => { "version" => 3 },
-    "synced_cloud" => { "version" => 3 }, "journal_mode" => "wal", "page_count" => 2, "sync_count" => 3,
+    "synced_bucket" => { "version" => 3 }, "journal_mode" => "wal", "page_count" => 2, "sync_count" => 3,
     "hint_misses" => 0 }
 end
 
@@ -24,7 +24,7 @@ def rule_status(path, database_state)
 end
 
 def journal_rule(path, offload_rollback_journal)
-  { "id" => "rule-1", "path" => path, "name" => RULE_NAME, "prefix" => "", "watch" => "inotify",
+  { "id" => "rule-1", "path" => path, "name" => RULE_NAME, "name_prefix" => "", "watch" => "inotify",
     "maximum_local_databases" => 5, "offload_rollback_journal" => offload_rollback_journal, "failover" => false }
 end
 
@@ -103,8 +103,7 @@ class PoolTest < Minitest::Test
 
   def teardown
     @daemons.each { |daemon| daemon.daemon.close }
-    Litebackup::Pool.check_seconds = 15.0
-    Litebackup::Pool.offload_idle_close_seconds = Litebackup::Pool::DEFAULT_OFFLOAD_IDLE_CLOSE
+    Litebackup::Internal::Timing.reset
     super
   end
 
@@ -141,7 +140,7 @@ class PoolTest < Minitest::Test
         assert_equal("db", handle)
       end
     end
-    assert_equal(%w[acquire open work status work sync status work close release], daemon.steps)
+    assert_equal(%w[acquire open work get work sync get work close release], daemon.steps)
     assert_path_exists(path)
   end
 
@@ -183,7 +182,7 @@ class PoolTest < Minitest::Test
     pool = nil
     with_pool(daemon) do |lease_pool|
       pool = lease_pool
-      pool.lease(LEASED_NAME, path: path, durability: "cloud", offload: true) { nil }
+      pool.lease(LEASED_NAME, path: path, durability: "bucket", offload: true) { nil }
       pool.release(LEASED_NAME)
       assert_equal(%w[acquire open sync close release], daemon.steps)
       assert(daemon.request_bodies("/v1/databases/release").first["offload"])
@@ -193,7 +192,7 @@ class PoolTest < Minitest::Test
   end
 
   def test_idle_release_reports_a_failed_release
-    Litebackup::Pool.check_seconds = 0.01
+    Litebackup::Internal::Timing.pool_check_seconds = 0.01
     daemon = lease_daemon(acquired_status(path))
     daemon.failing << "release"
     reported = Queue.new
@@ -202,7 +201,7 @@ class PoolTest < Minitest::Test
                                                                       on_release_error: ->(error) { reported << error })
       pool.lease(LEASED_NAME, path: path) { nil }
       error = reported.pop(timeout: 10)
-      assert_equal(["release", LEASED_NAME], [error.step, error.name])
+      assert_equal(["release", LEASED_NAME], [error.lease_cleanup.step, error.lease_cleanup.name])
       assert(entries(pool)[LEASED_NAME].leased)
       daemon.failing.clear
       pool.close
@@ -245,8 +244,8 @@ class PoolTest < Minitest::Test
   # or a rule that offloads, closes it.
   [[0, nil, false], [0, 0.05, true], [5, nil, true]].each do |maximum_local_databases, idle_close, closed|
     define_method("test_idle_close_with_offload_rules_#{maximum_local_databases}_#{idle_close.inspect}") do
-      Litebackup::Pool.check_seconds = 0.01
-      Litebackup::Pool.offload_idle_close_seconds = 0.05
+      Litebackup::Internal::Timing.pool_check_seconds = 0.01
+      Litebackup::Internal::Timing.offload_idle_close_seconds = 0.05
       rule_path = File.join(@working_directory, "42.sqlite")
       FileUtils.touch(rule_path)
       rule = journal_rule(rule_path, false).merge("maximum_local_databases" => maximum_local_databases)
@@ -269,7 +268,7 @@ class PoolTest < Minitest::Test
       end
       assert_equal("invalid_argument", assert_raises(Litebackup::Error) { client.databases.pool(nil) }.code)
       client.databases.pool(adapter) do |pool|
-        error = assert_raises(Litebackup::Error) { pool.lease("a.sqlite", durability: "bucket") { nil } }
+        error = assert_raises(Litebackup::Error) { pool.lease("a.sqlite", durability: "cloud") { nil } }
         assert_equal("invalid_argument", error.code)
       end
     end
@@ -277,7 +276,7 @@ class PoolTest < Minitest::Test
 
   def test_create_empty_file_denies_a_path_whose_directory_is_a_file
     File.write(File.join(@working_directory, "plain"), "")
-    error = assert_raises(Litebackup::Error) { Litebackup::Pool.create_empty_file("plain/7.sqlite") }
+    error = assert_raises(Litebackup::Error) { Litebackup::Pool.allocate.send(:create_empty_file, "plain/7.sqlite") }
     assert_equal("invalid_argument", error.code)
   end
 
@@ -297,17 +296,17 @@ class PoolTest < Minitest::Test
         refute(entries(pool)[LEASED_NAME]&.leased)
         daemon.lock.synchronize { daemon.status.merge!(acquired_status(path)) }
         pool.lease(LEASED_NAME, path: path) { nil }
-        assert_equal(%w[acquire open status close acquire open], daemon.steps)
+        assert_equal(%w[acquire open get close acquire open], daemon.steps)
       end
     end
   end
 
   def test_idle_release_releases_an_unused_lease_with_its_durability
-    Litebackup::Pool.check_seconds = 0.01
+    Litebackup::Internal::Timing.pool_check_seconds = 0.01
     daemon = lease_daemon(acquired_status(path))
     Litebackup::Client.open(socket_path: daemon.daemon.socket_path) do |client|
       client.databases.pool(PoolStepAdapter.new(daemon.steps), idle_release: 0.05) do |pool|
-        pool.lease(LEASED_NAME, path: path, durability: "cloud") { nil }
+        pool.lease(LEASED_NAME, path: path, durability: "bucket") { nil }
         await_reported(10) { daemon.steps.include?("release") }
       end
       client.databases.pool(PoolStepAdapter.new(daemon.steps), idle_release: 0) do |pool|
@@ -317,7 +316,7 @@ class PoolTest < Minitest::Test
       end
     end
     assert_equal(%w[acquire open sync close release], daemon.steps.first(5))
-    assert_equal("cloud", daemon.request_bodies("/v1/databases/release").first["durability"])
+    assert_equal("bucket", daemon.request_bodies("/v1/databases/release").first["durability"])
   end
 
   # close refuses new calls at once, but closes a handle only after the block using it returned.
@@ -358,13 +357,13 @@ class PoolTest < Minitest::Test
     with_pool(daemon) do |pool|
       pool.lease(LEASED_NAME, path: path) { nil }
       daemon.failing << "release"
-      error = assert_raises(Litebackup::LeaseCleanupError) { pool.release(LEASED_NAME) }
-      assert_equal("release", error.step)
+      error = assert_raises(Litebackup::Error) { pool.release(LEASED_NAME) }
+      assert_equal("release", error.lease_cleanup.step)
       assert_equal("unavailable", error.cause.code)
       daemon.failing.clear
       assert_equal("db", pool.lease(LEASED_NAME, path: path) { |db| db })
     end
-    assert_equal(%w[acquire open close release status open close release], daemon.steps)
+    assert_equal(%w[acquire open close release get open close release], daemon.steps)
   end
 
   # A rule database whose idle close failed keeps its entry and handle, so the next check closes it.
@@ -382,7 +381,7 @@ class PoolTest < Minitest::Test
   end
 
   def test_failed_idle_close_holds_the_handle
-    Litebackup::Pool.check_seconds = 0.01
+    Litebackup::Internal::Timing.pool_check_seconds = 0.01
     warnings = WarningLog.new
     Litebackup.logger = warnings
     rule_path = File.join(@working_directory, "42.sqlite")
@@ -401,14 +400,14 @@ class PoolTest < Minitest::Test
 
   # on_release_error runs outside the entry's turn and the idle thread, so it can call release and close.
   def test_on_release_error_calls_the_pool
-    Litebackup::Pool.check_seconds = 0.01
+    Litebackup::Internal::Timing.pool_check_seconds = 0.01
     daemon = lease_daemon(acquired_status(path))
     daemon.failing << "release"
     released = Gate.new
     pool = nil
     release_again = lambda do |error|
       daemon.failing.clear
-      pool.release(error.name)
+      pool.release(error.lease_cleanup.name)
       released.open!
     end
     Litebackup::Client.open(socket_path: daemon.daemon.socket_path) do |client|
@@ -439,7 +438,7 @@ class PoolTest < Minitest::Test
         end
         assert_equal(closed, !entries(pool).key?(RULE_NAME))
         assert_equal(1, daemon.steps.count("rules"))
-        expected = closed ? %w[status open rules close status open close] : %w[status open rules]
+        expected = closed ? %w[get open rules close get open close] : %w[get open rules]
         assert_equal(expected, daemon.steps)
       end
     end
@@ -448,7 +447,7 @@ class PoolTest < Minitest::Test
   # A failed close after the last use goes to on_release_error and keeps the
   # entry; the idle check closes it.
   def test_failed_close_after_use_is_reported_and_retried
-    Litebackup::Pool.check_seconds = 0.01
+    Litebackup::Internal::Timing.pool_check_seconds = 0.01
     rule_path = File.join(@working_directory, "42.sqlite")
     FileUtils.touch(rule_path)
     daemon = lease_daemon(rule_status(rule_path, "synced").merge("journal_mode" => "rollback"),
@@ -459,8 +458,8 @@ class PoolTest < Minitest::Test
                                    on_release_error: ->(error) { reported << error })
       pool.use(RULE_NAME) { nil }
       error = reported.pop(timeout: 10)
-      assert_equal("close", error.step)
-      assert_equal(false, error.attributes["acquired"])
+      assert_equal("close", error.lease_cleanup.step)
+      refute(error.lease_cleanup.acquired?)
       await_reported(10) { daemon.steps.count("close") == 2 }
       await_reported(10) { !entries(pool).key?(RULE_NAME) }
       pool.close
@@ -492,12 +491,11 @@ class PoolTest < Minitest::Test
     assert_equal(%w[acquire open close release], daemon.steps)
   end
 
-  def test_wire_constants_match_the_generated_models
-    assert_includes(Litebackup::Models::DatabaseStatus.constants, :ROLE_ORIGIN)
-    assert_equal("origin", Litebackup::Wire::ROLE_ORIGIN)
-    assert_equal("offloaded", Litebackup::Wire::STATE_OFFLOADED)
-    assert_equal("conflicted", Litebackup::Wire::STATE_CONFLICTED)
-    assert_equal(%w[server cloud], Litebackup::Durability::ALL)
+  def test_closed_set_values
+    assert_equal("origin", Litebackup::Role::ORIGIN)
+    assert_equal("offloaded", Litebackup::DatabaseState::OFFLOADED)
+    assert_equal("conflicted", Litebackup::DatabaseState::CONFLICTED)
+    assert_equal(%w[none server bucket], Litebackup::Durability::ALL)
     assert_equal(%w[lock detect none], Litebackup::WriteProtection::ALL)
   end
 

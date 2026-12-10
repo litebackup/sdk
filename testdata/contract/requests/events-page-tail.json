@@ -1,5 +1,5 @@
 {
-  "description": "after -1 asks where the log ends.",
+  "description": "after_event_id -1 asks where the log ends: the page holds no events, and its next cursor reads on from there.",
   "operation": "events.page",
   "args": {
     "after": -1
@@ -8,11 +8,14 @@
     "method": "GET",
     "path": "/v1/events/list",
     "query": {
-      "after": "-1"
+      "after_event_id": "-1"
     }
   },
   "response": {
     "events": [],
-    "next": 41
+    "next_event_id": 41
+  },
+  "result": {
+    "next_cursor": "41"
   }
 }

@@ -6,10 +6,10 @@ module Litebackup
   #
   # open must open an existing file and never create one: a missing file is
   # an offloaded copy the pool brings back, never an empty new database;
-  # raise Error with code not_found for it. close must roll back a
-  # transaction a call left unfinished, never commit it, and raise when a
-  # connection may still be open: the pool releases a leased database only
-  # after close succeeds. Litebackup::Integrations::SQLite3.adapter is one.
+  # raise a Litebackup::Error with code not_found for it. close must roll back a transaction a call
+  # left unfinished, never commit it, and raise when a connection may still
+  # be open: the pool releases a leased database only after close succeeds.
+  # Litebackup::Integrations::SQLite3.adapter is one.
   module Adapter
     def open(path)
       raise NotImplementedError, "#{self.class} must open #{path}"
@@ -20,16 +20,18 @@ module Litebackup
     end
   end
 
-  # Seconds that limit closing and releasing a leased database together
-  # unless cleanup_timeout says otherwise.
-  DEFAULT_CLEANUP_TIMEOUT = 600.0
-
-  # The warnings the pool and the integrations report: to logger when one is
-  # set, such as Rails.logger, and to standard error otherwise.
   class << self
+    # Where the pool and the integrations report warnings, such as
+    # Rails.logger; standard error when nil.
     attr_accessor :logger
+  end
 
+  module Internal
+    module_function
+
+    # Reports a warning to Litebackup.logger, or to standard error.
     def report_warning(message)
+      logger = Litebackup.logger
       if logger.nil?
         warn("litebackup: #{message}")
       else
@@ -62,44 +64,38 @@ module Litebackup
   # leased database and closes every open one. Never close a pool from inside
   # one of its blocks. A pool made before a fork is refused in the child.
   class Pool
+    # Seconds a lease stays unused before the pool releases it, unless idle_release says otherwise.
     DEFAULT_IDLE_RELEASE = 60.0
-    # Seconds a database whose backup rule offloads (maximum_local_databases)
-    # stays open unused before the pool closes it, so the rule offloads it,
-    # unless idle_close says otherwise. It is well inside the client's
-    # 10-minute idle window.
-    DEFAULT_OFFLOAD_IDLE_CLOSE = 120.0
-    # How often a lease with cloud durability asks whether the bucket has its version yet.
-    CLOUD_DURABILITY_POLL_SECONDS = 1.0
+    # Seconds that limit closing and releasing a leased database together
+    # unless cleanup_timeout says otherwise.
+    DEFAULT_CLEANUP_TIMEOUT = 600.0
     # A release timeout of zero means the daemon's default, so a spent
     # cleanup timeout sends the smallest one instead.
     MINIMUM_RELEASE_SECONDS = 0.001
     IDLE_RELEASE_STEP = "release"
     IDLE_CLOSE_STEP = "close"
-
-    class << self
-      # How often a pool looks for idle databases, and how long a database
-      # whose rule offloads stays open unused; tests shorten them.
-      attr_accessor :check_seconds, :offload_idle_close_seconds
-    end
-    self.check_seconds = 15.0
-    self.offload_idle_close_seconds = DEFAULT_OFFLOAD_IDLE_CLOSE
+    private_constant :MINIMUM_RELEASE_SECONDS, :IDLE_RELEASE_STEP, :IDLE_CLOSE_STEP
 
     # What a pool was created with, checked once. idle_release nil never
     # releases an unused lease.
     Settings = Data.define(:idle_close, :idle_release, :cleanup_seconds, :machine_label, :on_release_error) do
       def self.build(adapter, idle_close:, idle_release:, cleanup_timeout:, machine_label:, on_release_error:)
-        raise Litebackup.invalid_argument("a pool needs an adapter") if adapter.nil?
+        raise Internal.invalid_argument("a pool needs an adapter") if adapter.nil?
 
         cleanup_seconds = if cleanup_timeout.nil?
                             DEFAULT_CLEANUP_TIMEOUT
                           else
-                            Wire.seconds(cleanup_timeout, "the cleanup timeout")
+                            Internal::Wire.seconds(cleanup_timeout, "the cleanup timeout")
                           end
-        raise Litebackup.invalid_argument("the cleanup timeout must be positive") if cleanup_seconds.nil?
+        raise Internal.invalid_argument("the cleanup timeout must be positive") if cleanup_seconds.nil?
 
         new(
-          idle_close: Wire.seconds(idle_close, "the idle close"),
-          idle_release: idle_release.nil? ? DEFAULT_IDLE_RELEASE : Wire.seconds(idle_release, "the idle release"),
+          idle_close: Internal::Wire.seconds(idle_close, "the idle close"),
+          idle_release: if idle_release.nil?
+                          DEFAULT_IDLE_RELEASE
+                        else
+                          Internal::Wire.seconds(idle_release, "the idle release")
+                        end,
           cleanup_seconds: cleanup_seconds,
           machine_label: machine_label,
           on_release_error: on_release_error
@@ -108,16 +104,14 @@ module Litebackup
     end
 
     # One lease call's settings; the release that ends the lease uses the last call's.
-    LeaseSettings = Data.define(:path, :require_existing, :durability, :offload, :lock_timeout, :acquire_timeout,
+    LeaseSettings = Data.define(:path, :require_existing, :durability, :offload, :lock_timeout, :timeout,
                                 :maintenance) do
-      def self.build(path:, require_existing:, durability:, offload:, lock_timeout:, acquire_timeout:, maintenance:)
-        unless durability.nil? || Durability::ALL.include?(durability)
-          raise Litebackup.invalid_argument("a lease's durability must be server or cloud")
-        end
+      def self.build(path:, require_existing:, durability:, offload:, lock_timeout:, timeout:, maintenance:)
+        Internal::Wire.check_durability(durability, "a lease's durability")
 
         new(path: path, require_existing: require_existing, durability: durability, offload: offload,
-            lock_timeout: Wire.seconds(lock_timeout, "the lock timeout"),
-            acquire_timeout: Wire.seconds(acquire_timeout, "the acquire timeout"),
+            lock_timeout: Internal::Wire.seconds(lock_timeout, "the lock timeout"),
+            timeout: Internal::Wire.seconds(timeout, "the acquire timeout"),
             maintenance: maintenance)
       end
 
@@ -157,11 +151,16 @@ module Litebackup
         @used = nil
       end
     end
+    private_constant :Settings, :LeaseSettings, :Entry
 
-    def initialize(client, adapter, settings)
+    # Made by databases.pool, which documents the settings.
+    def initialize(client, adapter, idle_close: nil, idle_release: nil, cleanup_timeout: nil, machine_label: nil,
+                   on_release_error: nil)
       @client = client
       @adapter = adapter
-      @settings = settings
+      @settings = Settings.build(adapter, idle_close: idle_close, idle_release: idle_release,
+                                          cleanup_timeout: cleanup_timeout, machine_label: machine_label,
+                                          on_release_error: on_release_error)
       @owner_pid = Process.pid
       @mutex = Mutex.new
       @calls_done = ConditionVariable.new
@@ -187,14 +186,14 @@ module Litebackup
     # between threads. A name no rule on this machine covers, or an acquired
     # database, is refused with invalid_argument; lease it instead.
     def use(name, &block)
-      raise Litebackup.invalid_argument("use needs a block") if block.nil?
+      raise ArgumentError, "use needs a block" if block.nil?
 
       Thread.handle_interrupt(Object => :never) do
         entry = join(name)
         begin
           Thread.handle_interrupt(Object => :immediate) do
             handle = entry.turn.synchronize do
-              raise Litebackup.invalid_argument("#{name} is leased in this pool; use lease for it") if entry.leased
+              raise Internal.invalid_argument("#{name} is leased in this pool; use lease for it") if entry.leased
 
               # Opening is never interrupted halfway, so an open handle is always the entry's.
               Thread.handle_interrupt(Object => :never) { open_rule_database(entry) } unless entry.opened
@@ -220,9 +219,8 @@ module Litebackup
     # being created. Later leases reuse the lock and
     # the handle. lock_timeout is how long that acquire waits while another
     # machine has the write lock; without it the lease fails at once with
-    # lock_unavailable. acquire_timeout limits downloading the head;
-    # maintenance checkpoints on release and VACUUMs past the freelist
-    # threshold.
+    # lock_unavailable. timeout limits downloading the head; maintenance
+    # checkpoints on release and VACUUMs past the freelist threshold.
     #
     # A later lease first asks the daemon whether this machine still has the
     # lock: when it lost it, the handle is closed, the lease dropped, and
@@ -230,7 +228,7 @@ module Litebackup
     # again. A loss while a block is active shows at the next lease.
     #
     # With durability, a block that ends normally syncs and returns only once
-    # the server, or the bucket with "cloud", has what it committed; without
+    # the server, or the bucket with Durability::BUCKET, has what it committed; without
     # it, the block's writes sync in the background. The release that ends
     # the lease waits for the same durability, the server when nil, and with
     # offload removes the local file, unless the last call did not finish:
@@ -246,19 +244,19 @@ module Litebackup
     # The lease ends after idle_release without a block, on release, or on
     # close. The adapters never commit for the block: commit what it should keep.
     def lease(name, path: nil, require_existing: false, durability: nil, offload: false, lock_timeout: nil,
-              acquire_timeout: nil, maintenance: false, &block)
-      raise Litebackup.invalid_argument("lease needs a block") if block.nil?
+              timeout: nil, maintenance: false, &block)
+      raise ArgumentError, "lease needs a block" if block.nil?
 
       lease_settings = LeaseSettings.build(path: path, require_existing: require_existing, durability: durability,
-                                           offload: offload, lock_timeout: lock_timeout,
-                                           acquire_timeout: acquire_timeout, maintenance: maintenance)
+                                           offload: offload, lock_timeout: lock_timeout, timeout: timeout,
+                                           maintenance: maintenance)
       Thread.handle_interrupt(Object => :never) do
         entry = join(name)
         begin
           Thread.handle_interrupt(Object => :immediate) do
             entry.turn.synchronize do
               if entry.opened && !entry.leased
-                raise Litebackup.invalid_argument("#{name} is a backup rule's database in this pool; use use for it")
+                raise Internal.invalid_argument("#{name} is a backup rule's database in this pool; use use for it")
               end
 
               Thread.handle_interrupt(Object => :never) { prepare_lease(entry, lease_settings) }
@@ -281,15 +279,15 @@ module Litebackup
 
     # Ends the lease of a database once an active lease block returns: closes
     # the handle, then releases the write lock once the final version reaches
-    # the lease's durability. Raises LeaseCleanupError when closing or
+    # the lease's durability. Raises lease_cleanup_failed when closing or
     # releasing fails, and invalid_argument for a database the pool does not lease.
     def release(name)
       ensure_owner
       entry = @mutex.synchronize { @entries[name] }
-      raise Litebackup.invalid_argument("#{name} is not leased in this pool") if entry.nil?
+      raise Internal.invalid_argument("#{name} is not leased in this pool") if entry.nil?
 
       entry.turn.synchronize do
-        raise Litebackup.invalid_argument("#{name} is not leased in this pool") unless entry.leased
+        raise Internal.invalid_argument("#{name} is not leased in this pool") unless entry.leased
 
         release_lease(entry)
       end
@@ -298,7 +296,7 @@ module Litebackup
 
     # Refuses new calls, waits for every active use and lease block, then
     # releases every leased database and closes every open one. A failure
-    # raises alone, several as an ErrorGroup; a LeaseCleanupError names a
+    # raises alone, several as an ErrorGroup; a lease_cleanup_failed error's lease_cleanup names a
     # database that stays acquired. A second close returns at once.
     def close
       ensure_owner
@@ -316,7 +314,9 @@ module Litebackup
           if entry.leased
             begin
               release_lease(entry)
-            rescue LeaseCleanupError => e
+            rescue Error => e
+              raise unless e.code?(ErrorCode::LEASE_CLEANUP_FAILED)
+
               failures << e
             end
           elsif entry.opened
@@ -325,7 +325,7 @@ module Litebackup
           end
         end
       end
-      Litebackup.raise_together(failures, "closing the pool")
+      Internal.raise_together(failures, "closing the pool")
       nil
     end
 
@@ -358,13 +358,13 @@ module Litebackup
     def ensure_owner
       return if Process.pid == @owner_pid
 
-      raise Litebackup.invalid_argument(
+      raise Internal.invalid_argument(
         "this pool was made in process #{@owner_pid} and cannot be used after a fork; make a new pool in this process"
       )
     end
 
     def pool_closed
-      Error.new(ErrorCode::CLOSED, "the pool is closed")
+      Internal.closed_error("the pool is closed")
     end
 
     def monotonic
@@ -374,7 +374,7 @@ module Litebackup
     # Counts a call on the name's entry, creating it.
     def join(name)
       ensure_owner
-      raise Litebackup.invalid_argument("a pool call needs a database name") unless Wire.supplied?(name)
+      raise Internal.invalid_argument("a pool call needs a database name") unless Internal::Wire.supplied?(name)
 
       @mutex.synchronize do
         raise pool_closed if @closing
@@ -434,14 +434,14 @@ module Litebackup
     end
 
     def rule_lookup_needed?(status)
-      @settings.idle_close.nil? || status.journal_mode == Wire::JOURNAL_MODE_ROLLBACK
+      @settings.idle_close.nil? || status.journal_mode == Internal::Wire::JOURNAL_MODE_ROLLBACK
     end
 
     # Sets when a rule's database closes: after its idle close, and after
     # each use under a rule that offloads rollback-journal databases.
     def set_rule_closing(entry, status, rule)
       entry.idle_close = idle_close_seconds(rule)
-      entry.close_after_use = status.journal_mode == Wire::JOURNAL_MODE_ROLLBACK && !rule.nil? &&
+      entry.close_after_use = status.journal_mode == Internal::Wire::JOURNAL_MODE_ROLLBACK && !rule.nil? &&
                               rule.offload_rollback_journal == true
     end
 
@@ -453,7 +453,7 @@ module Litebackup
 
     def idle_close_seconds(rule)
       return @settings.idle_close unless @settings.idle_close.nil?
-      return Pool.offload_idle_close_seconds if !rule.nil? && rule.maximum_local_databases.to_i.positive?
+      return Internal::Timing.offload_idle_close_seconds if !rule.nil? && rule.maximum_local_databases.to_i.positive?
 
       nil
     end
@@ -481,15 +481,15 @@ module Litebackup
 
     def acquired_path(acquired, lease_settings, name)
       unless acquired.database.acquired
-        raise Litebackup.invalid_argument("#{name} is a backup rule's database on this machine; use use for it")
+        raise Internal.invalid_argument("#{name} is a backup rule's database on this machine; use use for it")
       end
       return acquired.database.path unless acquired.database.path.to_s.empty?
 
-      Wire.supplied?(lease_settings.path) ? Wire.absolute_path(lease_settings.path) : ""
+      Internal::Wire.supplied?(lease_settings.path) ? Internal::Wire.absolute_path(lease_settings.path) : ""
     end
 
     def rule_database?(status)
-      status.role == Wire::ROLE_ORIGIN && !status.acquired && !status.failover && Wire.supplied?(status.backup_rule_id)
+      status.origin? && !status.acquired && !status.failover && Internal::Wire.supplied?(status.backup_rule_id)
     end
 
     # Closes a database its rule offloads while nothing has it open, once no use block is active.
@@ -519,12 +519,14 @@ module Litebackup
       2.times do |attempt|
         status = @client.databases.get(entry.name)
         unless rule_database?(status)
-          raise Litebackup.invalid_argument(
+          raise Internal.invalid_argument(
             "#{entry.name} is not a backup rule's database on this machine; " \
             "use lease for a database that moves between machines"
           )
         end
-        @client.databases.acquire(entry.name) if [Wire::STATE_OFFLOADED, Wire::STATE_OFFLOADING].include?(status.state)
+        if [DatabaseState::OFFLOADED, DatabaseState::OFFLOADING].include?(status.state)
+          @client.databases.acquire(entry.name)
+        end
         begin
           handle = @adapter.open(status.path)
         rescue StandardError
@@ -546,7 +548,7 @@ module Litebackup
       rule = @mutex.synchronize { @rules[rule_id] }
       return rule unless rule.nil?
 
-      listed = @client.rules.list
+      listed = @client.backups.list.to_a
       @mutex.synchronize do
         listed.each { |listed_rule| @rules[listed_rule.id] = listed_rule }
         @rules[rule_id]
@@ -558,14 +560,14 @@ module Litebackup
       status = begin
         @client.databases.get(entry.name)
       rescue Error => e
-        raise unless e.code == ErrorCode::NOT_FOUND
+        raise unless e.code?(ErrorCode::NOT_FOUND)
 
         nil
       end
-      return unless status.nil? || !status.acquired || status.state == Wire::STATE_CONFLICTED
+      return unless status.nil? || !status.acquired || status.state == DatabaseState::CONFLICTED
 
       drop_lost_lease(entry)
-      raise Error.new(
+      raise Internal.error(
         ErrorCode::LOCK_LOST,
         "this machine no longer has the write lock of #{entry.name}, so the pool dropped its lease; " \
         "the next lease acquires it again"
@@ -585,14 +587,14 @@ module Litebackup
 
     # Acquires the write lock and opens the database; one that does not open is released again at once.
     def acquire_lease(entry, lease_settings)
-      if Wire.supplied?(lease_settings.path) && !lease_settings.require_existing
-        Pool.create_empty_file(lease_settings.path)
+      if Internal::Wire.supplied?(lease_settings.path) && !lease_settings.require_existing
+        create_empty_file(lease_settings.path)
       end
       acquired = @client.databases.acquire(
         entry.name,
         path: lease_settings.path, maintenance: lease_settings.maintenance,
-        machine_label: @settings.machine_label, timeout: lease_settings.acquire_timeout,
-        lock_timeout: lease_settings.lock_timeout, existing: lease_settings.require_existing
+        machine_label: @settings.machine_label, timeout: lease_settings.timeout,
+        lock_timeout: lease_settings.lock_timeout, require_existing: lease_settings.require_existing
       )
       path = acquired_path(acquired, lease_settings, entry.name)
       begin
@@ -604,8 +606,10 @@ module Litebackup
         entry.last_call_failed = true
         begin
           release_lease(entry)
-        rescue LeaseCleanupError => release_error
-          Litebackup.raise_together([e, release_error], "leasing #{entry.name}")
+        rescue Error => release_error
+          raise unless release_error.code?(ErrorCode::LEASE_CLEANUP_FAILED)
+
+          Internal.raise_together([e, release_error], "leasing #{entry.name}")
         end
         raise
       end
@@ -615,16 +619,9 @@ module Litebackup
       entry.leased = true
     end
 
-    # Syncs now and returns once the server, or the bucket with cloud, has the version the sync reached.
+    # Syncs now and returns once the server, or the bucket with durability bucket, has the version the sync reached.
     def wait_durable(name, durability)
-      status = @client.databases.sync(name)
-      return unless durability == Durability::CLOUD
-
-      target = status.synced_server.version
-      while status.synced_cloud.version < target
-        sleep(CLOUD_DURABILITY_POLL_SECONDS)
-        status = @client.databases.get(name)
-      end
+      @client.databases.sync(name, durability: durability)
     end
 
     # Closes the handle and releases the lock within one cleanup timeout; the
@@ -664,7 +661,7 @@ module Litebackup
         begin
           @adapter.close(entry.handle)
         rescue StandardError => e
-          Litebackup.report_warning("closing #{entry.name} after its write lock was lost failed: #{e.message}")
+          Internal.report_warning("closing #{entry.name} after its write lock was lost failed: #{e.message}")
         end
         entry.handle = nil
         entry.opened = false
@@ -672,32 +669,35 @@ module Litebackup
       entry.leased = false
     end
 
+    def lease_cleanup_error(lease_cleanup, message)
+      Error.new(code: ErrorCode::LEASE_CLEANUP_FAILED, message: message, lease_cleanup: lease_cleanup)
+    end
+
     def close_failed(entry, error)
-      LeaseCleanupError.new(
-        LeaseCleanupStep::CLOSE, entry.name,
-        "closing #{entry.name} failed, so it was not released and stays acquired by this machine: #{error.message}. " \
-        "Close every connection to #{entry.path}, then call pool.release(#{entry.name.inspect}) again",
-        { "step" => LeaseCleanupStep::CLOSE, "name" => entry.name, "path" => entry.path, "acquired" => true }
+      lease_cleanup_error(
+        LeaseCleanup.new(step: LeaseCleanupStep::CLOSE, name: entry.name, path: entry.path, acquired: true),
+        "closing #{entry.name} failed, so it was not released and stays acquired by this machine: " \
+        "#{error.message}. Close every connection to #{entry.path}, then call " \
+        "pool.release(#{entry.name.inspect}) again"
       )
     end
 
     def release_failed(entry, durability, error)
-      LeaseCleanupError.new(
-        LeaseCleanupStep::RELEASE, entry.name,
-        "releasing #{entry.name} failed: #{error.message}. Its file at #{entry.path} is intact and this machine " \
-        "might still have its write lock; call pool.release(#{entry.name.inspect}) again",
-        { "step" => LeaseCleanupStep::RELEASE, "name" => entry.name, "path" => entry.path, "durability" => durability }
+      lease_cleanup_error(
+        LeaseCleanup.new(step: LeaseCleanupStep::RELEASE, name: entry.name, path: entry.path,
+                         durability: durability),
+        "releasing #{entry.name} failed: #{error.message}. Its file at #{entry.path} is intact and " \
+        "this machine might still have its write lock; call pool.release(#{entry.name.inspect}) again"
       )
     end
 
     def use_close_failed(entry, error)
-      failure = LeaseCleanupError.new(
-        LeaseCleanupStep::CLOSE, entry.name,
-        "closing #{entry.name} after its last use failed, so it stays open and its rule does not offload it: " \
-        "#{error.message}. The pool tries again at its next idle check",
-        { "step" => LeaseCleanupStep::CLOSE, "name" => entry.name, "path" => entry.path, "acquired" => false }
+      failure = lease_cleanup_error(
+        LeaseCleanup.new(step: LeaseCleanupStep::CLOSE, name: entry.name, path: entry.path, acquired: false),
+        "closing #{entry.name} after its last use failed, so it stays open and its rule does " \
+        "not offload it: #{error.message}. The pool tries again at its next idle check"
       )
-      Pool.with_cause(failure, error)
+      Internal.with_cause(failure, error)
     end
 
     # Closes rule databases past their idle close and releases leases past
@@ -705,7 +705,7 @@ module Litebackup
     def close_idle_databases
       loop do
         stopped = @mutex.synchronize do
-          @stop_signal.wait(@mutex, Pool.check_seconds) unless @stopped
+          @stop_signal.wait(@mutex, Internal::Timing.pool_check_seconds) unless @stopped
           @stopped
         end
         break if stopped
@@ -727,7 +727,9 @@ module Litebackup
         when IDLE_RELEASE_STEP
           begin
             release_lease(entry)
-          rescue LeaseCleanupError => e
+          rescue Error => e
+            raise unless e.code?(ErrorCode::LEASE_CLEANUP_FAILED)
+
             return e
           end
         when IDLE_CLOSE_STEP
@@ -735,7 +737,7 @@ module Litebackup
             @adapter.close(entry.handle)
           rescue StandardError => e
             # The entry keeps its handle, so the next check and close try again.
-            Litebackup.report_warning("closing the idle database #{entry.name} failed: #{e.message}")
+            Internal.report_warning("closing the idle database #{entry.name} failed: #{e.message}")
             return nil
           end
           entry.handle = nil
@@ -754,38 +756,29 @@ module Litebackup
     def report_release_error(error)
       callback = @settings.on_release_error
       if callback.nil?
-        Litebackup.report_warning("the pool could not release #{error.name}: #{error.message}")
+        Internal.report_warning("the pool could not release #{error.lease_cleanup.name}: #{error.message}")
         return
       end
       Thread.new { callback.call(error) }.name = "litebackup-pool-release-error"
     end
 
-    class << self
-      # Creates an empty file and its directory unless something is already
-      # there. The daemon treats an empty file as no copy: a new database when
-      # the server has none, replaced by the server's head otherwise.
-      def create_empty_file(path)
-        file = Wire.absolute_path(path)
-        begin
-          # A file where the directory should be fails here too.
-          FileUtils.mkdir_p(File.dirname(file))
-        rescue SystemCallError => e
-          raise Litebackup.invalid_argument("creating #{file} failed: #{e.message}")
-        end
-        begin
-          File.open(file, File::CREAT | File::EXCL | File::WRONLY, 0o644, &:close)
-        rescue Errno::EEXIST
-          nil
-        rescue SystemCallError => e
-          raise Litebackup.invalid_argument("creating #{file} failed: #{e.message}")
-        end
+    # Creates an empty file and its directory unless something is already
+    # there. The daemon treats an empty file as no copy: a new database when
+    # the server has none, replaced by the server's head otherwise.
+    def create_empty_file(path)
+      file = Internal::Wire.absolute_path(path)
+      begin
+        # A file where the directory should be fails here too.
+        FileUtils.mkdir_p(File.dirname(file))
+      rescue SystemCallError => e
+        raise Internal.invalid_argument("creating #{file} failed: #{e.message}")
       end
-
-      # The error with cause set, as raise sets it, for an error that is reported rather than raised.
-      def with_cause(error, cause)
-        raise error, cause: cause
-      rescue LeaseCleanupError => e
-        e
+      begin
+        File.open(file, File::CREAT | File::EXCL | File::WRONLY, 0o644, &:close)
+      rescue Errno::EEXIST
+        nil
+      rescue SystemCallError => e
+        raise Internal.invalid_argument("creating #{file} failed: #{e.message}")
       end
     end
   end

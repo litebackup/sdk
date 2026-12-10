@@ -8,20 +8,23 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/litebackup/sdk/v2/litebackup/internal/session"
 )
 
-// TestDefaultEndsWithItsContext holds the first caller's real handshake open
-// until the second caller returns on cancellation, without releasing the first.
-func TestDefaultEndsWithItsContext(t *testing.T) {
+// TestDaemonCheckEndsWithItsContext checks that Default returns without
+// asking the daemon, then holds the first call's real handshake open until a
+// second call returns on its own cancellation, without releasing the first.
+func TestDaemonCheckEndsWithItsContext(t *testing.T) {
 	directory := shortDirectory(t)
 	t.Setenv("HOME", directory)
 	t.Setenv("XDG_RUNTIME_DIR", directory)
 	t.Setenv(SessionEnvironment, "stalled")
 	t.Setenv(APIKeyEnvironment, "")
-	previousConfiguration := SystemConfigurationPath
-	SystemConfigurationPath = filepath.Join(directory, "client.json")
-	t.Cleanup(func() { SystemConfigurationPath = previousConfiguration })
-	_, socket, err := SessionSocket("")
+	previousConfiguration := session.SystemConfigurationPath
+	session.SystemConfigurationPath = filepath.Join(directory, "client.json")
+	t.Cleanup(func() { session.SystemConfigurationPath = previousConfiguration })
+	_, socket, err := session.Socket("")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -53,18 +56,27 @@ func TestDefaultEndsWithItsContext(t *testing.T) {
 
 	defaultClient.mutex.Lock()
 	previous := defaultClient.client
-	pending := defaultClient.connecting
 	defaultClient.client = nil
-	defaultClient.connecting = nil
 	defaultClient.mutex.Unlock()
+	t.Cleanup(func() {
+		defaultClient.mutex.Lock()
+		defaultClient.client = previous
+		defaultClient.mutex.Unlock()
+	})
+	client, err := Default(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-connecting:
+		t.Fatal("Default asked the daemon before any call")
+	default:
+	}
 	first, cancelFirst := context.WithCancel(t.Context())
 	firstDone := make(chan error, 1)
 	var secondDone chan struct{}
 	go func() {
-		client, err := Default(first)
-		if client != nil {
-			_ = client.Close()
-		}
+		_, err := client.Session.Summary(first)
 		firstDone <- err
 	}()
 	defer func() {
@@ -74,18 +86,15 @@ func TestDefaultEndsWithItsContext(t *testing.T) {
 		if secondDone != nil {
 			<-secondDone
 		}
-		defaultClient.mutex.Lock()
-		defaultClient.client = previous
-		defaultClient.connecting = pending
-		defaultClient.mutex.Unlock()
+		_ = client.Close()
 	}()
 	select {
 	case <-connecting:
 	case err := <-firstDone:
 		firstDone <- err
-		t.Fatalf("first Default returned %v before reaching the handshake", err)
+		t.Fatalf("the first call returned %v before reaching the handshake", err)
 	case <-time.After(5 * time.Second):
-		t.Fatal("first Default did not reach the handshake")
+		t.Fatal("the first call did not reach the handshake")
 	}
 
 	second, cancelSecond := context.WithCancel(t.Context())
@@ -93,7 +102,7 @@ func TestDefaultEndsWithItsContext(t *testing.T) {
 	secondDone = make(chan struct{})
 	var secondError error
 	go func() {
-		_, secondError = Default(second)
+		_, secondError = client.Session.Summary(second)
 		close(secondDone)
 	}()
 	cancelSecond()
@@ -102,9 +111,9 @@ func TestDefaultEndsWithItsContext(t *testing.T) {
 	select {
 	case <-secondDone:
 		if !IsCode(secondError, CodeCancelled) {
-			t.Fatalf("second Default error = %v, want cancelled", secondError)
+			t.Fatalf("second call error = %v, want cancelled", secondError)
 		}
 	case <-time.After(5 * time.Second):
-		t.Fatal("second Default waited for the first caller instead of its cancellation")
+		t.Fatal("the second call waited for the first instead of its cancellation")
 	}
 }

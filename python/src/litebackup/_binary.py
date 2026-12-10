@@ -7,7 +7,8 @@ import shutil
 from collections.abc import Mapping
 from importlib import resources
 
-from .errors import ErrorCode, LitebackupError
+from .enums import ErrorCode
+from .errors import LitebackupError
 
 BINARY_PATH_ENVIRONMENT = "LITEBACKUP_PATH"
 

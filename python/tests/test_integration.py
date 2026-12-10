@@ -17,7 +17,16 @@ from pathlib import Path
 
 import pytest
 
-from litebackup import AsyncLitebackup, ErrorCode, LeaseCleanupError, Litebackup, LitebackupError
+from litebackup import (
+    AsyncLitebackup,
+    Durability,
+    ErrorCode,
+    LeaseCleanup,
+    LeaseCleanupStep,
+    Litebackup,
+    LitebackupError,
+    ReadinessReason,
+)
 from litebackup.integrations import aiosqlite as aiosqlite_support
 from litebackup.integrations import sqlite3 as sqlite3_support
 
@@ -69,7 +78,7 @@ class DevelopmentServer:
         self.log = open(os.path.join(self.directory, "server.log"), "w")  # noqa: SIM115
         self.process = subprocess.Popen(
             [self.binary, "server", "run", "--development", "--data-directory", self.data, "--listen-address", self.address,
-             "--archive-delay", "1s", "--backup-latency", "100ms", "--session-lease", "3s", "--session-heartbeat", "1s",
+             "--archive-delay", "1s", "--backup-latency", "100ms", "--lease-duration", "3s", "--lease-renewal-interval", "1s",
              "--health-address", "127.0.0.1:0"],
             stdout=self.log, stderr=self.log, env=self.environment,
         )  # fmt: skip
@@ -81,19 +90,19 @@ class DevelopmentServer:
             except subprocess.CalledProcessError:
                 assert time.monotonic() < deadline, "the server never answered"
                 time.sleep(0.1)
+        bucket_directory = os.path.join(self.directory, "bucket")
+        os.mkdir(bucket_directory)
         self.admin(
             "bucket",
             "create",
             "--provider",
-            "s3",
-            "--endpoint",
-            "file://" + os.path.join(self.directory, "bucket"),
-            "--bucket",
-            "bucket",
+            "local",
+            "--bucket-directory",
+            bucket_directory,
             "--name",
             "local",
         )
-        self.admin("setup", "complete", "key_backup")
+        self.admin("setup", "complete", "recovery_key_backup")
         self.admin("setup", "complete", "backups")
 
     def admin(self, *arguments: str) -> str:
@@ -167,10 +176,11 @@ def test_backup_restore_and_idempotent_registration(server: DevelopmentServer) -
         assert litebackup.backups.start(path).id == rule.id
         with pytest.raises(LitebackupError) as denied:
             litebackup.backups.start(path, maximum_local_databases=4)
-        assert denied.value.code == ErrorCode.RULE_EXISTS and denied.value.attributes["rule"]["id"] == rule.id
+        assert denied.value.is_code(ErrorCode.RULE_EXISTS)
+        assert denied.value.rule is not None and denied.value.rule.id == rule.id
         status = litebackup.databases.sync(rule.name)
         assert status.synced_server.version > 0
-        versions = litebackup.databases.versions(rule.name)
+        versions = list(litebackup.databases.versions(rule.name))
         assert versions and versions[-1].version == status.synced_server.version
         restored = server.path("restored", "main.sqlite")
         litebackup.databases.restore(rule.name, path=restored, version=versions[-1].version)
@@ -178,7 +188,23 @@ def test_backup_restore_and_idempotent_registration(server: DevelopmentServer) -
         with pytest.raises(LitebackupError) as existing:
             litebackup.databases.restore(rule.name, path=restored)
         assert existing.value.code == ErrorCode.FILE_EXISTS and rows(restored) == 2
+        # A backup is no failover: the daemon answers not_origin, and an untracked name raises not_found.
+        readiness = litebackup.databases.writer_ready(rule.name, timeout=5)
+        assert not readiness and readiness.reason == ReadinessReason.NOT_ORIGIN and readiness.error is None
+        with pytest.raises(LitebackupError) as untracked:
+            litebackup.databases.writer_ready("never/tracked.sqlite", timeout=5)
+        assert untracked.value.is_code(ErrorCode.NOT_FOUND)
     connection.close()
+
+
+def test_writer_ready_never_starts_the_daemon(server: DevelopmentServer) -> None:
+    """A session whose daemon is not running answers unavailable, and the session's socket never appears."""
+    session, token = server.session("idle")
+    with Litebackup(session=session, api_key=token, environment=server.environment) as litebackup:
+        readiness = litebackup.databases.writer_ready("main.sqlite", timeout=2)
+        assert readiness.reason == ReadinessReason.UNAVAILABLE
+        assert readiness.error is not None and readiness.error.is_code(ErrorCode.CONNECTION_FAILED)
+        assert not os.path.exists(litebackup.socket_path)
 
 
 def test_cross_language_handoff(server: DevelopmentServer) -> None:
@@ -195,7 +221,7 @@ def test_cross_language_handoff(server: DevelopmentServer) -> None:
     with (
         Litebackup(session=python_session, api_key=python_token, environment=server.environment) as litebackup,
         litebackup.databases.pool(adapter=sqlite3_support.adapter()) as pool,
-        pool.lease(name, path=python_path, durability="cloud", offload=True) as db,
+        pool.lease(name, path=python_path, durability=Durability.BUCKET, offload=True) as db,
     ):
         db.execute("CREATE TABLE steps (body TEXT)")
         db.executemany("INSERT INTO steps VALUES (?)", [(f"python {index}",) for index in range(3)])
@@ -203,7 +229,7 @@ def test_cross_language_handoff(server: DevelopmentServer) -> None:
         db.execute("INSERT INTO steps VALUES ('never committed')")
     with Litebackup(session=python_session, environment=server.environment) as litebackup:
         status = litebackup.databases.get(name)
-        assert status.state == "offloaded" and status.synced_cloud.version == status.synced_server.version > 0
+        assert status.state == "offloaded" and status.synced_bucket.version == status.synced_server.version > 0
 
     distribution = SDK_ROOT / "typescript" / "dist"
     assert (distribution / "src" / "index.js").exists(), "build the TypeScript SDK first: cd typescript && npm run build"
@@ -282,7 +308,7 @@ async def test_async_cancelled_lease_is_released_on_close(server: DevelopmentSer
         pool = litebackup.databases.pool(adapter=aiosqlite_support.adapter())
 
         async def agent() -> None:
-            async with pool.lease("agents/7.sqlite", path=path, durability="server") as db:
+            async with pool.lease("agents/7.sqlite", path=path, durability=Durability.SERVER) as db:
                 await db.execute("CREATE TABLE steps (body TEXT)")
                 await db.commit()
                 await db.execute("INSERT INTO steps VALUES ('uncommitted')")
@@ -317,17 +343,17 @@ def test_close_failure_leaves_the_database_acquired(server: DevelopmentServer) -
 
     with Litebackup(session=session, api_key=token, environment=server.environment) as litebackup:
         pool = litebackup.databases.pool(adapter=LeakyAdapter())
-        with pool.lease("agents/9.sqlite", path=path, durability="server") as db:
+        with pool.lease("agents/9.sqlite", path=path, durability=Durability.SERVER) as db:
             db.execute("CREATE TABLE steps (body TEXT)")
             db.commit()
             leaked = db
-        with pytest.raises(LeaseCleanupError) as raised:
+        with pytest.raises(LitebackupError) as raised:
             pool.close()
-        assert raised.value.code == ErrorCode.LEASE_CLEANUP_FAILED and raised.value.step == "close"
-        assert raised.value.attributes == {"step": "close", "name": "agents/9.sqlite", "path": path, "acquired": True}
+        assert raised.value.is_code(ErrorCode.LEASE_CLEANUP_FAILED)
+        assert raised.value.lease_cleanup == LeaseCleanup(step=LeaseCleanupStep.CLOSE, name="agents/9.sqlite", path=path, acquired=True)
         assert litebackup.databases.writer("agents/9.sqlite").this_machine
         leaked.close()
-        litebackup.databases.release("agents/9.sqlite", durability="server")
+        litebackup.databases.release("agents/9.sqlite", durability=Durability.SERVER)
         assert not litebackup.databases.writer("agents/9.sqlite").this_machine
 
 

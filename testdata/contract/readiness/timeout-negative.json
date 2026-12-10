@@ -1,0 +1,18 @@
+{
+  "description": "A negative timeout raises invalid_argument without a request.",
+  "operation": "databases.writer_ready",
+  "args": {
+    "name": "main.sqlite",
+    "timeout": "-1s"
+  },
+  "request": null,
+  "response": null,
+  "expect": {
+    "raises": {
+      "code": "invalid_argument"
+    }
+  },
+  "skip": {
+    "rust": "Rust's std::time::Duration cannot be negative, so the type rules out what the SDK would refuse"
+  }
+}

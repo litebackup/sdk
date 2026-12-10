@@ -1,0 +1,175 @@
+{
+  "description": "2.0 results are values, not wire shapes (sdk-api.md, Results and Closed sets). Each case decodes body as model and checks the expected fields under their wire-neutral snake_case names. A duration is a string such as \"9420ms\" in the runner's duration type; null is the language's none. An enum value {\"wire\": v, \"unknown\": true} is one this SDK does not know: Go, TypeScript, Ruby, and Rust keep v, and Python and PHP read UNKNOWN.",
+  "cases": [
+    {
+      "model": "Writer",
+      "body": {
+        "name": "main.sqlite",
+        "active": true,
+        "this_machine": true,
+        "writer_machine_label": "web-1",
+        "lock_acquired": "2026-11-15T09:30:00Z",
+        "lease_expires": "2026-11-15T09:30:15Z",
+        "lease_remaining_millis": 9420,
+        "lapsed": false
+      },
+      "expect": {
+        "lease_remaining": "9420ms",
+        "lease_expires": "2026-11-15T09:30:15Z",
+        "writer_machine_label": "web-1"
+      }
+    },
+    {
+      "model": "Writer",
+      "body": {
+        "name": "main.sqlite",
+        "active": false,
+        "this_machine": false,
+        "writer_machine_label": "",
+        "lock_acquired": null,
+        "lease_expires": null,
+        "lease_remaining_millis": null,
+        "lapsed": false
+      },
+      "expect": {
+        "lease_remaining": null,
+        "lease_expires": null,
+        "writer_machine_label": null
+      }
+    },
+    {
+      "model": "DatabaseStatus",
+      "body": {
+        "name": "",
+        "path": "",
+        "role": "origin",
+        "state": "synced",
+        "acquired": false,
+        "failover": true,
+        "backup_rule_id": null,
+        "local_changed": false,
+        "synced_server": {
+          "version": 0,
+          "state_digest": "0000000000000000",
+          "time": null
+        },
+        "synced_bucket": {
+          "version": 0,
+          "archived": null
+        },
+        "journal_mode": "",
+        "page_count": 0,
+        "sync_count": 0,
+        "hint_misses": 0,
+        "full_scan_reason": null,
+        "writer_machine_label": null,
+        "error": null,
+        "failed": null,
+        "syncing": null,
+        "retrying": null,
+        "synced": null,
+        "pending": null,
+        "released": null,
+        "offloaded": null,
+        "next_retry": null,
+        "machine_label": null,
+        "offload_durability": null,
+        "full_scans": null
+      },
+      "expect": {
+        "role": "origin",
+        "state": "synced",
+        "draining": false,
+        "maintenance": false,
+        "offload_on_release": false
+      }
+    },
+    {
+      "model": "DatabaseStatus",
+      "body": {
+        "name": "",
+        "path": "",
+        "role": "witness",
+        "state": "frozen",
+        "acquired": false,
+        "failover": false,
+        "backup_rule_id": null,
+        "local_changed": false,
+        "synced_server": {
+          "version": 0,
+          "state_digest": "0000000000000000",
+          "time": null
+        },
+        "synced_bucket": {
+          "version": 0,
+          "archived": null
+        },
+        "journal_mode": "",
+        "page_count": 0,
+        "sync_count": 0,
+        "hint_misses": 0,
+        "full_scan_reason": null,
+        "writer_machine_label": null,
+        "error": null,
+        "failed": null,
+        "syncing": null,
+        "retrying": null,
+        "synced": null,
+        "pending": null,
+        "released": null,
+        "offloaded": null,
+        "next_retry": null,
+        "draining": null,
+        "machine_label": null,
+        "maintenance": null,
+        "offload_on_release": null,
+        "offload_durability": null,
+        "full_scans": null
+      },
+      "expect": {
+        "role": {
+          "wire": "witness",
+          "unknown": true
+        },
+        "state": {
+          "wire": "frozen",
+          "unknown": true
+        }
+      }
+    },
+    {
+      "model": "Event",
+      "body": {
+        "id": 7,
+        "time": "2026-11-15T09:30:00Z",
+        "type": "compacted",
+        "message": "",
+        "name": "main.sqlite",
+        "role": "origin",
+        "path": null
+      },
+      "expect": {
+        "type": {
+          "wire": "compacted",
+          "unknown": true
+        },
+        "role": "origin",
+        "time": "2026-11-15T09:30:00Z"
+      }
+    },
+    {
+      "model": "WriterReadiness",
+      "body": {
+        "name": "main.sqlite",
+        "ready": false,
+        "reason": "not_synced",
+        "lease_remaining_millis": 9420
+      },
+      "expect": {
+        "ready": false,
+        "reason": "not_synced",
+        "lease_remaining": "9420ms"
+      }
+    }
+  ]
+}

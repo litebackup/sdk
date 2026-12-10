@@ -15,7 +15,7 @@ import (
 
 	_ "modernc.org/sqlite"
 
-	"github.com/litebackup/sdk/litebackup"
+	"github.com/litebackup/sdk/v2/litebackup"
 )
 
 func main() {

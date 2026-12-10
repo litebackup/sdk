@@ -93,7 +93,7 @@ module GemBuild
     JSON.parse(File.read(PLATFORMS))["platforms"].map do |platform|
       file = begin
         release.file(platform["release_file"])
-      rescue Litebackup::Release::NotListed => e
+      rescue Litebackup::Internal::Release::NotListed => e
         raise BuildError, e.message
       end
       source = File.join(release_directory, file.filename)
@@ -139,10 +139,10 @@ module GemBuild
   # Verifies the release, then builds the plain gem and every platform gem
   # into output; returns their paths.
   def build_gems(release_directory:, metadata:, version:, package_version:, output:,
-                 keys: Litebackup::Release::RELEASE_KEYS)
+                 keys: Litebackup::Internal::Release::RELEASE_KEYS)
     release = begin
-      Litebackup::Release.find_release(File.read(metadata), version: version, keys: keys)
-    rescue Litebackup::Release::SignatureError, Litebackup::Release::NotListed => e
+      Litebackup::Internal::Release.find_release(File.read(metadata), version: version, keys: keys)
+    rescue Litebackup::Internal::Release::SignatureError, Litebackup::Internal::Release::NotListed => e
       raise BuildError, "the metadata does not hold a verified release #{version}: #{e.message}"
     end
     binaries = verified_binaries(release, release_directory, version)

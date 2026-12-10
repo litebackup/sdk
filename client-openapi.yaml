@@ -1,33 +1,36 @@
 openapi: 3.0.3
 info:
   title: Litebackup socket API
-  version: 1.22.0
-  description: The Litebackup client's unix-socket API for SDKs and the litebackup CLI. Every call carries Litebackup-SDK-Version; responses carry Litebackup-Client-Version and Litebackup-Minimum-SDK-Version, and an SDK older than the minimum is denied with 426 sdk_unsupported.
+  version: 2.0.0
+  description: The Litebackup client's unix-socket API for SDKs and the litebackup CLI. Every call carries Litebackup-SDK-Version; responses carry Litebackup-Client-Version and Litebackup-Minimum-SDK-Version, and an SDK older than the minimum is denied with 426 sdk_unsupported. A query parameter or body field a route does not define is 400 invalid_argument naming it in field.
 paths:
-  /v1/status/show:
+  /v1/status/get:
     get:
-      operationId: showStatus
-      description: Session, server, and a page of databases on this machine with its role and state.
+      operationId: getStatus
+      description: Session, server, and a page of databases on this machine in name order, with each one's role and state.
       parameters:
         - name: Litebackup-SDK-Version
           in: header
           required: true
-          description: the calling SDK's or command's version, optionally after its name, as in typescript/1.1.0; without it the call is denied with 400 invalid_argument, and older than Litebackup-Minimum-SDK-Version with 426 sdk_unsupported
+          description: the calling SDK's or command's version, optionally after its name, as in typescript/2.0.0; without it the call is denied with 400 invalid_argument, and older than Litebackup-Minimum-SDK-Version with 426 sdk_unsupported
           schema:
             type: string
           x-go-name: SDKVersion
         - in: query
-          name: after
+          name: cursor
+          required: false
           schema:
             type: string
-          description: Return names after this cursor in binary sort order.
+          description: The next_cursor of the previous page; without it the first page, which also carries unreadable_paths. The cursor is opaque; pass it back unchanged. A malformed one is denied with 400 invalid_argument naming cursor. A cursor marks a position in the list and grants nothing, and the page holds only what the caller may read.
         - in: query
           name: limit
+          required: false
           schema:
             type: integer
             minimum: 1
             maximum: 1000
             default: 100
+          description: The most databases the page holds; any other value is denied with 400 invalid_argument naming limit.
         - in: query
           name: include_full_scans
           schema:
@@ -87,7 +90,7 @@ paths:
         - name: Litebackup-SDK-Version
           in: header
           required: true
-          description: the calling SDK's or command's version, optionally after its name, as in typescript/1.1.0; without it the call is denied with 400 invalid_argument, and older than Litebackup-Minimum-SDK-Version with 426 sdk_unsupported
+          description: the calling SDK's or command's version, optionally after its name, as in typescript/2.0.0; without it the call is denied with 400 invalid_argument, and older than Litebackup-Minimum-SDK-Version with 426 sdk_unsupported
           schema:
             type: string
           x-go-name: SDKVersion
@@ -96,7 +99,7 @@ paths:
           required: false
           schema:
             type: string
-          description: The next_cursor of the previous page; without it the first page. A cursor no page of this list returned is denied with 400 invalid_argument naming cursor.
+          description: The next_cursor of the previous page; without it the first page. The cursor is opaque; pass it back unchanged. A malformed one is denied with 400 invalid_argument naming cursor. A cursor marks a position in the list and grants nothing, and the page holds only what the caller may read.
         - in: query
           name: limit
           required: false
@@ -151,9 +154,9 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
-  /v1/databases/status:
+  /v1/databases/get:
     get:
-      operationId: showDatabaseStatus
+      operationId: getDatabaseStatus
       description: 'One database: its role, state, and the versions the server and the bucket hold.'
       responses:
         '200':
@@ -204,7 +207,7 @@ paths:
         - name: Litebackup-SDK-Version
           in: header
           required: true
-          description: the calling SDK's or command's version, optionally after its name, as in typescript/1.1.0; without it the call is denied with 400 invalid_argument, and older than Litebackup-Minimum-SDK-Version with 426 sdk_unsupported
+          description: the calling SDK's or command's version, optionally after its name, as in typescript/2.0.0; without it the call is denied with 400 invalid_argument, and older than Litebackup-Minimum-SDK-Version with 426 sdk_unsupported
           schema:
             type: string
           x-go-name: SDKVersion
@@ -213,10 +216,10 @@ paths:
           required: true
           schema:
             type: string
-  /v1/databases/versions:
+  /v1/databases/list-versions:
     get:
       operationId: listVersions
-      description: The versions of a database the server can restore, oldest first, from server history and kept bucket objects.
+      description: A page of the versions of a database the server can restore, oldest first, from server history and kept bucket objects.
       responses:
         '200':
           description: success
@@ -277,7 +280,7 @@ paths:
         - name: Litebackup-SDK-Version
           in: header
           required: true
-          description: the calling SDK's or command's version, optionally after its name, as in typescript/1.1.0; without it the call is denied with 400 invalid_argument, and older than Litebackup-Minimum-SDK-Version with 426 sdk_unsupported
+          description: the calling SDK's or command's version, optionally after its name, as in typescript/2.0.0; without it the call is denied with 400 invalid_argument, and older than Litebackup-Minimum-SDK-Version with 426 sdk_unsupported
           schema:
             type: string
           x-go-name: SDKVersion
@@ -286,18 +289,21 @@ paths:
           required: true
           schema:
             type: string
-        - name: after
+        - name: cursor
           in: query
           required: false
           schema:
-            type: integer
-            format: int64
-          description: last version of the previous page
+            type: string
+          description: The next_cursor of the previous page; without it the first page. The cursor is the server's, opaque, and passed back unchanged. One that is malformed, or that lists another database (one deleted and replaced under the same name), is denied with 400 invalid_argument naming cursor. A cursor grants nothing beyond the key the daemon uses.
         - name: limit
           in: query
           required: false
           schema:
             type: integer
+            minimum: 1
+            maximum: 1000
+            default: 100
+          description: The most versions the page holds; any other value is denied with 400 invalid_argument naming limit.
   /v1/databases/restore:
     post:
       operationId: restoreDatabase
@@ -390,7 +396,7 @@ paths:
         - name: Litebackup-SDK-Version
           in: header
           required: true
-          description: the calling SDK's or command's version, optionally after its name, as in typescript/1.1.0; without it the call is denied with 400 invalid_argument, and older than Litebackup-Minimum-SDK-Version with 426 sdk_unsupported
+          description: the calling SDK's or command's version, optionally after its name, as in typescript/2.0.0; without it the call is denied with 400 invalid_argument, and older than Litebackup-Minimum-SDK-Version with 426 sdk_unsupported
           schema:
             type: string
           x-go-name: SDKVersion
@@ -497,7 +503,7 @@ paths:
         - name: Litebackup-SDK-Version
           in: header
           required: true
-          description: the calling SDK's or command's version, optionally after its name, as in typescript/1.1.0; without it the call is denied with 400 invalid_argument, and older than Litebackup-Minimum-SDK-Version with 426 sdk_unsupported
+          description: the calling SDK's or command's version, optionally after its name, as in typescript/2.0.0; without it the call is denied with 400 invalid_argument, and older than Litebackup-Minimum-SDK-Version with 426 sdk_unsupported
           schema:
             type: string
           x-go-name: SDKVersion
@@ -604,7 +610,7 @@ paths:
         - name: Litebackup-SDK-Version
           in: header
           required: true
-          description: the calling SDK's or command's version, optionally after its name, as in typescript/1.1.0; without it the call is denied with 400 invalid_argument, and older than Litebackup-Minimum-SDK-Version with 426 sdk_unsupported
+          description: the calling SDK's or command's version, optionally after its name, as in typescript/2.0.0; without it the call is denied with 400 invalid_argument, and older than Litebackup-Minimum-SDK-Version with 426 sdk_unsupported
           schema:
             type: string
           x-go-name: SDKVersion
@@ -711,7 +717,7 @@ paths:
         - name: Litebackup-SDK-Version
           in: header
           required: true
-          description: the calling SDK's or command's version, optionally after its name, as in typescript/1.1.0; without it the call is denied with 400 invalid_argument, and older than Litebackup-Minimum-SDK-Version with 426 sdk_unsupported
+          description: the calling SDK's or command's version, optionally after its name, as in typescript/2.0.0; without it the call is denied with 400 invalid_argument, and older than Litebackup-Minimum-SDK-Version with 426 sdk_unsupported
           schema:
             type: string
           x-go-name: SDKVersion
@@ -807,14 +813,14 @@ paths:
         - name: Litebackup-SDK-Version
           in: header
           required: true
-          description: the calling SDK's or command's version, optionally after its name, as in typescript/1.1.0; without it the call is denied with 400 invalid_argument, and older than Litebackup-Minimum-SDK-Version with 426 sdk_unsupported
+          description: the calling SDK's or command's version, optionally after its name, as in typescript/2.0.0; without it the call is denied with 400 invalid_argument, and older than Litebackup-Minimum-SDK-Version with 426 sdk_unsupported
           schema:
             type: string
           x-go-name: SDKVersion
   /v1/databases/offload:
     post:
       operationId: offloadDatabase
-      description: Remove the local file of a released database once the server holds its last version, or, with durability cloud, once the server reports the bucket holds it. acquire brings it back.
+      description: Remove the local file of a released database once the server holds its last version, or, with durability bucket, once the server reports the bucket holds it. acquire brings it back.
       responses:
         '200':
           description: success
@@ -892,13 +898,13 @@ paths:
         - name: Litebackup-SDK-Version
           in: header
           required: true
-          description: the calling SDK's or command's version, optionally after its name, as in typescript/1.1.0; without it the call is denied with 400 invalid_argument, and older than Litebackup-Minimum-SDK-Version with 426 sdk_unsupported
+          description: the calling SDK's or command's version, optionally after its name, as in typescript/2.0.0; without it the call is denied with 400 invalid_argument, and older than Litebackup-Minimum-SDK-Version with 426 sdk_unsupported
           schema:
             type: string
           x-go-name: SDKVersion
-  /v1/databases/writer:
+  /v1/databases/get-writer:
     get:
-      operationId: showWriter
+      operationId: getWriter
       description: Which machine writes a database, when its lease runs out, and whether it ran out.
       responses:
         '200':
@@ -960,7 +966,7 @@ paths:
         - name: Litebackup-SDK-Version
           in: header
           required: true
-          description: the calling SDK's or command's version, optionally after its name, as in typescript/1.1.0; without it the call is denied with 400 invalid_argument, and older than Litebackup-Minimum-SDK-Version with 426 sdk_unsupported
+          description: the calling SDK's or command's version, optionally after its name, as in typescript/2.0.0; without it the call is denied with 400 invalid_argument, and older than Litebackup-Minimum-SDK-Version with 426 sdk_unsupported
           schema:
             type: string
           x-go-name: SDKVersion
@@ -969,6 +975,86 @@ paths:
           required: true
           schema:
             type: string
+  /v1/databases/check-writer-readiness:
+    get:
+      operationId: checkWriterReadiness
+      description: Whether this machine may take a write to a failover database now. The client reads the write lock from the server and the database's status, and answers ready only when the database is a failover origin, its lease runs and this machine holds it, the machine is not draining, the database is synced, and more than minimum_lease_millis of lease is left after the checks; otherwise reason names the first check that failed.
+      responses:
+        '200':
+          description: success
+          headers:
+            Litebackup-Client-Version:
+              $ref: '#/components/headers/ClientVersion'
+            Litebackup-Minimum-SDK-Version:
+              $ref: '#/components/headers/MinimumSDKVersion'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WriterReadiness'
+        '400':
+          description: error
+          headers:
+            Litebackup-Client-Version:
+              $ref: '#/components/headers/ClientVersion'
+            Litebackup-Minimum-SDK-Version:
+              $ref: '#/components/headers/MinimumSDKVersion'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: error
+          headers:
+            Litebackup-Client-Version:
+              $ref: '#/components/headers/ClientVersion'
+            Litebackup-Minimum-SDK-Version:
+              $ref: '#/components/headers/MinimumSDKVersion'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '426':
+          description: sdk_unsupported, when the calling SDK is older than Litebackup-Minimum-SDK-Version; client_unsupported, when the server denies this client as older than it accepts
+          headers:
+            Litebackup-Client-Version:
+              $ref: '#/components/headers/ClientVersion'
+            Litebackup-Minimum-SDK-Version:
+              $ref: '#/components/headers/MinimumSDKVersion'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: error
+          headers:
+            Litebackup-Client-Version:
+              $ref: '#/components/headers/ClientVersion'
+            Litebackup-Minimum-SDK-Version:
+              $ref: '#/components/headers/MinimumSDKVersion'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      parameters:
+        - name: Litebackup-SDK-Version
+          in: header
+          required: true
+          description: the calling SDK's or command's version, optionally after its name, as in typescript/2.0.0; without it the call is denied with 400 invalid_argument, and older than Litebackup-Minimum-SDK-Version with 426 sdk_unsupported
+          schema:
+            type: string
+          x-go-name: SDKVersion
+        - name: name
+          in: query
+          required: true
+          schema:
+            type: string
+        - name: minimum_lease_millis
+          in: query
+          required: false
+          description: the least lease, in milliseconds, that must be left after the checks for the answer to be ready; 5000 when absent; negative is invalid_argument
+          schema:
+            type: integer
+            format: int64
   /v1/backup-rules/start:
     post:
       operationId: startBackup
@@ -1061,7 +1147,7 @@ paths:
         - name: Litebackup-SDK-Version
           in: header
           required: true
-          description: the calling SDK's or command's version, optionally after its name, as in typescript/1.1.0; without it the call is denied with 400 invalid_argument, and older than Litebackup-Minimum-SDK-Version with 426 sdk_unsupported
+          description: the calling SDK's or command's version, optionally after its name, as in typescript/2.0.0; without it the call is denied with 400 invalid_argument, and older than Litebackup-Minimum-SDK-Version with 426 sdk_unsupported
           schema:
             type: string
           x-go-name: SDKVersion
@@ -1118,7 +1204,7 @@ paths:
         - name: Litebackup-SDK-Version
           in: header
           required: true
-          description: the calling SDK's or command's version, optionally after its name, as in typescript/1.1.0; without it the call is denied with 400 invalid_argument, and older than Litebackup-Minimum-SDK-Version with 426 sdk_unsupported
+          description: the calling SDK's or command's version, optionally after its name, as in typescript/2.0.0; without it the call is denied with 400 invalid_argument, and older than Litebackup-Minimum-SDK-Version with 426 sdk_unsupported
           schema:
             type: string
           x-go-name: SDKVersion
@@ -1127,7 +1213,7 @@ paths:
           required: false
           schema:
             type: string
-          description: The next_cursor of the previous page; without it the first page. A cursor no page of this list returned is denied with 400 invalid_argument naming cursor.
+          description: The next_cursor of the previous page; without it the first page. The cursor is opaque; pass it back unchanged. A malformed one is denied with 400 invalid_argument naming cursor. A cursor marks a position in the list and grants nothing, and the page holds only what the caller may read.
         - in: query
           name: limit
           required: false
@@ -1207,7 +1293,7 @@ paths:
         - name: Litebackup-SDK-Version
           in: header
           required: true
-          description: the calling SDK's or command's version, optionally after its name, as in typescript/1.1.0; without it the call is denied with 400 invalid_argument, and older than Litebackup-Minimum-SDK-Version with 426 sdk_unsupported
+          description: the calling SDK's or command's version, optionally after its name, as in typescript/2.0.0; without it the call is denied with 400 invalid_argument, and older than Litebackup-Minimum-SDK-Version with 426 sdk_unsupported
           schema:
             type: string
           x-go-name: SDKVersion
@@ -1303,7 +1389,7 @@ paths:
         - name: Litebackup-SDK-Version
           in: header
           required: true
-          description: the calling SDK's or command's version, optionally after its name, as in typescript/1.1.0; without it the call is denied with 400 invalid_argument, and older than Litebackup-Minimum-SDK-Version with 426 sdk_unsupported
+          description: the calling SDK's or command's version, optionally after its name, as in typescript/2.0.0; without it the call is denied with 400 invalid_argument, and older than Litebackup-Minimum-SDK-Version with 426 sdk_unsupported
           schema:
             type: string
           x-go-name: SDKVersion
@@ -1399,7 +1485,7 @@ paths:
         - name: Litebackup-SDK-Version
           in: header
           required: true
-          description: the calling SDK's or command's version, optionally after its name, as in typescript/1.1.0; without it the call is denied with 400 invalid_argument, and older than Litebackup-Minimum-SDK-Version with 426 sdk_unsupported
+          description: the calling SDK's or command's version, optionally after its name, as in typescript/2.0.0; without it the call is denied with 400 invalid_argument, and older than Litebackup-Minimum-SDK-Version with 426 sdk_unsupported
           schema:
             type: string
           x-go-name: SDKVersion
@@ -1456,7 +1542,7 @@ paths:
         - name: Litebackup-SDK-Version
           in: header
           required: true
-          description: the calling SDK's or command's version, optionally after its name, as in typescript/1.1.0; without it the call is denied with 400 invalid_argument, and older than Litebackup-Minimum-SDK-Version with 426 sdk_unsupported
+          description: the calling SDK's or command's version, optionally after its name, as in typescript/2.0.0; without it the call is denied with 400 invalid_argument, and older than Litebackup-Minimum-SDK-Version with 426 sdk_unsupported
           schema:
             type: string
           x-go-name: SDKVersion
@@ -1465,7 +1551,7 @@ paths:
           required: false
           schema:
             type: string
-          description: The next_cursor of the previous page; without it the first page. A cursor no page of this list returned is denied with 400 invalid_argument naming cursor.
+          description: The next_cursor of the previous page; without it the first page. The cursor is opaque; pass it back unchanged. A malformed one is denied with 400 invalid_argument naming cursor. A cursor marks a position in the list and grants nothing, and the page holds only what the caller may read.
         - in: query
           name: limit
           required: false
@@ -1545,7 +1631,7 @@ paths:
         - name: Litebackup-SDK-Version
           in: header
           required: true
-          description: the calling SDK's or command's version, optionally after its name, as in typescript/1.1.0; without it the call is denied with 400 invalid_argument, and older than Litebackup-Minimum-SDK-Version with 426 sdk_unsupported
+          description: the calling SDK's or command's version, optionally after its name, as in typescript/2.0.0; without it the call is denied with 400 invalid_argument, and older than Litebackup-Minimum-SDK-Version with 426 sdk_unsupported
           schema:
             type: string
           x-go-name: SDKVersion
@@ -1577,7 +1663,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
         '410':
-          description: cursor_expired; the events after the cursor were deleted, so the cursor is older than the oldest event kept. Start again from after=0, or from -1 to follow new events
+          description: cursor_expired; the events after after_event_id were deleted, so it is older than the oldest event kept. Start again from after_event_id=0, or from -1 to follow new events
           headers:
             Litebackup-Client-Version:
               $ref: '#/components/headers/ClientVersion'
@@ -1602,29 +1688,23 @@ paths:
         - name: Litebackup-SDK-Version
           in: header
           required: true
-          description: the calling SDK's or command's version, optionally after its name, as in typescript/1.1.0; without it the call is denied with 400 invalid_argument, and older than Litebackup-Minimum-SDK-Version with 426 sdk_unsupported
+          description: the calling SDK's or command's version, optionally after its name, as in typescript/2.0.0; without it the call is denied with 400 invalid_argument, and older than Litebackup-Minimum-SDK-Version with 426 sdk_unsupported
           schema:
             type: string
           x-go-name: SDKVersion
-        - name: after
+        - name: after_event_id
           in: query
           required: false
           schema:
             type: integer
             format: int64
-          description: return events with IDs greater than this one, for a watch that follows events by ID (not with cursor); -1 returns no events and, as next, the newest event's ID, to follow events from now on
+          description: return events with IDs greater than this one, oldest first; 0 or absent starts at the oldest event kept. Pass the previous answer's next_event_id to follow events. -1 returns no events and, as next_event_id, the newest event's ID, to follow events from now on
         - name: wait_millis
           in: query
           required: false
           schema:
             type: integer
             format: int64
-        - in: query
-          name: cursor
-          required: false
-          schema:
-            type: string
-          description: The next_cursor of the previous page; without it the first page. A cursor no page of this list returned is denied with 400 invalid_argument naming cursor.
         - name: limit
           in: query
           required: false
@@ -1634,8 +1714,8 @@ paths:
             minimum: 1
             maximum: 1000
             default: 100
-          description: The most events the page holds.
-  /v1/session/restart:
+          description: The most events the answer holds.
+  /v1/sessions/restart:
     post:
       operationId: restartSession
       description: Restart the client in place, in the same process, with the credentials the session saved now, as litebackup up asks after it saved another credential. Syncs under way stop, and write locks stay held under the session's lease. With the same key the client takes the locks up again once it is back. A client holding write locks never starts with another key; up refuses such a credential with drain_required before it saves it, and a client whose saved key changed while it held locks refuses to start, so no upload goes out under a lock taken with another key. A service manager sees no exit. The answer comes before the restart.
@@ -1688,11 +1768,11 @@ paths:
         - name: Litebackup-SDK-Version
           in: header
           required: true
-          description: the calling SDK's or command's version, optionally after its name, as in typescript/1.1.0; without it the call is denied with 400 invalid_argument, and older than Litebackup-Minimum-SDK-Version with 426 sdk_unsupported
+          description: the calling SDK's or command's version, optionally after its name, as in typescript/2.0.0; without it the call is denied with 400 invalid_argument, and older than Litebackup-Minimum-SDK-Version with 426 sdk_unsupported
           schema:
             type: string
           x-go-name: SDKVersion
-  /v1/session/shutdown:
+  /v1/sessions/shutdown:
     post:
       operationId: shutdownSession
       description: Final-sync every database this machine writes, wait for the requested durability, release its write lock, end the session, and stop the daemon. It covers every origin that is not conflicted, offloaded, or waiting; a backup another machine writes (waiting) holds no lock, stays waiting, and is not listed. Each covered database it cannot sync, wait for, or release is listed in failures with its code and keeps any write lock it holds; unless wait is none, so is a released acquired copy whose file holds writes the server lacks (changed), and an acquired copy whose file is open again (still_open) or changes during every final sync (changed); then the session stays and the daemon keeps running. Any other failure, such as the timeout ending before the drain could begin, is an error answer.
@@ -1740,19 +1820,19 @@ paths:
         - name: Litebackup-SDK-Version
           in: header
           required: true
-          description: the calling SDK's or command's version, optionally after its name, as in typescript/1.1.0; without it the call is denied with 400 invalid_argument, and older than Litebackup-Minimum-SDK-Version with 426 sdk_unsupported
+          description: the calling SDK's or command's version, optionally after its name, as in typescript/2.0.0; without it the call is denied with 400 invalid_argument, and older than Litebackup-Minimum-SDK-Version with 426 sdk_unsupported
           schema:
             type: string
           x-go-name: SDKVersion
-  /v1/status/summary:
+  /v1/status/get-summary:
     get:
-      operationId: showStatusSummary
+      operationId: getStatusSummary
       description: Counts of all tracked databases by public state, using changes the daemon has already observed.
       parameters:
         - name: Litebackup-SDK-Version
           in: header
           required: true
-          description: the calling SDK's or command's version, optionally after its name, as in typescript/1.1.0; without it the call is denied with 400 invalid_argument, and older than Litebackup-Minimum-SDK-Version with 426 sdk_unsupported
+          description: the calling SDK's or command's version, optionally after its name, as in typescript/2.0.0; without it the call is denied with 400 invalid_argument, and older than Litebackup-Minimum-SDK-Version with 426 sdk_unsupported
           schema:
             type: string
           x-go-name: SDKVersion
@@ -1805,10 +1885,12 @@ components:
   headers:
     ClientVersion:
       description: This client's Litebackup version; on every answer.
+      required: true
       schema:
         type: string
     MinimumSDKVersion:
       description: The oldest SDK version this client serves; on every answer.
+      required: true
       schema:
         type: string
   schemas:
@@ -1906,7 +1988,10 @@ components:
           format: int64
         state_digest:
           type: string
-          description: state digest as 16 lowercase hex characters
+          pattern: ^([0-9a-f]{2}){8,64}$
+          minLength: 16
+          maxLength: 128
+          description: opaque state digest, lowercase hex whose length the hash algorithm sets (16 digits today); compare it for equality only
         time:
           type: string
           format: date-time
@@ -1935,13 +2020,13 @@ components:
       description: The newest version the server reported the primary bucket holds.
     Durability:
       type: string
-      description: 'how far a version must reach: server once the server holds it, cloud once the bucket holds it too'
+      description: 'how far a version must reach: server once the server holds it, bucket once the bucket holds it too, whether the bucket is a cloud provider''s or a local directory'
       enum:
         - server
-        - cloud
+        - bucket
       x-enum-varnames:
         - Server
-        - Cloud
+        - Bucket
     FullScanCount:
       type: object
       description: the full scans of one database for one reason in this client session
@@ -2007,7 +2092,7 @@ components:
           type: boolean
         synced_server:
           $ref: '#/components/schemas/SyncedState'
-        synced_cloud:
+        synced_bucket:
           $ref: '#/components/schemas/ArchivedVersion'
         journal_mode:
           type: string
@@ -2104,14 +2189,14 @@ components:
         offload_durability:
           allOf:
             - $ref: '#/components/schemas/Durability'
-          description: 'what an offload of this acquired copy waits for: server removes the released copy once the server holds its last version, cloud once the bucket holds it too. An acquire, a release with offload, and an explicit offload each save the durability they asked for. Absent when the database is not acquired'
+          description: 'what an offload of this acquired copy waits for: server removes the released copy once the server holds its last version, bucket once the bucket holds it too. An acquire, a release with offload, and an explicit offload each save the durability they asked for. Absent when the database is not acquired'
           nullable: true
           x-go-type-skip-optional-pointer: false
         full_scans:
           type: array
           items:
             $ref: '#/components/schemas/FullScanCount'
-          description: the syncs and checks that read every page of this database in this client session, by reason, empty when there were none. Null unless the request set include_full_scans, and from a daemon before 1.22, which does not count them; an SDK reads it as null when absent
+          description: the syncs and checks that read every page of this database in this client session, by reason, empty when there were none. Null unless the request set include_full_scans
           nullable: true
           x-go-type-skip-optional-pointer: false
       required:
@@ -2123,7 +2208,7 @@ components:
         - failover
         - local_changed
         - synced_server
-        - synced_cloud
+        - synced_bucket
         - journal_mode
         - page_count
         - sync_count
@@ -2149,19 +2234,20 @@ components:
     Status:
       type: object
       properties:
-        next:
+        next_cursor:
           type: string
-          description: Pass this name as after to read the next page. Omitted on the last page.
           nullable: true
           x-go-type-skip-optional-pointer: false
+          description: pass as cursor to read the next page; null on the last page
         session:
           type: string
         server:
           type: string
         client_version:
           type: string
-        session_id:
+        lease_id:
           type: string
+          description: the ID of the lease the server gave this client session, which holds its write locks; empty before the client reached the server
         lease_expires:
           type: string
           format: date-time
@@ -2193,17 +2279,17 @@ components:
         - session
         - server
         - client_version
-        - session_id
+        - lease_id
         - watch
         - databases
-        - next
+        - next_cursor
         - lease_expires
         - open_file_limit
         - paused
         - unreadable_paths
     ErrorCode:
       type: string
-      description: 'What went wrong, in one word. The socket answers with file_exists (the file a restore or an acquire would write, or a -journal, -wal, or -shm beside it, already exists), rule_exists (a backup rule with other settings already covers the path, and the error carries that rule), lock_unavailable (another machine holds the write lock a command asks for, as an acquire, a revert, or a failover does), not_found, still_open, invalid_argument, timeout, cursor_expired (an events cursor older than the oldest event kept), changed (an offload or acquire refused because the local file changed under it: written after its last sync, never synced, or written while an acquire replaced it), rule_database (a release of a database a backup rule on this machine keeps, whose write lock the rule never gives up; stop its backup to hand it off), not_durable (an offload refused until the server, or the bucket when it waits for cloud, holds the synced version, or a cloud wait whose name now holds another server database), and the others by their names; busy (a foreground backup refused because another job, a continuous backup, or another machine writes the database), cancelled (a command interrupted before it finished), drain_required (a credential other than the one the client took its write locks with, refused until a drain released them), and launch_failed (the command could not start the client on this machine, or the client exited before it listened) come from the litebackup command alone, which also answers unauthenticated when this machine has not joined a server. A refusal from the server becomes client_unsupported (426: the server needs a newer litebackup on this machine) or, with 503, not_configured (the server waits for setup), wrong_server (the server this machine reached is not the one its session joined, or does not own the database), unauthenticated (the server no longer accepts this machine''s key), forbidden (the key may not do this), plan_limit (the server''s plan has no room for another database), rate_limited (the server limits requests and asks to be tried later: a restore retries it for about 30 seconds, as its Retry-After says, before it answers so), or integrity (the version''s bucket objects failed an integrity check). A restore answers integrity too when every page of the version arrived intact but SQLite''s quick_check finds the database damaged: the version itself is corrupt, so a retry gives the same file, and an earlier version is the way back. A transfer cut short stays unavailable. lock_unavailable, lock_lost, not_found, invalid_argument, and timeout keep their meaning, and any other refusal (a busy server, one short of disk, one unreachable) is unavailable. A client treats a code it does not know as a failure.'
+      description: 'What went wrong, in one word. The socket answers with file_exists (the file a restore or an acquire would write, or a -journal, -wal, or -shm beside it, already exists), rule_exists (a backup rule with other settings already covers the path, and the error carries that rule), lock_unavailable (another machine holds the write lock a command asks for, as an acquire, a revert, or a failover does), not_found, still_open, invalid_argument, timeout, cursor_expired (an events after_event_id older than the oldest event kept), changed (an offload or acquire refused because the local file changed under it: written after its last sync, never synced, or written while an acquire replaced it), rule_database (a release of a database a backup rule on this machine keeps, whose write lock the rule never gives up; stop its backup to hand it off), not_durable (an offload refused until the server, or the bucket when it waits for bucket durability, holds the synced version, or a wait for the bucket whose name now holds another server database), and the others by their names; busy (a foreground backup refused because another job, a continuous backup, or another machine writes the database), cancelled (a command interrupted before it finished), drain_required (a credential other than the one the client took its write locks with, refused until a drain released them), and launch_failed (the command could not start the client on this machine, or the client exited before it listened) come from the litebackup command alone, which also answers unauthenticated when this machine has not joined a server. A refusal from the server becomes client_unsupported (426: the server needs a newer litebackup on this machine) or, with 503, not_configured (the server waits for setup), wrong_server (the server this machine reached is not the one its session joined, or does not own the database), unauthenticated (the server no longer accepts this machine''s key), forbidden (the key may not do this), plan_limit (the server''s plan has no room for another database), rate_limited (the server limits requests and asks to be tried later: a restore retries it for about 30 seconds, as its Retry-After says, before it answers so), or integrity (the version''s bucket objects failed an integrity check). A restore answers integrity too when every page of the version arrived intact but SQLite''s quick_check finds the database damaged: the version itself is corrupt, so a retry gives the same file, and an earlier version is the way back. A transfer cut short stays unavailable. lock_unavailable, lock_lost, not_found, invalid_argument, and timeout keep their meaning, and any other refusal (a busy server, one short of disk, one unreachable) is unavailable. A client treats a code it does not know as a failure.'
       enum:
         - busy
         - cancelled
@@ -2284,8 +2370,9 @@ components:
         name:
           type: string
           description: the resolved remote name for a single file, or empty for a directory or glob
-        prefix:
+        name_prefix:
           type: string
+          description: the database name prefix for a directory or glob, or empty for a single file
         watch:
           type: string
         maximum_local_databases:
@@ -2308,7 +2395,7 @@ components:
         - id
         - path
         - name
-        - prefix
+        - name_prefix
         - watch
         - maximum_local_databases
         - offload_durability
@@ -2365,6 +2452,10 @@ components:
           format: int64
         state_digest:
           type: string
+          pattern: ^([0-9a-f]{2}){8,64}$
+          minLength: 16
+          maxLength: 128
+          description: opaque state digest, lowercase hex whose length the hash algorithm sets (16 digits today); compare it for equality only
         time:
           type: string
           format: date-time
@@ -2387,15 +2478,14 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/RestorableVersion'
-        next:
-          type: integer
-          format: int64
-          description: pass as after to read the next page
+        next_cursor:
+          type: string
           nullable: true
           x-go-type-skip-optional-pointer: false
+          description: pass as cursor to read the next page; null on the last page
       required:
         - versions
-        - next
+        - next_cursor
     RestoreRequest:
       type: object
       properties:
@@ -2440,6 +2530,10 @@ components:
           format: int64
         state_digest:
           type: string
+          pattern: ^([0-9a-f]{2}){8,64}$
+          minLength: 16
+          maxLength: 128
+          description: opaque state digest, lowercase hex whose length the hash algorithm sets (16 digits today); compare it for equality only
       required:
         - name
         - path
@@ -2477,7 +2571,10 @@ components:
           description: the new head, one past the head before the revert
         state_digest:
           type: string
-          description: the new head's state digest, which is the source version's
+          pattern: ^([0-9a-f]{2}){8,64}$
+          minLength: 16
+          maxLength: 128
+          description: the new head's opaque state digest, which is the source version's, lowercase hex whose length the hash algorithm sets (16 digits today); compare it for equality only
       required:
         - database
         - source_version
@@ -2512,7 +2609,7 @@ components:
           description: lets Litebackup delete the released copy once offload_durability holds it
         offload_durability:
           $ref: '#/components/schemas/Durability'
-          description: what an offload of the released copy waits for; server, the default, once the server holds its last version, cloud once the bucket holds it too. A release with offload sets it to the release's durability.
+          description: what an offload of the released copy waits for; server, the default, once the server holds its last version, bucket once the bucket holds it too. A release with offload sets it to the release's durability.
         machine_label:
           type: string
           description: the name this machine shows on the server and as the writer of this database only
@@ -2558,10 +2655,10 @@ components:
           type: string
         durability:
           $ref: '#/components/schemas/Durability'
-          description: server returns once the final sync is acknowledged; cloud waits for the bucket too
+          description: server returns once the final sync is acknowledged; bucket waits for the bucket too
         offload:
           type: boolean
-          description: remove the local file once durability holds the released version, the server with server and the bucket with cloud; an offload refused as not_durable is left to a later offload pass
+          description: remove the local file once durability holds the released version, the server with durability server and the bucket with durability bucket; an offload refused as not_durable is left to a later offload pass
         timeout_millis:
           type: integer
           format: int64
@@ -2595,7 +2692,7 @@ components:
           type: string
         durability:
           $ref: '#/components/schemas/Durability'
-          description: 'what the offload waits for before it removes the copy: server, the default, once the server holds its synced version; cloud once the bucket holds it too. Until then it is refused with not_durable.'
+          description: 'what the offload waits for before it removes the copy: server, the default, once the server holds its synced version; bucket once the bucket holds it too. Until then it is refused with not_durable.'
       required:
         - name
     Writer:
@@ -2642,6 +2739,41 @@ components:
         - lock_acquired
         - lease_expires
         - lease_remaining_millis
+    ReadinessReason:
+      type: string
+      description: not_origin, the database is not a failover origin; lapsed, the lease ran out; not_writer, this machine does not hold an active lock; draining, this machine is draining, paused, or has not confirmed its lock after a pause; not_synced, the database is not synced, as while it restores or catches up; lease_short, no more than minimum_lease_millis of lease is left
+      enum:
+        - not_origin
+        - lapsed
+        - not_writer
+        - draining
+        - not_synced
+        - lease_short
+    WriterReadiness:
+      type: object
+      properties:
+        name:
+          type: string
+        ready:
+          type: boolean
+          description: whether this machine may take a write now
+        reason:
+          allOf:
+            - $ref: '#/components/schemas/ReadinessReason'
+          description: the first check that failed, or null when ready
+          nullable: true
+          x-go-type-skip-optional-pointer: false
+        lease_remaining_millis:
+          type: integer
+          format: int64
+          description: the lease left when the client answered, after the time the checks took; null when no machine holds the lock
+          nullable: true
+          x-go-type-skip-optional-pointer: false
+      required:
+        - name
+        - ready
+        - reason
+        - lease_remaining_millis
     BackupRequest:
       type: object
       properties:
@@ -2658,9 +2790,9 @@ components:
         name:
           type: string
           description: the database name for a single path; must already be a valid name
-        prefix:
+        name_prefix:
           type: string
-          description: name prefix such as app/ (a trailing / is added when missing); names are the prefix plus the relative file path
+          description: database name prefix such as app/ (a trailing / is added when missing); names are the prefix plus the relative file path
         watch:
           type: string
           enum:
@@ -2672,7 +2804,7 @@ components:
           description: when positive, offload the least recently changed idle databases past this count once offload_durability holds them
         offload_durability:
           $ref: '#/components/schemas/Durability'
-          description: what maximum_local_databases waits for before it removes a copy; server, the default, once the server holds its last version, cloud once the bucket holds it too
+          description: what maximum_local_databases waits for before it removes a copy; server, the default, once the server holds its last version, bucket once the bucket holds it too
         offload_rollback_journal:
           type: boolean
           description: lets maximum_local_databases offload rollback-journal databases too, on the operator's word that nothing keeps them open while idle; WAL databases are offloaded either way
@@ -2763,19 +2895,19 @@ components:
         - writer
     ReplicaRequest:
       type: object
-      description: Either name and path, for one database, or prefix and directory, for every database under it.
+      description: Either name and path, for one database, or name_prefix and directory, for every database under it.
       properties:
         name:
           type: string
         path:
           type: string
           description: with name, the replica file, defaulting to the path this machine uses
-        prefix:
+        name_prefix:
           type: string
-          description: name prefix such as app; replicates every database under it
+          description: database name prefix such as app/; replicates every database under it
         directory:
           type: string
-          description: with prefix, the directory that receives <directory>/<name relative to the prefix>
+          description: with name_prefix, the directory that receives <directory>/<name relative to the prefix>
         write_protection:
           type: string
           enum:
@@ -2792,8 +2924,9 @@ components:
       properties:
         id:
           type: string
-        prefix:
+        name_prefix:
           type: string
+          description: the database name prefix the replica follows
         directory:
           type: string
           description: the directory that receives <directory>/<name relative to the prefix>
@@ -2805,7 +2938,7 @@ components:
           description: how many databases under the prefix this machine replicates
       required:
         - id
-        - prefix
+        - name_prefix
         - directory
         - write_protection
         - database_count
@@ -2848,15 +2981,15 @@ components:
         - next_cursor
     StopReplicaRequest:
       type: object
-      description: Either name for one replica, or prefix and directory for a prefix.
+      description: Either name for one replica, or name_prefix and directory for a prefix replica.
       properties:
         name:
           type: string
-        prefix:
+        name_prefix:
           type: string
         directory:
           type: string
-          description: with prefix, the directory the prefix replica was started with
+          description: with name_prefix, the directory the prefix replica was started with
     Empty:
       type: object
       properties: {}
@@ -2868,19 +3001,13 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/Event'
-        next:
+        next_event_id:
           type: integer
           format: int64
-          description: pass as after to continue a watch
-        next_cursor:
-          type: string
-          nullable: true
-          x-go-type-skip-optional-pointer: false
-          description: pass as cursor to read the next page; null once the page holds the newest event
+          description: the ID of the newest event in the answer, or the after_event_id asked with when it holds none; pass it as after_event_id to read the events after these, or to follow new ones with wait_millis. The answer is the newest event when it holds fewer events than its limit
       required:
         - events
-        - next
-        - next_cursor
+        - next_event_id
     ShutdownRequest:
       type: object
       properties:
@@ -2889,7 +3016,7 @@ components:
           enum:
             - none
             - server
-            - cloud
+            - bucket
         timeout_millis:
           type: integer
           format: int64

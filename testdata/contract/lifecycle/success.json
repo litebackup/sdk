@@ -14,7 +14,7 @@
         "version": 3,
         "state_digest": "1234567890abcdef"
       },
-      "synced_cloud": {
+      "synced_bucket": {
         "version": 2
       },
       "journal_mode": "wal",
@@ -41,7 +41,7 @@
     "open_path": "{cwd}/agents/42.sqlite",
     "release_body": {
       "name": "agents/42.sqlite",
-      "durability": "cloud",
+      "durability": "bucket",
       "timeout_millis": 600000,
       "offload": true
     },
@@ -52,7 +52,7 @@
   "lease": {
     "name": "agents/42.sqlite",
     "path": "agents/42.sqlite",
-    "durability": "cloud",
+    "durability": "bucket",
     "offload": true
   }
 }

@@ -6,10 +6,10 @@ pub(crate) mod databases;
 mod events;
 mod replicas;
 
-pub use backups::{BackupOptions, Backups, MAXIMUM_LATENCY, OnceOptions, Rules};
+pub use backups::{BackupOnceOptions, Backups, MAXIMUM_LATENCY, StartBackupOptions};
 pub use databases::{
-    AcquireOptions, DatabasePageOptions, Databases, OffloadOptions, PageOptions, ReleaseOptions, RestoreOptions,
-    RevertOptions, VersionsOptions,
+    AcquireOptions, Databases, OffloadOptions, ReleaseOptions, RestoreOptions, RevertOptions, SyncOptions,
+    VersionsOptions,
 };
-pub use events::{Events, EventsOptions, Session, ShutdownOptions, WatchOptions};
-pub use replicas::{PrefixReplicaOptions, ReplicaOptions, Replicas};
+pub use events::{EventPageOptions, Events, Session, ShutdownOptions, WatchOptions};
+pub use replicas::{Replicas, StartPrefixReplicaOptions, StartReplicaOptions};

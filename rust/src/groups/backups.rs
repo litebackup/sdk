@@ -1,24 +1,26 @@
-//! `client.backups()` and `client.rules()`.
+//! `client.backups()`.
 
 use std::path::Path;
 use std::time::Duration;
 
+use futures_core::Stream;
 use serde_json::Value;
 
 use crate::binary;
 use crate::child::{ChildCommand, exit_description};
 use crate::client::Client;
 use crate::credential::API_KEY_ENVIRONMENT;
-use crate::error::{Error, Result};
+use crate::error::{Error, ErrorCode, Result};
 use crate::foreground::{self, BackupJob, STOP_GRACE};
-use crate::models::{BackupList, BackupRule, Durability, StopBackupResult};
+use crate::models::{BackupList, BackupRule, Durability, StopBackupResult, WatchMethod};
 use crate::options::option_setters;
+use crate::page::{self, Page, PageOptions};
 use crate::wire::{self, Body, Call, DEADLINE_GRACE};
 
 /// Options of [`Backups::start`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[non_exhaustive]
-pub struct BackupOptions {
+pub struct StartBackupOptions {
     /// The remote name of a single file; its file name without it.
     pub name: Option<String>,
     /// A namespace for every database a directory or glob finds; choose a
@@ -30,7 +32,7 @@ pub struct BackupOptions {
     /// offloading the idle rest; 0 or none keeps them all.
     pub maximum_local_databases: Option<u32>,
     /// What an offload of the rule's databases waits for: the server (the
-    /// default) or the bucket too ([`Durability::CLOUD`]).
+    /// default) or the bucket too ([`Durability::Bucket`]).
     pub offload_durability: Option<Durability>,
     /// Lets the rule offload a rollback-journal database too, on the word
     /// that nothing keeps it open while idle.
@@ -40,12 +42,16 @@ pub struct BackupOptions {
     /// database per latency period. None or zero uses the server's backup
     /// latency.
     pub latency: Option<Duration>,
+    /// How the daemon notices changes to the rule's files: inotify or polling
+    /// once a second. Unset matches a saved rule of either mode, and a new rule
+    /// takes the daemon's own.
+    pub watch: Option<WatchMethod>,
 }
 
 /// The longest backup latency a rule may set: a day.
 pub const MAXIMUM_LATENCY: Duration = Duration::from_hours(24);
 
-option_setters!(BackupOptions {
+option_setters!(StartBackupOptions {
     name: impl Into<String> => Some(name.into()),
     prefix: impl Into<String> => Some(prefix.into()),
     exclude: Vec<String> => exclude,
@@ -53,12 +59,13 @@ option_setters!(BackupOptions {
     offload_durability: Durability => Some(offload_durability),
     offload_rollback_journal: bool => offload_rollback_journal,
     latency: Duration => Some(latency),
+    watch: WatchMethod => Some(watch),
 });
 
 /// Options of [`Backups::once`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[non_exhaustive]
-pub struct OnceOptions {
+pub struct BackupOnceOptions {
     /// The remote name of a single file; its file name without it.
     pub name: Option<String>,
     /// A namespace for every database a directory or glob finds.
@@ -72,7 +79,7 @@ pub struct OnceOptions {
     pub timeout: Option<Duration>,
 }
 
-option_setters!(OnceOptions {
+option_setters!(BackupOnceOptions {
     name: impl Into<String> => Some(name.into()),
     prefix: impl Into<String> => Some(prefix.into()),
     durability: Durability => Some(durability),
@@ -96,35 +103,36 @@ impl<'c> Backups<'c> {
     ///
     /// # Errors
     ///
-    /// `rule_exists`, with the saved rule in `attributes()["rule"]`, for a path
+    /// `rule_exists`, with the saved rule in [`Error::rule`], for a path
     /// saved with different settings, and `invalid_argument` for an empty
     /// source, a name and a prefix together, or a latency longer than a day.
-    pub async fn start(&self, source: impl AsRef<Path>, options: BackupOptions) -> Result<BackupRule> {
+    pub async fn start(&self, source: impl AsRef<Path>, options: StartBackupOptions) -> Result<BackupRule> {
         let source = source.as_ref();
         if source.as_os_str().is_empty() {
             return Err(Error::invalid_argument("backup needs a path"));
         }
         let name = options.name.as_deref().filter(|name| !name.is_empty());
-        let prefix = options.prefix.as_deref().filter(|prefix| !prefix.is_empty());
-        if name.is_some() && prefix.is_some() {
+        let name_prefix = options.prefix.as_deref().filter(|prefix| !prefix.is_empty());
+        if name.is_some() && name_prefix.is_some() {
             return Err(Error::invalid_argument("choose a name or a prefix"));
         }
         if options.latency.is_some_and(|latency| latency > MAXIMUM_LATENCY) {
             return Err(Error::invalid_argument("a backup latency must be at most 24 hours"));
         }
         let offload_durability = foreground::checked_durability(options.offload_durability.as_ref())?
-            .filter(|durability| *durability != Durability::SERVER);
+            .filter(|durability| *durability != Durability::Server);
         let mut body = Body::new()
             .text("path", &wire::absolute_path(source)?)
             .optional_text("name", name)
-            .optional_text("prefix", prefix)
+            .optional_text("name_prefix", name_prefix)
             .integer(
                 "maximum_local_databases",
                 options.maximum_local_databases.filter(|maximum| *maximum > 0).map(i64::from),
             )
             .optional_text("offload_durability", offload_durability.as_ref().map(Durability::as_str))
             .flag("offload_rollback_journal", options.offload_rollback_journal)
-            .millis("latency_millis", options.latency);
+            .millis("latency_millis", options.latency)
+            .optional_text("watch", options.watch.as_ref().map(WatchMethod::as_str));
         if !options.exclude.is_empty() {
             body = body.value("exclude", Value::from(options.exclude));
         }
@@ -142,7 +150,7 @@ impl<'c> Backups<'c> {
     /// `timeout` past the timeout; `binary_not_found` or `launch_failed` when
     /// the binary cannot start; and `invalid_argument` for a client of an
     /// explicit socket path, which has no named session.
-    pub async fn once(&self, source: impl AsRef<Path>, options: OnceOptions) -> Result<()> {
+    pub async fn once(&self, source: impl AsRef<Path>, options: BackupOnceOptions) -> Result<()> {
         self.client.check_open()?;
         let settings = self.client.settings();
         if settings.explicit_socket {
@@ -154,7 +162,7 @@ impl<'c> Backups<'c> {
             source: source.as_ref(),
             session: settings.session.as_deref(),
             name: options.name.as_deref(),
-            prefix: options.prefix.as_deref(),
+            name_prefix: options.prefix.as_deref(),
             durability: options.durability.as_ref(),
             timeout: options.timeout,
         };
@@ -189,7 +197,7 @@ impl<'c> Backups<'c> {
             return Err(foreground::timed_out_backup());
         };
         let status = status.map_err(|error| {
-            Error::new("backup_failed", format!("waiting for the foreground backup failed: {error}"))
+            Error::new(ErrorCode::BackupFailed, format!("waiting for the foreground backup failed: {error}"))
         })?;
         backup.drain().await;
         if status.success() {
@@ -209,6 +217,41 @@ impl<'c> Backups<'c> {
         }
         self.client.call(Call::post("/v1/backup-rules/stop", Body::new().text("name", name))).await
     }
+
+    /// Stops a whole rule, and the backups of every database it found, by
+    /// its saved ID.
+    ///
+    /// # Errors
+    ///
+    /// `invalid_argument` for an empty ID.
+    pub async fn stop_rule(&self, id: &str) -> Result<StopBackupResult> {
+        if id.is_empty() {
+            return Err(Error::invalid_argument("stopping a rule needs its ID"));
+        }
+        let body = Body::new().value("rule_id", Value::from(id));
+        self.client.call(Call::post("/v1/backup-rules/stop", body)).await
+    }
+
+    /// One page of the backup and failover rules on this machine.
+    ///
+    /// # Errors
+    ///
+    /// `invalid_argument` for a limit outside 1 to 1000.
+    pub async fn page(&self, options: PageOptions) -> Result<Page<BackupRule>> {
+        let query = wire::page_query(options.cursor.as_deref(), options.limit)?;
+        let page: BackupList = self.client.call(Call::get("/v1/backup-rules/list", query)).await?;
+        Ok(Page::new(page.rules, page.next_cursor))
+    }
+
+    /// Every backup and failover rule on this machine, reading pages of 1000
+    /// as the stream is read. The stream ends with the first error.
+    pub fn list(&self) -> impl Stream<Item = Result<BackupRule>> + Send + 'c {
+        let client = self.client;
+        page::every_item(move |cursor| {
+            let options = PageOptions { cursor, limit: Some(wire::LIST_PAGE_LIMIT) };
+            async move { Backups::new(client).page(options).await }
+        })
+    }
 }
 
 /// Stops a running job: SIGTERM, then SIGKILL when it has not exited within
@@ -217,49 +260,5 @@ async fn stop_gracefully(backup: &mut ChildCommand) {
     backup.terminate();
     if tokio::time::timeout(STOP_GRACE, backup.child.wait()).await.is_err() {
         backup.kill().await;
-    }
-}
-
-/// The backup and failover rules on this machine; [`Client::rules`].
-#[derive(Debug, Clone, Copy)]
-pub struct Rules<'c> {
-    client: &'c Client,
-}
-
-impl<'c> Rules<'c> {
-    pub(crate) fn new(client: &'c Client) -> Self {
-        Self { client }
-    }
-
-    /// Every backup and failover rule on this machine, reading every page.
-    ///
-    /// # Errors
-    ///
-    /// The daemon's error, or `connection_failed` when it does not answer.
-    pub async fn list(&self) -> Result<Vec<BackupRule>> {
-        let mut rules = Vec::new();
-        let mut cursor: Option<String> = None;
-        loop {
-            let query = wire::page_query(cursor.as_deref(), Some(wire::LIST_PAGE_LIMIT))?;
-            let page: BackupList = self.client.call(Call::get("/v1/backup-rules/list", query)).await?;
-            rules.extend(page.rules);
-            match page.next_cursor.filter(|next| !next.is_empty()) {
-                Some(next) => cursor = Some(next),
-                None => return Ok(rules),
-            }
-        }
-    }
-
-    /// Stops a whole rule and its future listings by its saved ID.
-    ///
-    /// # Errors
-    ///
-    /// `invalid_argument` for an empty ID.
-    pub async fn stop(&self, id: &str) -> Result<StopBackupResult> {
-        if id.is_empty() {
-            return Err(Error::invalid_argument("stopping a rule needs its ID"));
-        }
-        let body = Body::new().value("rule_id", Value::from(id));
-        self.client.call(Call::post("/v1/backup-rules/stop", body)).await
     }
 }

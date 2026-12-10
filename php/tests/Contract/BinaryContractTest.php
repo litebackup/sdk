@@ -4,10 +4,10 @@ declare(strict_types=1);
 
 namespace Litebackup\Tests\Contract;
 
-use Litebackup\Binary;
 use Litebackup\Client;
-use Litebackup\Foreground;
-use Litebackup\LitebackupError;
+use Litebackup\Internal\Binary;
+use Litebackup\Internal\Foreground;
+use Litebackup\LitebackupException;
 use Litebackup\Tests\Support\ContractFixtures;
 use Litebackup\Tests\Support\DaemonTestCase;
 
@@ -48,8 +48,8 @@ final class BinaryContractTest extends DaemonTestCase
             try {
                 Binary::litebackupBinary($environment, $option);
                 self::fail($override . ' was found');
-            } catch (LitebackupError $error) {
-                self::assertSame($fixture['code'], $error->errorCode, $override);
+            } catch (LitebackupException $error) {
+                self::assertSame($fixture['code'], $error->errorCode->value, $override);
                 self::assertStringContainsString(ContractFixtures::text($fixture, 'message_contains'), $error->getMessage());
                 self::assertStringContainsString($missing, $error->getMessage());
             }
@@ -78,8 +78,8 @@ final class BinaryContractTest extends DaemonTestCase
         try {
             $client->backups->once($this->workingDirectory . '/a.db');
             self::fail('the backup ran');
-        } catch (LitebackupError $error) {
-            self::assertSame($fixture['interpreter_code'], $error->errorCode);
+        } catch (LitebackupException $error) {
+            self::assertSame($fixture['interpreter_code'], $error->errorCode->value);
             self::assertStringContainsString(ContractFixtures::text($fixture, 'interpreter_message_contains'), $error->getMessage());
         } finally {
             $client->close();
@@ -95,12 +95,12 @@ final class BinaryContractTest extends DaemonTestCase
         try {
             $client->backups->once($this->workingDirectory . '/a.db');
             self::fail('the backup ran');
-        } catch (LitebackupError $error) {
-            self::assertSame($fixture['code'], $error->errorCode);
+        } catch (LitebackupException $error) {
+            self::assertSame($fixture['code'], $error->errorCode->value);
         } finally {
             $client->close();
         }
-        self::assertSame($fixture['code'], Foreground::startFailure($underFile, 'not a directory')->errorCode);
+        self::assertSame($fixture['code'], Foreground::startFailure($underFile, 'not a directory')->errorCode->value);
     }
 
     public function testInstalledCommandIsFoundOnPathThenInLocalBin(): void
@@ -118,8 +118,8 @@ final class BinaryContractTest extends DaemonTestCase
         try {
             Binary::litebackupBinary(['PATH' => '/nonexistent', 'HOME' => $this->workingDirectory]);
             self::fail('a binary was found');
-        } catch (LitebackupError $error) {
-            self::assertSame('binary_not_found', $error->errorCode);
+        } catch (LitebackupException $error) {
+            self::assertSame('binary_not_found', $error->errorCode->value);
             self::assertStringContainsString(Binary::installCommand(), $error->getMessage());
         }
     }

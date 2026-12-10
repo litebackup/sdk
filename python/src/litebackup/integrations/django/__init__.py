@@ -30,7 +30,7 @@ Other top-level keys: ``api_key``,
   drains at exit, management commands included, and a drain stops the session's
   daemon, which other processes may share; set it only for the serving process.
   Under ``litebackup run``, run's own drain after it is harmless; with
-  ``--drain-durability cloud`` leave it off, as this drain waits only for the server.
+  ``--drain-durability bucket`` leave it off, as this drain waits only for the server.
 
 Without ``drain_on_shutdown`` the app never shuts down the daemon. Needs the
 ``litebackup[django]`` extra.

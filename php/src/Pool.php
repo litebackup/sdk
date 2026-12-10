@@ -5,9 +5,16 @@ declare(strict_types=1);
 namespace Litebackup;
 
 use Closure;
-use Litebackup\Generated\BackupRule;
-use Litebackup\Generated\DatabaseStatus;
-use Litebackup\Generated\Durability;
+use Litebackup\Internal\Clock;
+use Litebackup\Internal\Daemon;
+use Litebackup\Internal\Errors;
+use Litebackup\Internal\LeaseSettings;
+use Litebackup\Internal\PoolEntry;
+use Litebackup\Internal\PoolSettings;
+use Litebackup\Internal\Timing;
+use Litebackup\Internal\Warnings;
+use Litebackup\Internal\Wire;
+use Stringable;
 use Throwable;
 use WeakReference;
 
@@ -45,28 +52,16 @@ use WeakReference;
  * fatal error PHP runs the shutdown function with the work's frame alive, so
  * a PDO connection it holds makes the close fail, and the lease stays
  * acquired. A pool made before a fork is refused in the child.
+ *
+ * @template H of object the handle the adapter opens, such as PDO
  */
 final class Pool
 {
-    /**
-     * Seconds a database whose backup rule offloads (maximum_local_databases)
-     * stays open unused before the pool closes it, so the rule offloads it,
-     * unless idleClose says otherwise. It is well inside the client's
-     * 10-minute idle window.
-     */
-    public const DEFAULT_OFFLOAD_IDLE_CLOSE = 120.0;
-    /** How often a lease with cloud durability asks whether the bucket has its version yet. */
-    public const CLOUD_DURABILITY_POLL_SECONDS = 1.0;
     /**
      * A release timeout of zero means the daemon's default, so a spent
      * cleanup timeout sends the smallest one instead.
      */
     private const MINIMUM_RELEASE_SECONDS = 0.001;
-
-    /** How long a database whose rule offloads stays open unused; tests shorten it. */
-    public static float $offloadIdleCloseSeconds = self::DEFAULT_OFFLOAD_IDLE_CLOSE;
-    /** How long a lease with cloud durability waits between status reads; tests shorten it. */
-    public static float $cloudPollSeconds = self::CLOUD_DURABILITY_POLL_SECONDS;
 
     /** @var array<string, PoolEntry> */
     private array $entries = [];
@@ -76,12 +71,16 @@ final class Pool
     private int $activeCalls = 0;
     private bool $closing = false;
     private readonly int $ownerPID;
-    /** @var list<LeaseCleanupError> release failures found by the idle pass, reported once the call is done */
+    /** @var list<LitebackupException> release failures found by the idle pass, reported once the call is done */
     private array $releaseFailures = [];
 
-    /** @internal Create pools with $client->databases->pool(). */
+    /**
+     * @internal Create pools with $litebackup->databases->pool().
+     * @param Adapter<H> $adapter
+     */
     public function __construct(
-        private readonly Client $client,
+        private readonly Daemon $daemon,
+        private readonly Databases $databases,
         private readonly Adapter $adapter,
         private readonly PoolSettings $settings,
     ) {
@@ -105,21 +104,20 @@ final class Pool
      * lease it instead.
      *
      * @template R
-     * @param string $name
-     * @param Closure(object): R $work
+     * @param Closure(H): R $work
      * @return R
      */
-    public function use(mixed $name, Closure $work): mixed
+    public function use(string $name, Closure $work): mixed
     {
         $entry = $this->join($name);
         try {
             if ($entry->leased) {
-                throw LitebackupError::invalidArgument($entry->name . ' is leased in this pool; use lease for it');
+                throw Errors::invalidArgument($entry->name . ' is leased in this pool; use lease for it');
             }
             if (!$entry->opened) {
                 $this->openRuleDatabase($entry);
             }
-            /** @var object $handle */
+            /** @var H $handle */
             $handle = $entry->handle;
             return $work($handle);
         } finally {
@@ -143,7 +141,7 @@ final class Pool
      * nor this machine has fail with not_found; later leases reuse the lock and the handle. lockTimeout is
      * how long that acquire waits while another machine has the write lock;
      * without it the lease fails at once with lock_unavailable.
-     * acquireTimeout limits downloading the head; maintenance checkpoints on
+     * timeout limits downloading the head; maintenance checkpoints on
      * release and VACUUMs past the freelist threshold.
      *
      * A later lease first asks the daemon whether this machine still has
@@ -152,7 +150,7 @@ final class Pool
      * again.
      *
      * With durability, work that returns syncs and returns only once the
-     * server, or the bucket with cloud, has what it committed; without it,
+     * server, or the bucket with Bucket, has what it committed; without it,
      * the writes sync in the background. The release that ends the lease
      * waits for the same durability, the server when null, and with offload
      * removes the local file, unless the last call did not finish: work that
@@ -161,27 +159,21 @@ final class Pool
      * what it should keep.
      *
      * @template R
-     * @param string $name
-     * @param Closure(object): R $work
-     * @param string|\Stringable|\SplFileInfo|null $path
-     * @param bool $requireExisting
-     * @param string|null $durability Durability::SERVER or Durability::CLOUD
-     * @param bool $offload
+     * @param Closure(H): R $work
      * @param int|float|null $lockTimeout seconds
-     * @param int|float|null $acquireTimeout seconds
-     * @param bool $maintenance
+     * @param int|float|null $timeout seconds
      * @return R
      */
     public function lease(
-        mixed $name,
+        string $name,
         Closure $work,
-        mixed $path = null,
-        mixed $requireExisting = false,
-        mixed $durability = null,
-        mixed $offload = false,
-        mixed $lockTimeout = null,
-        mixed $acquireTimeout = null,
-        mixed $maintenance = false,
+        string|Stringable|null $path = null,
+        bool $requireExisting = false,
+        ?Durability $durability = null,
+        bool $offload = false,
+        int|float|null $lockTimeout = null,
+        int|float|null $timeout = null,
+        bool $maintenance = false,
     ): mixed {
         $leaseSettings = LeaseSettings::build(
             $path,
@@ -189,16 +181,16 @@ final class Pool
             $durability,
             $offload,
             $lockTimeout,
-            $acquireTimeout,
+            $timeout,
             $maintenance,
         );
         $entry = $this->join($name);
         try {
             if ($entry->users > 1) {
-                throw LitebackupError::invalidArgument($entry->name . ' is already leased by a call that has not returned');
+                throw Errors::invalidArgument($entry->name . ' is already leased by a call that has not returned');
             }
             if ($entry->opened && !$entry->leased) {
-                throw LitebackupError::invalidArgument($entry->name . " is a backup rule's database in this pool; use use for it");
+                throw Errors::invalidArgument($entry->name . " is a backup rule's database in this pool; use use for it");
             }
             try {
                 $this->prepareLease($entry, $leaseSettings);
@@ -213,7 +205,7 @@ final class Pool
             $entry->callUnfinished = true;
             $finished = false;
             try {
-                /** @var object $handle */
+                /** @var H $handle */
                 $handle = $entry->handle;
                 $workResult = $work($handle);
                 unset($handle);
@@ -236,22 +228,19 @@ final class Pool
     /**
      * Ends the lease of a database: closes the handle, then releases the
      * write lock once the final version reaches the lease's durability.
-     * Throws LeaseCleanupError when closing or releasing fails, and
+     * Throws lease_cleanup_failed when closing or releasing fails, and
      * invalid_argument for a database the pool does not lease or that a
      * call is using.
-     *
-     * @param string $name
      */
-    public function release(mixed $name): void
+    public function release(string $name): void
     {
         $this->ensureOwner();
-        $name = Wire::text($name, 'name');
         $entry = $this->entries[$name] ?? null;
         if ($entry === null || !$entry->leased) {
-            throw LitebackupError::invalidArgument($name . ' is not leased in this pool');
+            throw Errors::invalidArgument($name . ' is not leased in this pool');
         }
         if ($entry->users > 0) {
-            throw LitebackupError::invalidArgument($name . ' is used by a call that has not returned; release it after the call');
+            throw Errors::invalidArgument($name . ' is used by a call that has not returned; release it after the call');
         }
         $this->releaseLease($entry);
     }
@@ -259,15 +248,15 @@ final class Pool
     /**
      * Refuses new calls, then releases every leased database and closes
      * every open one. A failure throws alone, several as an ErrorGroup; a
-     * LeaseCleanupError names a database that stays acquired. A second
-     * close returns at once. Closing from inside a use or lease call is
+     * lease_cleanup_failed error whose leaseCleanup is acquired names a
+     * database that stays acquired. A second close returns at once. Closing from inside a use or lease call is
      * refused with invalid_argument.
      */
     public function close(): void
     {
         $this->ensureOwner();
         if ($this->activeCalls > 0) {
-            throw LitebackupError::invalidArgument('a pool cannot close inside one of its calls; close it after the call returns');
+            throw Errors::invalidArgument('a pool cannot close inside one of its calls; close it after the call returns');
         }
         if ($this->closing) {
             return;
@@ -278,7 +267,7 @@ final class Pool
             if ($entry->leased) {
                 try {
                     $this->releaseLease($entry);
-                } catch (LeaseCleanupError $error) {
+                } catch (LitebackupException $error) {
                     $failures[] = $error;
                 }
             } elseif ($entry->opened) {
@@ -289,7 +278,7 @@ final class Pool
             }
         }
         $this->releaseFailures = [];
-        ErrorGroup::throwTogether($failures, 'closing the pool');
+        Errors::throwTogether($failures, 'closing the pool');
     }
 
     /** A pool dropped without close() closes as the shutdown function would. */
@@ -303,10 +292,8 @@ final class Pool
      * effort, once, in the process that made it, and without output. A
      * lease whose call never finished, because exit or a fatal error ended
      * it, is released without offload.
-     *
-     * @internal
      */
-    public function closeOnShutdown(): void
+    private function closeOnShutdown(): void
     {
         if ($this->closing || $this->ownerPID !== getmypid()) {
             return;
@@ -332,20 +319,20 @@ final class Pool
         if ($this->ownerPID === getmypid()) {
             return;
         }
-        throw LitebackupError::invalidArgument(
+        throw Errors::invalidArgument(
             'this pool was made in process ' . $this->ownerPID . ' and cannot be used after a fork; make a new pool in this process',
         );
     }
 
     /** Counts a call on the name's entry, creating it, after the idle pass. */
-    private function join(mixed $name): PoolEntry
+    private function join(string $name): PoolEntry
     {
         $this->ensureOwner();
-        if (!is_string($name) || $name === '') {
-            throw LitebackupError::invalidArgument('a pool call needs a database name');
+        if ($name === '') {
+            throw Errors::invalidArgument('a pool call needs a database name');
         }
         if ($this->closing) {
-            throw new LitebackupError(ErrorCode::CLOSED, 'the pool is closed');
+            throw Errors::fromCode(ErrorCode::Closed, 'the pool is closed');
         }
         $this->closeIdleDatabases();
         $entry = $this->entries[$name] ??= new PoolEntry($name);
@@ -382,7 +369,9 @@ final class Pool
         $weak = WeakReference::create($current);
         unset($current);
         try {
-            $this->adapter->close($entry->detachHandle());
+            // The handle is the one this adapter opened, and passing it
+            // inline hands close the only reference.
+            $this->adapter->close($entry->detachHandle()); // @phpstan-ignore argument.type
         } catch (Throwable $error) {
             $entry->handle = $weak->get();
             $entry->opened = $entry->handle !== null;
@@ -428,25 +417,25 @@ final class Pool
             return $this->settings->idleClose;
         }
         if ($rule !== null && $rule->maximumLocalDatabases > 0) {
-            return self::$offloadIdleCloseSeconds;
+            return Timing::$offloadIdleCloseSeconds;
         }
         return null;
     }
 
-    /** @return array{string, bool} the release's durability and whether it offloads */
+    /** @return array{Durability, bool} the release's durability and whether it offloads */
     private function releaseDurabilityAndOffload(PoolEntry $entry): array
     {
         $leaseSettings = $entry->leaseSettings;
         if ($leaseSettings === null) {
-            return [Durability::SERVER, false];
+            return [Durability::Server, false];
         }
         return [$leaseSettings->releaseDurability(), $leaseSettings->offload && !$entry->lastCallFailed];
     }
 
     private function ruleDatabase(DatabaseStatus $status): bool
     {
-        return $status->role === DatabaseStatus::ROLE_ORIGIN && !$status->acquired && !$status->failover
-            && Wire::supplied($status->backupRuleId);
+        return $status->role === Role::Origin && !$status->acquired && !$status->failover
+            && $status->backupRuleId !== null;
     }
 
     /** Closes a database its rule offloads while nothing has it open, once no use call is active. */
@@ -471,15 +460,15 @@ final class Pool
     private function openRuleDatabase(PoolEntry $entry): void
     {
         for ($attempt = 0; ; $attempt++) {
-            $status = $this->client->databases->get($entry->name);
+            $status = $this->databases->get($entry->name);
             if (!$this->ruleDatabase($status)) {
-                throw LitebackupError::invalidArgument(
+                throw Errors::invalidArgument(
                     $entry->name . " is not a backup rule's database on this machine; "
                     . 'use lease for a database that moves between machines',
                 );
             }
-            if ($status->state === DatabaseStatus::STATE_OFFLOADED || $status->state === DatabaseStatus::STATE_OFFLOADING) {
-                $this->client->databases->acquire($entry->name);
+            if ($status->state === DatabaseState::Offloaded || $status->state === DatabaseState::Offloading) {
+                $this->databases->acquire($entry->name);
             }
             try {
                 $handle = $this->adapter->open($status->path);
@@ -495,40 +484,40 @@ final class Pool
         $entry->handle = $handle;
         $entry->path = $status->path;
         $entry->opened = true;
-        $rule = $this->ruleLookupNeeded($status) ? $this->databaseRule((string) $status->backupRuleId) : null;
+        $rule = $status->backupRuleId !== null && $this->ruleLookupNeeded($status) ? $this->databaseRule($status->backupRuleId) : null;
         $entry->idleClose = $this->idleCloseSeconds($rule);
         $entry->closeAfterUse = $status->journalMode === Wire::JOURNAL_MODE_ROLLBACK && $rule !== null
-            && $rule->offloadRollbackJournal === true;
+            && $rule->offloadRollbackJournal;
     }
 
-    /** The backup rule with ruleID, from the pool's cache or rules->list(). */
-    private function databaseRule(string $ruleID): ?BackupRule
+    /** The backup rule with ruleId, from the pool's cache or backups->list(). */
+    private function databaseRule(string $ruleId): ?BackupRule
     {
-        if (!isset($this->rules[$ruleID])) {
-            foreach ($this->client->rules->list() as $listedRule) {
+        if (!isset($this->rules[$ruleId])) {
+            foreach ((new Backups($this->daemon))->list() as $listedRule) {
                 $this->rules[$listedRule->id] = $listedRule;
             }
         }
-        return $this->rules[$ruleID] ?? null;
+        return $this->rules[$ruleId] ?? null;
     }
 
     /** Drops a lease whose lock this machine lost and throws lock_lost. */
     private function checkLease(PoolEntry $entry): void
     {
         try {
-            $status = $this->client->databases->get($entry->name);
-        } catch (LitebackupError $error) {
-            if ($error->errorCode !== ErrorCode::NOT_FOUND) {
+            $status = $this->databases->get($entry->name);
+        } catch (LitebackupException $error) {
+            if ($error->errorCode !== ErrorCode::NotFound) {
                 throw $error;
             }
             $status = null;
         }
-        if ($status !== null && $status->acquired && $status->state !== DatabaseStatus::STATE_CONFLICTED) {
+        if ($status !== null && $status->acquired && $status->state !== DatabaseState::Conflicted) {
             return;
         }
         $this->dropLostLease($entry);
-        throw new LitebackupError(
-            ErrorCode::LOCK_LOST,
+        throw Errors::fromCode(
+            ErrorCode::LockLost,
             'this machine no longer has the write lock of ' . $entry->name . ', so the pool dropped its lease; '
             . 'the next lease acquires it again',
         );
@@ -552,17 +541,17 @@ final class Pool
         if ($leaseSettings->path !== null && !$leaseSettings->requireExisting) {
             self::createEmptyFile($leaseSettings->path);
         }
-        $acquired = $this->client->databases->acquire(
+        $acquired = $this->databases->acquire(
             $entry->name,
             path: $leaseSettings->path,
             maintenance: $leaseSettings->maintenance,
             machineLabel: $this->settings->machineLabel,
-            timeout: $leaseSettings->acquireTimeout,
+            timeout: $leaseSettings->timeout,
             lockTimeout: $leaseSettings->lockTimeout,
-            existing: $leaseSettings->requireExisting,
+            requireExisting: $leaseSettings->requireExisting,
         );
         if (!$acquired->database->acquired) {
-            throw LitebackupError::invalidArgument($entry->name . " is a backup rule's database on this machine; use use for it");
+            throw Errors::invalidArgument($entry->name . " is a backup rule's database on this machine; use use for it");
         }
         $path = $acquired->database->path !== ''
             ? $acquired->database->path
@@ -576,7 +565,7 @@ final class Pool
             $entry->lastCallFailed = true;
             try {
                 $this->releaseLease($entry);
-            } catch (LeaseCleanupError $releaseError) {
+            } catch (LitebackupException $releaseError) {
                 throw new ErrorGroup('leasing ' . $entry->name, [$openError, $releaseError]);
             }
             throw $openError;
@@ -586,18 +575,10 @@ final class Pool
         $entry->leased = true;
     }
 
-    /** Syncs now and returns once the server, or the bucket with cloud, has the version the sync reached. */
-    private function waitDurable(string $name, string $durability): void
+    /** Syncs now and returns once the server, or the bucket with Bucket, has the version the sync reached. */
+    private function waitDurable(string $name, Durability $durability): void
     {
-        $status = $this->client->databases->sync($name);
-        if ($durability !== Durability::CLOUD) {
-            return;
-        }
-        $target = $status->syncedServer->version;
-        while ($status->syncedCloud->version < $target) {
-            Clock::sleep(self::$cloudPollSeconds);
-            $status = $this->client->databases->get($name);
-        }
+        $this->databases->sync($name, $durability);
     }
 
     /**
@@ -617,7 +598,7 @@ final class Pool
         [$durability, $offload] = $this->releaseDurabilityAndOffload($entry);
         $timeout = max($deadline - Clock::now(), self::MINIMUM_RELEASE_SECONDS);
         try {
-            $this->client->databases->release($entry->name, durability: $durability, offload: $offload, timeout: $timeout);
+            $this->databases->release($entry->name, durability: $durability, offload: $offload, timeout: $timeout);
         } catch (Throwable $error) {
             throw $this->releaseFailed($entry, $durability, $error);
         }
@@ -640,42 +621,41 @@ final class Pool
         $entry->leased = false;
     }
 
-    private function closeFailed(PoolEntry $entry, Throwable $error): LeaseCleanupError
+    private function closeFailed(PoolEntry $entry, Throwable $error): LitebackupException
     {
-        return new LeaseCleanupError(
-            LeaseCleanupError::STEP_CLOSE,
-            $entry->name,
+        return self::cleanupFailed(
+            new LeaseCleanup(LeaseCleanupStep::Close, $entry->name, $entry->path, acquired: true),
             'closing ' . $entry->name . ' failed, so it was not released and stays acquired by this machine: '
             . $error->getMessage() . '. Close every connection to ' . $entry->path . ', then call $pool->release('
             . json_encode($entry->name, JSON_UNESCAPED_SLASHES) . ') again',
-            ['step' => LeaseCleanupError::STEP_CLOSE, 'name' => $entry->name, 'path' => $entry->path, 'acquired' => true],
             $error,
         );
     }
 
-    private function releaseFailed(PoolEntry $entry, string $durability, Throwable $error): LeaseCleanupError
+    private function releaseFailed(PoolEntry $entry, Durability $durability, Throwable $error): LitebackupException
     {
-        return new LeaseCleanupError(
-            LeaseCleanupError::STEP_RELEASE,
-            $entry->name,
+        return self::cleanupFailed(
+            new LeaseCleanup(LeaseCleanupStep::Release, $entry->name, $entry->path, durability: $durability),
             'releasing ' . $entry->name . ' failed: ' . $error->getMessage() . '. Its file at ' . $entry->path
             . ' is intact and this machine might still have its write lock; call $pool->release('
             . json_encode($entry->name, JSON_UNESCAPED_SLASHES) . ') again',
-            ['step' => LeaseCleanupError::STEP_RELEASE, 'name' => $entry->name, 'path' => $entry->path, 'durability' => $durability],
             $error,
         );
     }
 
-    private function useCloseFailed(PoolEntry $entry, Throwable $error): LeaseCleanupError
+    private function useCloseFailed(PoolEntry $entry, Throwable $error): LitebackupException
     {
-        return new LeaseCleanupError(
-            LeaseCleanupError::STEP_CLOSE,
-            $entry->name,
+        return self::cleanupFailed(
+            new LeaseCleanup(LeaseCleanupStep::Close, $entry->name, $entry->path, acquired: false),
             'closing ' . $entry->name . ' after its last use failed, so it stays open and its rule does not offload it: '
             . $error->getMessage() . '. The pool tries again at its next call',
-            ['step' => LeaseCleanupError::STEP_CLOSE, 'name' => $entry->name, 'path' => $entry->path, 'acquired' => false],
             $error,
         );
+    }
+
+    private static function cleanupFailed(LeaseCleanup $cleanup, string $message, Throwable $error): LitebackupException
+    {
+        return new LitebackupException(ErrorCode::LeaseCleanupFailed, $message, previous: $error, leaseCleanup: $cleanup);
     }
 
     /**
@@ -695,7 +675,7 @@ final class Pool
             if ($entry->leased && $idleRelease !== null && $idle >= $idleRelease) {
                 try {
                     $this->releaseLease($entry);
-                } catch (LeaseCleanupError $error) {
+                } catch (LitebackupException $error) {
                     $this->releaseFailures[] = $error;
                 }
                 continue;
@@ -730,7 +710,7 @@ final class Pool
             $failure = array_shift($this->releaseFailures);
             $callback = $this->settings->onReleaseError;
             if ($callback === null) {
-                Warnings::report('the pool could not release ' . $failure->name . ': ' . $failure->getMessage());
+                Warnings::report('the pool could not release ' . ($failure->leaseCleanup->name ?? 'a database') . ': ' . $failure->getMessage());
                 continue;
             }
             $callback($failure);
@@ -742,12 +722,12 @@ final class Pool
      * there. The daemon treats an empty file as no copy: a new database when
      * the server has none, replaced by the server's head otherwise.
      */
-    public static function createEmptyFile(string $path): void
+    private static function createEmptyFile(string $path): void
     {
         $file = Wire::absolutePath($path);
         $directory = dirname($file);
         if (!is_dir($directory) && !@mkdir($directory, 0o777, true) && !is_dir($directory)) {
-            throw LitebackupError::invalidArgument('creating ' . $file . ' failed: ' . (error_get_last()['message'] ?? 'mkdir failed'));
+            throw Errors::invalidArgument('creating ' . $file . ' failed: ' . (error_get_last()['message'] ?? 'mkdir failed'));
         }
         $created = @fopen($file, 'x');
         if ($created !== false) {
@@ -756,7 +736,7 @@ final class Pool
         }
         clearstatcache(true, $file);
         if (!file_exists($file) && !is_link($file)) {
-            throw LitebackupError::invalidArgument('creating ' . $file . ' failed: ' . (error_get_last()['message'] ?? 'fopen failed'));
+            throw Errors::invalidArgument('creating ' . $file . ' failed: ' . (error_get_last()['message'] ?? 'fopen failed'));
         }
     }
 }

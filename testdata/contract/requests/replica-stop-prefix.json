@@ -10,7 +10,7 @@
     "path": "/v1/replicas/stop",
     "query": {},
     "body": {
-      "prefix": "tenants",
+      "name_prefix": "tenants",
       "directory": "{cwd}/replicas"
     }
   },

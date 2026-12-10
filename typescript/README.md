@@ -52,11 +52,11 @@ Each driver has its own subpath export with `databasePath(db)`, which runs that
 query, refuses in-memory databases with `invalid_argument`, and never guesses
 what a handle is:
 
-| Import | Path of a handle | Pool adapter |
-| --- | --- | --- |
+| Import                           | Path of a handle                | Pool adapter                  |
+| -------------------------------- | ------------------------------- | ----------------------------- |
 | `@litebackup/sdk/better-sqlite3` | `databasePath(db, { schema? })` | `adapter(Database, options?)` |
-| `@litebackup/sdk/node-sqlite` | `databasePath(db, { schema? })` | `adapter(options?)` |
-| `@litebackup/sdk/drizzle` | `databasePath(drizzleDb)` | the client's adapter |
+| `@litebackup/sdk/node-sqlite`    | `databasePath(db, { schema? })` | `adapter(options?)`           |
+| `@litebackup/sdk/drizzle`        | `databasePath(drizzleDb)`       | the client's adapter          |
 
 With any other driver, pass the filename, a `file:` URL, or the result of that query.
 
@@ -89,8 +89,40 @@ await pool.close();
 ```
 
 An acquire creates a database neither the server nor this machine has, an
-empty file at its path. `databases.acquire(name, { existing: true })`, and a
-lease with `requireExisting: true`, refuse it with `not_found` instead.
+empty file at its path. `databases.acquire(name, { requireExisting: true })`,
+and a lease with `requireExisting: true`, refuse it with `not_found` instead.
+`databases.tryAcquire` answers `null`, not `lock_unavailable`, while another
+machine holds the lock.
+
+To run a database on several machines, start a failover on each. The first
+machine to take the write lock is the origin; the others keep readonly
+replicas and take over when its lease runs out. `writerReady()` tells a health
+check whether this machine may take a write now:
+
+```ts
+import { mkdirSync } from "node:fs";
+import { createServer } from "node:http";
+import { Litebackup } from "@litebackup/sdk";
+
+mkdirSync("data", { recursive: true });
+const litebackup = new Litebackup();
+const failover = await litebackup.failovers.start("data/app.sqlite", {
+  onRoleChange: (role) => console.log(`this machine is now ${role}`),
+});
+createServer(async (_request, response) => {
+  const readiness = await failover.writerReady();
+  response.statusCode = readiness.ready ? 200 : 503;
+  response.end(readiness.reason ?? "ready");
+}).listen(8080);
+```
+
+`writerReady` never starts the daemon. A daemon that is not running, does
+not answer within the timeout (500 ms by default), or answers with an error
+makes it answer `unavailable` with the error attached rather than throw; only
+a bad argument, an untracked name, and a closed client throw. A lease within
+`minimumLease` (5 s by default) of running out answers `lease_short`. A
+callback that throws does not stop the failover: `onError` hears what it
+threw.
 
 An app that owns its databases outright acquires them at startup and drains its
 session at shutdown with `Lifecycle`:
@@ -135,7 +167,7 @@ not count), the signal runs `shutdown()`, writes a failure to stderr, and ends
 the process with the signal; a second signal ends it at once. When the app
 listens itself, its listener calls `await lifecycle.shutdown()` and exits.
 Under `litebackup run`, which drains after the app exits, the second drain is
-harmless. Under `litebackup run --drain-durability cloud`, leave
+harmless. Under `litebackup run --drain-durability bucket`, leave
 `drainOnShutdown` off: the SDK's drain waits only for the server.
 
 `pool.use(name, work)` keeps a backup rule's database open between calls
@@ -145,8 +177,8 @@ soon as no `use` call runs, so the rule can offload it safely. The adapters
 open existing files only, refusing a missing one with `not_found`.
 The adapters roll back what the work did not commit and never commit for you.
 For a scheduled job, await a foreground backup. It returns once your server has
-the version, which is enough in most cases; pass `durability: "cloud"` to wait for the
-bucket too:
+the version, which is enough in most cases; pass
+`{ durability: Durability.bucket }` to wait for the bucket too:
 
 ```ts
 import Database from "better-sqlite3";
@@ -164,6 +196,15 @@ await litebackup.backups.once(path);
 
 Every operation takes a `signal`; aborting stops the local wait, and the
 daemon may still finish. Errors are `LitebackupError` with `code`, `message`,
-`status`, `requestId`, `field`, and `attributes`. See the [SDK reference](https://github.com/litebackup/sdk/blob/main/docs/sdk-reference.md),
+`status`, `requestId`, and `field`; `isCode(error, ErrorCode.lockUnavailable)`
+tests the code and narrows `error` in a `catch` block. A `rule_exists` error's
+`rule` is the saved rule, and a `lease_cleanup_failed` error's `leaseCleanup`
+names the database a pool could not close or release.
+
+Event IDs and `after` are numbers, so they stop at `Number.MAX_SAFE_INTEGER`
+(2^53−1). A larger `after` is `invalid_argument`, and an event ID or log
+position above it from the daemon is `invalid_response` in `events.page`,
+`events.watch`, and failovers, never a rounded ID. A page's `cursor` is text
+and is sent exactly as given. See the [SDK reference](https://github.com/litebackup/sdk/blob/main/docs/sdk-reference.md),
 [integrations](https://github.com/litebackup/sdk/blob/main/docs/sqlite-integrations.md), and
 [changelog](https://github.com/litebackup/sdk/blob/main/CHANGELOG.md).

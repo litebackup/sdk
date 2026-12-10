@@ -5,16 +5,16 @@ declare(strict_types=1);
 namespace Litebackup\Tests\Unit;
 
 use Litebackup\ErrorCode;
-use Litebackup\LitebackupError;
+use Litebackup\Internal\Transport;
+use Litebackup\Internal\Wire;
+use Litebackup\LitebackupException;
 use Litebackup\Tests\Support\DaemonTestCase;
 use Litebackup\Tests\Support\FakeDaemon;
-use Litebackup\Transport;
-use Litebackup\Wire;
 
 /** HTTP framing, deadlines, connection reuse, and retries over the socket. */
 final class TransportTest extends DaemonTestCase
 {
-    private const HEAD = "HTTP/1.1 200 OK\r\nLitebackup-Client-Version: 1.2.0\r\n";
+    private const HEAD = "HTTP/1.1 200 OK\r\nLitebackup-Client-Version: 2.0.0\r\n";
 
     /**
      * @param array<string, mixed> $extra
@@ -36,7 +36,7 @@ final class TransportTest extends DaemonTestCase
         self::assertSame('hello', $transport->request('GET', '/v1/a', null, 5.0)->body);
         $chunked = $transport->request('GET', '/v1/b', null, 5.0);
         self::assertSame('abcde', $chunked->body);
-        self::assertSame('1.2.0', $chunked->clientVersion);
+        self::assertSame('2.0.0', $chunked->daemonVersion);
         self::assertSame('until the end', $transport->request('GET', '/v1/c', null, 5.0)->body);
         self::assertCount(3, $daemon->requests());
     }
@@ -60,7 +60,7 @@ final class TransportTest extends DaemonTestCase
         ]);
         $transport = new Transport($daemon->socketPath);
         $failure = $this->callFailure(fn() => $transport->request('POST', '/v1/a', '{}', 1.0));
-        self::assertContains($failure->errorCode, [ErrorCode::TIMEOUT, ErrorCode::CONNECTION_FAILED]);
+        self::assertContains($failure->errorCode, [ErrorCode::Timeout, ErrorCode::ConnectionFailed]);
     }
 
     public function testBadChunkSizeAndBadHttp(): void
@@ -70,9 +70,9 @@ final class TransportTest extends DaemonTestCase
             self::raw("SMTP ready\r\n\r\n"),
         ], ['ordered' => true]);
         $transport = new Transport($daemon->socketPath);
-        self::assertSame(ErrorCode::CONNECTION_FAILED, $this->callFailure(fn() => $transport->request('POST', '/v1/a', '{}', 2.0))->errorCode);
+        self::assertSame(ErrorCode::ConnectionFailed, $this->callFailure(fn() => $transport->request('POST', '/v1/a', '{}', 2.0))->errorCode);
         $notHttp = $this->callFailure(fn() => $transport->request('POST', '/v1/b', '{}', 2.0));
-        self::assertSame(ErrorCode::CONNECTION_FAILED, $notHttp->errorCode);
+        self::assertSame(ErrorCode::ConnectionFailed, $notHttp->errorCode);
         self::assertStringContainsString('not HTTP', $notHttp->getMessage());
     }
 
@@ -85,7 +85,7 @@ final class TransportTest extends DaemonTestCase
         $started = hrtime(true);
         $failure = $this->callFailure(fn() => $transport->request('GET', '/v1/a', null, 0.5));
         $elapsed = (hrtime(true) - $started) / 1e9;
-        self::assertSame(ErrorCode::TIMEOUT, $failure->errorCode);
+        self::assertSame(ErrorCode::Timeout, $failure->errorCode);
         self::assertStringContainsString('may still finish', $failure->getMessage());
         self::assertLessThan(2.0, $elapsed);
     }
@@ -136,7 +136,7 @@ final class TransportTest extends DaemonTestCase
         $transport = new Transport($daemon->socketPath);
         $transport->request('GET', '/v1/first', null, 5.0);
         $failure = $this->callFailure(fn() => $transport->request('GET', '/v1/second', null, 5.0));
-        self::assertSame(ErrorCode::CONNECTION_FAILED, $failure->errorCode);
+        self::assertSame(ErrorCode::ConnectionFailed, $failure->errorCode);
         self::assertSame(['/v1/first', '/v1/second', '/v1/second'], array_column($daemon->requests(), 'path'));
     }
 
@@ -148,7 +148,7 @@ final class TransportTest extends DaemonTestCase
         ]);
         $transport = new Transport($daemon->socketPath);
         $failure = $this->callFailure(fn() => $transport->request('GET', '/v1/first', null, 5.0));
-        self::assertSame(ErrorCode::CONNECTION_FAILED, $failure->errorCode);
+        self::assertSame(ErrorCode::ConnectionFailed, $failure->errorCode);
         self::assertSame(['/v1/first'], array_column($daemon->requests(), 'path'));
     }
 
@@ -162,7 +162,7 @@ final class TransportTest extends DaemonTestCase
         $transport = new Transport($daemon->socketPath);
         $transport->request('GET', '/v1/first', null, 5.0);
         $failure = $this->callFailure(fn() => $transport->request('GET', '/v1/second', null, 5.0));
-        self::assertSame(ErrorCode::CONNECTION_FAILED, $failure->errorCode);
+        self::assertSame(ErrorCode::ConnectionFailed, $failure->errorCode);
         self::assertSame(['/v1/first', '/v1/second'], array_column($daemon->requests(), 'path'));
     }
 
@@ -176,7 +176,7 @@ final class TransportTest extends DaemonTestCase
         $transport = new Transport($daemon->socketPath);
         $transport->request('GET', '/v1/first', null, 5.0);
         $failure = $this->callFailure(fn() => $transport->request('POST', '/v1/second', '{}', 5.0));
-        self::assertSame(ErrorCode::CONNECTION_FAILED, $failure->errorCode);
+        self::assertSame(ErrorCode::ConnectionFailed, $failure->errorCode);
         self::assertSame(['/v1/first', '/v1/second'], array_column($daemon->requests(), 'path'));
     }
 
@@ -195,7 +195,7 @@ final class TransportTest extends DaemonTestCase
     {
         $daemon = $this->startDaemon([self::raw(self::HEAD . 'Content-Length: ' . (Wire::RESPONSE_LIMIT + 1) . "\r\n\r\n")]);
         $transport = new Transport($daemon->socketPath);
-        self::assertSame(ErrorCode::INVALID_RESPONSE, $this->callFailure(fn() => $transport->request('GET', '/v1/a', null, 5.0))->errorCode);
+        self::assertSame(ErrorCode::InvalidResponse, $this->callFailure(fn() => $transport->request('GET', '/v1/a', null, 5.0))->errorCode);
     }
 
     public function testClosedTransportDeniesCalls(): void
@@ -203,21 +203,21 @@ final class TransportTest extends DaemonTestCase
         $daemon = $this->startDaemon([]);
         $transport = new Transport($daemon->socketPath);
         $transport->close();
-        self::assertSame(ErrorCode::CLOSED, $this->callFailure(fn() => $transport->request('GET', '/v1/a', null, 5.0))->errorCode);
+        self::assertSame(ErrorCode::Closed, $this->callFailure(fn() => $transport->request('GET', '/v1/a', null, 5.0))->errorCode);
     }
 
     public function testMissingSocketIsAConnectionFailure(): void
     {
         $transport = new Transport($this->workingDirectory . '/missing.sock');
-        self::assertSame(ErrorCode::CONNECTION_FAILED, $this->callFailure(fn() => $transport->request('GET', '/v1/a', null, 5.0))->errorCode);
+        self::assertSame(ErrorCode::ConnectionFailed, $this->callFailure(fn() => $transport->request('GET', '/v1/a', null, 5.0))->errorCode);
     }
 
     /** @param callable(): mixed $call */
-    private function callFailure(callable $call): LitebackupError
+    private function callFailure(callable $call): LitebackupException
     {
         try {
             $call();
-        } catch (LitebackupError $error) {
+        } catch (LitebackupException $error) {
             return $error;
         }
         self::fail('the call did not fail');

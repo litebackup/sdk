@@ -5,7 +5,11 @@ declare(strict_types=1);
 namespace Litebackup\Tests\Support;
 
 use DateTimeImmutable;
+use Generator;
 use Litebackup\Client;
+use Litebackup\Durability;
+use Litebackup\WatchMethod;
+use Litebackup\WriteProtection;
 use RuntimeException;
 use SplFileInfo;
 
@@ -25,11 +29,22 @@ final class ContractFixtures
         'backups.start' => 'source',
         'replicas.start_prefix' => 'prefix',
         'replicas.stop_prefix' => 'prefix',
-        'rules.stop' => 'id',
+        'backups.stop_rule' => 'id',
     ];
     /** Operations without a positional argument. */
-    private const NO_POSITIONAL = ['session.summary', 'session.status', 'session.shutdown', 'databases.page', 'events.page', 'rules.list', 'replicas.list'];
-    private const DURATION_KEYS = ['timeout', 'lock_timeout', 'wait', 'cleanup_timeout', 'latency'];
+    private const NO_POSITIONAL = [
+        'session.summary', 'session.status', 'session.shutdown', 'databases.page', 'databases.list',
+        'events.page', 'events.watch', 'backups.list', 'backups.page', 'replicas.list',
+    ];
+    /** Required arguments a fixture may leave out to see them refused; PHP passes them empty. */
+    private const REQUIRED = [
+        'databases.restore' => 'path',
+        'replicas.start_prefix' => 'directory',
+        'replicas.stop_prefix' => 'directory',
+    ];
+    /** Arguments a fixture names differently from the PHP parameter. */
+    private const RENAMED = ['session.status' => ['after' => 'cursor']];
+    private const DURATION_KEYS = ['timeout', 'lock_timeout', 'wait', 'cleanup_timeout', 'latency', 'minimum_lease'];
 
     /** @return list<string> */
     public static function names(string $fixtureDirectory): array
@@ -141,19 +156,33 @@ final class ContractFixtures
             $positional[] = self::pathArgument($args[$key] ?? null);
             unset($args[$key]);
         }
+        if (isset(self::REQUIRED[$operation]) && !array_key_exists(self::REQUIRED[$operation], $args)) {
+            $args[self::REQUIRED[$operation]] = '';
+        }
         $named = [];
         foreach ($args as $key => $value) {
-            $named[self::camelCase($key)] = match (true) {
-                in_array($key, self::DURATION_KEYS, true) => self::duration($value),
-                $key === 'time' && is_string($value) => new DateTimeImmutable($value),
-                default => self::pathArgument($value),
-            };
+            $named[self::camelCase(self::RENAMED[$operation][$key] ?? $key)] = self::argument($key, $value);
         }
         $target = $client->{$group};
         $callable = [$target, self::camelCase($method)];
         if (!is_callable($callable)) {
             throw new RuntimeException('no PHP method for ' . $operation);
         }
-        return $callable(...$positional, ...$named);
+        $result = $callable(...$positional, ...$named);
+        // A list() is a Generator, which sends nothing until it is read.
+        return $result instanceof Generator ? iterator_to_array($result, false) : $result;
+    }
+
+    /** A fixture argument as PHP takes it: seconds, a time, an enum case, or a path. */
+    public static function argument(string $key, mixed $value): mixed
+    {
+        return match (true) {
+            in_array($key, self::DURATION_KEYS, true) => self::duration($value),
+            $key === 'time' && is_string($value) => new DateTimeImmutable($value),
+            in_array($key, ['durability', 'offload_durability'], true) && is_string($value) => Durability::tryFrom($value) ?? Durability::Unknown,
+            $key === 'write_protection' && is_string($value) => WriteProtection::tryFrom($value) ?? WriteProtection::Unknown,
+            $key === 'watch' && is_string($value) => WatchMethod::tryFrom($value) ?? WatchMethod::Unknown,
+            default => self::pathArgument($value),
+        };
     }
 }

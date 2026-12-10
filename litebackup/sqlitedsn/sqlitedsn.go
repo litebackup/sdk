@@ -4,7 +4,7 @@
 //	dsn := "file:data/app.sqlite?_pragma=journal_mode(WAL)"
 //	db, err := sql.Open("sqlite", dsn)
 //	path, err := sqlitedsn.Modernc(dsn)
-//	_, err = client.StartBackup(ctx, path, nil)
+//	_, err = client.Backups.Start(ctx, path, nil)
 //
 // It follows each driver's own parsing and SQLite's URI rules, and refuses
 // in-memory and temporary databases, which have no file to back up. It imports

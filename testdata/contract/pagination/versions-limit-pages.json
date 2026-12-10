@@ -1,0 +1,70 @@
+{
+  "description": "A limit above the daemon's largest page, 1000, asks for at most 1000 versions a page.",
+  "operation": "databases.versions",
+  "args": {
+    "name": "main.sqlite",
+    "limit": 1500
+  },
+  "item_key": "version",
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "path": "/v1/databases/list-versions",
+        "query": {
+          "name": "main.sqlite",
+          "limit": "1000"
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "versions": [
+            {
+              "version": 1,
+              "state_digest": "d1",
+              "time": "2026-11-15T09:01:00Z"
+            },
+            {
+              "version": 2,
+              "state_digest": "d2",
+              "time": "2026-11-15T09:02:00Z"
+            }
+          ],
+          "next_cursor": "WyJhc2NlbmRpbmciLCIwMTk3YTAwMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwMDEiLDJd"
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/v1/databases/list-versions",
+        "query": {
+          "name": "main.sqlite",
+          "cursor": "WyJhc2NlbmRpbmciLCIwMTk3YTAwMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwMDEiLDJd",
+          "limit": "1000"
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "versions": [
+            {
+              "version": 3,
+              "state_digest": "d3",
+              "time": "2026-11-15T09:03:00Z"
+            }
+          ],
+          "next_cursor": null
+        }
+      }
+    }
+  ],
+  "expect": {
+    "items": [
+      1,
+      2,
+      3
+    ]
+  }
+}

@@ -32,7 +32,7 @@ fn credential_fixtures_tell_api_keys_from_join_tokens() {
         let checked = credential_type(Some(api_key));
         if let Some(expected) = fixture.get("expect") {
             let error = checked.expect_err(&format!("{} should be refused", path.display()));
-            assert_eq!(error.code(), expected["code"].as_str().expect("a code"), "{}", path.display());
+            assert_eq!(error.code().as_str(), expected["code"].as_str().expect("a code"), "{}", path.display());
             assert_eq!(error.message(), expected["message"].as_str().expect("a message"), "{}", path.display());
             for part in credential_parts(api_key) {
                 assert!(!error.message().contains(part), "{} repeats {part:?} of the credential", path.display());
@@ -84,7 +84,7 @@ fn a_missing_override_is_binary_not_found_without_falling_back() {
             unknown => panic!("an override type: {unknown:?}"),
         };
         let error = litebackup_binary(&environment, option).expect_err("a missing override");
-        assert_eq!(error.code(), fixture["code"].as_str().expect("code"));
+        assert_eq!(error.code().as_str(), fixture["code"].as_str().expect("code"));
         assert!(error.message().contains(fixture["message_contains"].as_str().expect("message_contains")));
         assert!(error.message().contains(&missing.display().to_string()), "{error}");
     }
@@ -120,6 +120,6 @@ fn the_installed_command_is_found_on_path_then_in_local_bin() {
     assert_eq!(litebackup_binary(&environment(Path::new("/nonexistent")), None).ok(), Some(local.clone()));
     std::fs::remove_file(&local).expect("removing it");
     let error = litebackup_binary(&environment(Path::new("/nonexistent")), None).expect_err("no binary");
-    assert_eq!(error.code(), "binary_not_found");
+    assert_eq!(error.code().as_str(), "binary_not_found");
     assert!(error.message().contains(INSTALL_COMMAND));
 }

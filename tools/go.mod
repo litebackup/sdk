@@ -4,10 +4,10 @@ go 1.27
 
 toolchain go1.27.4
 
-replace github.com/litebackup/sdk => ../
+replace github.com/litebackup/sdk/v2 => ../
 
 require (
-	github.com/litebackup/sdk v0.0.0-00010101000000-000000000000
+	github.com/litebackup/sdk/v2 v2.0.0-00010101000000-000000000000
 	github.com/mattn/go-sqlite3 v1.14.53
 	modernc.org/sqlite v1.62.0
 )

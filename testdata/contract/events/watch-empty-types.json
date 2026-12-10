@@ -1,0 +1,15 @@
+{
+  "description": "An empty types list is invalid_argument before anything is sent; leave types out to follow every type.",
+  "operation": "events.watch",
+  "args": {
+    "types": []
+  },
+  "item_key": "id",
+  "exchanges": [],
+  "expect": {
+    "items": [],
+    "error": {
+      "code": "invalid_argument"
+    }
+  }
+}

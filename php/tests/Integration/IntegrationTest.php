@@ -5,11 +5,17 @@ declare(strict_types=1);
 namespace Litebackup\Tests\Integration;
 
 use DateTimeImmutable;
+use Litebackup\AcquireDecision;
 use Litebackup\Client;
-use Litebackup\Failover;
+use Litebackup\DatabaseState;
+use Litebackup\Durability;
+use Litebackup\ErrorCode;
+use Litebackup\EventType;
 use Litebackup\Integrations\PdoSqlite;
-use Litebackup\LeaseCleanupError;
-use Litebackup\LitebackupError;
+use Litebackup\LeaseCleanupStep;
+use Litebackup\LitebackupException;
+use Litebackup\ReadinessReason;
+use Litebackup\Role;
 use Litebackup\Tests\Support\DaemonTestCase;
 use PDO;
 use PHPUnit\Framework\TestCase;
@@ -67,15 +73,16 @@ final class IntegrationTest extends TestCase
             $this->binary, 'server', 'run', '--development',
             '--data-directory', $this->serverDirectory,
             '--listen-address', $this->address, '--archive-delay', '1s', '--backup-latency', '100ms',
-            '--session-lease', '3s', '--session-heartbeat', '1s',
+            '--lease-duration', '3s', '--lease-renewal-interval', '1s',
             '--health-address', '127.0.0.1:0',
         ], [0 => ['file', '/dev/null', 'r'], 1 => ['file', $log, 'a'], 2 => ['file', $log, 'a']], $pipes, null, $this->environment);
         self::assertNotFalse($server);
         $this->server = $server;
         self::eventually(30, fn() => $this->joinToken('probe'));
-        $this->admin('bucket', 'create', '--provider', 's3', '--endpoint', 'file://' . $this->directory . '/bucket', '--bucket', 'bucket', '--name', 'local');
-        $this->admin('setup', 'complete', 'key_backup');
-        $this->admin('setup', 'complete', 'retention');
+        mkdir($this->directory . '/bucket', 0o700);
+        $this->admin('bucket', 'create', '--provider', 'local', '--bucket-directory', $this->directory . '/bucket', '--name', 'local');
+        $this->admin('setup', 'complete', 'recovery_key_backup');
+        $this->admin('setup', 'complete', 'backups');
     }
 
     protected function tearDown(): void
@@ -86,8 +93,8 @@ final class IntegrationTest extends TestCase
         // Stop the daemons before the server, because their shutdown ends their sessions on it.
         foreach ($this->clients as $client) {
             try {
-                $client->session->shutdown(durability: 'none');
-            } catch (LitebackupError) {
+                $client->session->shutdown(durability: Durability::None);
+            } catch (LitebackupException) {
             } finally {
                 $client->close();
             }
@@ -219,7 +226,7 @@ final class IntegrationTest extends TestCase
         $web1 = $this->connect('web-1');
         $web2 = $this->connect('web-2');
         $reader = $this->connect('reader');
-        self::assertNotSame('', $web1->clientVersion());
+        self::assertNotSame('', $web1->daemonVersion());
 
         $mainPath = $this->path('web-1', 'main.db');
         self::addItems($mainPath, 10);
@@ -231,15 +238,14 @@ final class IntegrationTest extends TestCase
         try {
             $web1->backups->start($mainPath, maximumLocalDatabases: 4);
             self::fail('changed settings were saved');
-        } catch (LitebackupError $error) {
-            self::assertSame('rule_exists', $error->errorCode);
-            self::assertIsArray($error->attributes['rule']);
-            self::assertSame($rule->id, $error->attributes['rule']['id']);
+        } catch (LitebackupException $error) {
+            self::assertSame(ErrorCode::RuleExists, $error->errorCode);
+            self::assertSame($rule->id, $error->rule()?->id);
         }
         $web1->databases->sync($rule->name);
         self::addItems($mainPath, 5);
         $synced = $web1->databases->sync($rule->name);
-        $versions = $web1->databases->versions('main.db');
+        $versions = iterator_to_array($web1->databases->versions('main.db'), false);
         self::assertGreaterThanOrEqual(2, count($versions));
         self::assertSame($synced->syncedServer->version, $versions[count($versions) - 1]->version);
         $restoredPath = $this->path('restored', 'main.db');
@@ -249,8 +255,8 @@ final class IntegrationTest extends TestCase
         try {
             $web2->databases->restore('main.db', path: $restoredPath);
             self::fail('an existing file was overwritten');
-        } catch (LitebackupError $error) {
-            self::assertSame('file_exists', $error->errorCode);
+        } catch (LitebackupException $error) {
+            self::assertSame(ErrorCode::FileExists, $error->errorCode);
         }
         $headPath = $this->path('restored', 'head.db');
         $web2->databases->restore('main.db', path: new SplFileInfo($headPath), time: new DateTimeImmutable());
@@ -258,23 +264,23 @@ final class IntegrationTest extends TestCase
 
         $replicaPath = $this->path('reader', 'main.db');
         $replica = $reader->replicas->start('main.db', path: $replicaPath);
-        self::assertSame('replica', $replica->role);
+        self::assertSame(Role::Replica, $replica->role);
         self::assertSame(15, self::countItems($replicaPath));
         self::assertCount(1, $reader->replicas->list()->replicas);
 
         $tenantPath = $this->path('web-1', '42.db');
         self::addItems($tenantPath, 4);
         $acquired = $web1->databases->acquire('tenants/42.db', path: $tenantPath, maintenance: true);
-        self::assertSame('created', $acquired->decision);
+        self::assertSame(AcquireDecision::Created, $acquired->decision);
         self::assertTrue($web1->databases->writer('tenants/42.db')->thisMachine);
         self::addItems($tenantPath, 2);
-        $released = $web1->databases->release('tenants/42.db', durability: 'server');
+        $released = $web1->databases->release('tenants/42.db', durability: Durability::Server);
         self::assertGreaterThanOrEqual(2, $released->database->syncedServer->version);
         $movedPath = $this->path('web-2', '42.db');
-        self::assertSame('downloaded', $web2->databases->acquire('tenants/42.db', path: $movedPath)->decision);
+        self::assertSame(AcquireDecision::Downloaded, $web2->databases->acquire('tenants/42.db', path: $movedPath)->decision);
         self::assertSame(6, self::countItems($movedPath));
         self::addItems($movedPath, 1);
-        $web2->databases->release('tenants/42.db', durability: 'server');
+        $web2->databases->release('tenants/42.db', durability: Durability::Server);
 
         // Writes the head never saw, made after web-2 moved the head on,
         // diverge: the copy is refused and left as it is, unless discardLocal.
@@ -282,14 +288,14 @@ final class IntegrationTest extends TestCase
         try {
             $web1->databases->acquire('tenants/42.db', path: $tenantPath);
             self::fail('a diverged copy was acquired');
-        } catch (LitebackupError $error) {
-            self::assertSame('conflict', $error->errorCode);
+        } catch (LitebackupException $error) {
+            self::assertTrue($error->isCode(ErrorCode::Conflict), $error->describe());
         }
         self::assertSame(9, self::countItems($tenantPath));
         $replaced = $web1->databases->acquire('tenants/42.db', path: $tenantPath, discardLocal: true);
-        self::assertSame('replaced', $replaced->decision);
+        self::assertSame(AcquireDecision::Replaced, $replaced->decision);
         self::assertSame(7, self::countItems($tenantPath));
-        $web1->databases->release('tenants/42.db', durability: 'server');
+        $web1->databases->release('tenants/42.db', durability: Durability::Server);
     }
 
     /**
@@ -301,7 +307,7 @@ final class IntegrationTest extends TestCase
         $worker = $this->connect('worker');
         $path = $this->path('worker', '7.sqlite');
         $pool = $worker->databases->pool(PdoSqlite::adapter());
-        $pool->lease('agents/7.sqlite', static function (object $connection): void {
+        $pool->lease('agents/7.sqlite', static function (PDO $connection): void {
             self::assertInstanceOf(PDO::class, $connection);
             $connection->exec('CREATE TABLE items (id INTEGER PRIMARY KEY, body BLOB)');
             for ($index = 0; $index < 3; $index++) {
@@ -309,11 +315,11 @@ final class IntegrationTest extends TestCase
             }
             $connection->exec('BEGIN');
             $connection->exec("INSERT INTO items (body) VALUES ('never committed')");
-        }, path: $path, durability: 'cloud', offload: true);
+        }, path: $path, durability: Durability::Bucket, offload: true);
         $pool->close();
         $status = $worker->databases->get('agents/7.sqlite');
-        self::assertSame('offloaded', $status->state);
-        self::assertSame($status->syncedServer->version, $status->syncedCloud->version);
+        self::assertSame(DatabaseState::Offloaded, $status->state);
+        self::assertSame($status->syncedServer->version, $status->syncedBucket->version);
         $back = $this->path('back', '7.sqlite');
         $worker->databases->restore('agents/7.sqlite', path: $back);
         self::assertSame(3, self::countItems($back));
@@ -330,17 +336,19 @@ final class IntegrationTest extends TestCase
         $path = $this->path('close', '9.sqlite');
         $pool = $worker->databases->pool(PdoSqlite::adapter());
         $retainedStatement = null;
-        $pool->lease('agents/9.sqlite', static function (object $connection) use (&$retainedStatement): void {
+        $pool->lease('agents/9.sqlite', static function (PDO $connection) use (&$retainedStatement): void {
             self::assertInstanceOf(PDO::class, $connection);
             $connection->exec('CREATE TABLE items (id INTEGER PRIMARY KEY, body BLOB)');
             $retainedStatement = $connection->query('SELECT count(*) FROM items');
-        }, path: $path, durability: 'server');
+        }, path: $path, durability: Durability::Server);
         try {
             $pool->close();
             self::fail('the pool closed');
-        } catch (LeaseCleanupError $error) {
-            self::assertSame(['lease_cleanup_failed', 'close'], [$error->errorCode, $error->step]);
-            self::assertSame(['step' => 'close', 'name' => 'agents/9.sqlite', 'path' => $path, 'acquired' => true], $error->attributes);
+        } catch (LitebackupException $error) {
+            $cleanup = $error->leaseCleanup;
+            self::assertNotNull($cleanup, $error->describe());
+            self::assertSame([ErrorCode::LeaseCleanupFailed, LeaseCleanupStep::Close], [$error->errorCode, $cleanup->step]);
+            self::assertSame(['agents/9.sqlite', $path, true], [$cleanup->name, $cleanup->path, $cleanup->acquired]);
         }
         self::assertTrue($worker->databases->writer('agents/9.sqlite')->thisMachine);
         $retainedStatement = null;
@@ -364,17 +372,33 @@ final class IntegrationTest extends TestCase
         $first->databases->sync('shared.db');
         $secondPath = $this->path('second', 'shared.db');
         $promoted = false;
-        $secondFailover = $second->failovers->start($secondPath, name: 'shared.db', onRoleChange: static function (string $role) use (&$promoted): void {
-            $promoted = $promoted || $role === Failover::ORIGIN;
+        $secondFailover = $second->failovers->start($secondPath, name: 'shared.db', onRoleChange: static function (Role $role) use (&$promoted): void {
+            $promoted = $promoted || $role === Role::Origin;
         });
-        self::assertSame(Failover::REPLICA, $secondFailover->role());
+        self::assertSame(Role::Replica, $secondFailover->role());
         self::eventually(30, fn() => self::assertSame(5, self::countItems($secondPath)));
+
+        // The daemon answers ready for the origin holding its lease, within
+        // the test server's 3 s lease, and not_origin for the replica.
+        self::eventually(30, function () use ($first, $firstFailover): void {
+            foreach ([$first->databases->writerReady('shared.db', minimumLease: 0.5, timeout: 2.0), $firstFailover->writerReady(0.5, 2.0)] as $readiness) {
+                self::assertTrue($readiness->ready, ($readiness->reason->value ?? '') . ' ' . ($readiness->error?->describe() ?? ''));
+                self::assertGreaterThan(0.5, $readiness->leaseRemainingSeconds);
+            }
+        });
+        self::assertSame(ReadinessReason::NotOrigin, $second->databases->writerReady('shared.db', timeout: 2.0)->reason);
+        try {
+            $first->databases->writerReady('untracked.db', timeout: 2.0);
+            self::fail('an untracked name answered');
+        } catch (LitebackupException $error) {
+            self::assertTrue($error->isCode(ErrorCode::NotFound), $error->describe());
+        }
 
         $this->kill('first');
         $killed = hrtime(true) / 1e9;
         // The old origin's follower loses its daemon, so its role is unknown at once.
         $firstFailover->follow(2.0);
-        self::assertSame(Failover::UNKNOWN, $firstFailover->role());
+        self::assertSame(Role::Unknown, $firstFailover->role());
         while (!$promoted && hrtime(true) / 1e9 - $killed < 30) {
             $secondFailover->follow(1.0);
         }
@@ -387,20 +411,21 @@ final class IntegrationTest extends TestCase
         $restarted = $this->reconnect('first');
         try {
             $restarted->failovers->start($firstPath, name: 'shared.db');
-        } catch (LitebackupError $error) {
-            self::assertSame('conflict', $error->errorCode);
+        } catch (LitebackupException $error) {
+            self::assertTrue($error->isCode(ErrorCode::Conflict), $error->describe());
         }
         self::eventually(60, function () use ($restarted, $firstPath): void {
             $cursor = null;
             do {
                 $page = $restarted->events->page(limit: 1000, cursor: $cursor);
-                foreach ($page->events as $event) {
-                    if ($event->type === 'denied' && $event->name === 'shared.db' && $event->path === $firstPath) {
+                foreach ($page->items as $event) {
+                    if ($event->type === EventType::Denied && $event->name === 'shared.db' && $event->path === $firstPath) {
                         return;
                     }
                 }
+                // An event page always has a next cursor; an empty page is the log's end.
                 $cursor = $page->nextCursor;
-            } while ($cursor !== null && $cursor !== '');
+            } while ($page->items !== []);
             self::fail('no denied event naming the file yet');
         });
         self::assertSame(8, self::countItems($firstPath));

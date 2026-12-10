@@ -1,6 +1,7 @@
 import { statSync } from "node:fs";
 
-import { ErrorCode, LitebackupError } from "./types.js";
+import { ErrorCode } from "./closed-sets.js";
+import { LitebackupError } from "./errors.js";
 
 /**
  * Refuses a path where no file exists with not_found: pool adapters open

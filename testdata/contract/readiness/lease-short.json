@@ -1,0 +1,29 @@
+{
+  "description": "Too little lease left is not ready.",
+  "operation": "databases.writer_ready",
+  "args": {
+    "name": "main.sqlite"
+  },
+  "request": {
+    "method": "GET",
+    "path": "/v1/databases/check-writer-readiness",
+    "query": {
+      "name": "main.sqlite"
+    }
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "name": "main.sqlite",
+      "ready": false,
+      "reason": "lease_short",
+      "lease_remaining_millis": 4900
+    }
+  },
+  "expect": {
+    "ready": false,
+    "reason": "lease_short",
+    "error": false,
+    "lease_remaining_maximum": "4900ms"
+  }
+}
