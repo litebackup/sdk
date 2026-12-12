@@ -1,7 +1,7 @@
 PATH
   remote: .
   specs:
-    litebackup (2.0.0)
+    litebackup (2.1.0.pre.beta.1)
 
 GEM
   remote: https://rubygems.org/

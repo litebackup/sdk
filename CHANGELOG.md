@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.1.0-beta.1
+
+- **Compatibility.** The 2.1.0 beta SDKs work with Litebackup clients from 2.0.0 onward.
+
 ## 2.0.0
 
 - **Requires litebackup client 2.0.0, installed fresh.** Install the server first, then the client,

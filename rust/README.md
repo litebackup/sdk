@@ -11,7 +11,7 @@ Add the crate `litebackup` from crates.io, at the version of the
 
 ```toml
 [dependencies]
-litebackup = "2.0.0"
+litebackup = "2.1.0-beta.1"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ```
 
@@ -32,6 +32,7 @@ install it with `curl -fsSL https://litebackup.com/cli.sh | bash`, or set
 - [Back up an app's database](#back-up-an-apps-database)
 - [Move a database between machines](#move-a-database-between-machines)
 - [Failovers](#failovers)
+- [Watch events](#watch-events)
 - [Features](#features)
 - [Errors](#errors)
 - [Minimum Rust version](#minimum-rust-version)
@@ -129,7 +130,7 @@ this machine, so no other machine writes it, and keeps the lock until the
 pool releases it. With the `rusqlite` feature:
 
 ```toml
-litebackup = { version = "2.0.0", features = ["rusqlite"] }
+litebackup = { version = "2.1.0-beta.1", features = ["rusqlite"] }
 ```
 
 ```rust
