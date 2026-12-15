@@ -157,10 +157,9 @@ A database name has one writer. Either:
   `tenants/ID.sqlite` names so a tenant's identity survives a move.
 - Use shard prefixes such as `shards/eu-1/ID.sqlite` when those are deliberately
   separate namespaces. Include the prefix when restoring or replicating.
-- Lease tenants that move between machines from a pool (`pool.lease`), as in
-  the [agent example](sqlite-agent-state.md): a lease keeps the tenant until
-  it is idle for a minute, released, or the pool closes; another machine's
-  lease with `lockTimeout` waits for that.
+- Lease tenants that move between machines from a pool (`pool.lease`). See
+  [pools and leases](sdk-contract.md#pools-and-leases) for release timing and
+  lock timeouts.
 
 Do not start the same directory backup on multiple machines with independent
 copies and expect them to merge. The second origin receives `busy`.

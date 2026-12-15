@@ -56,9 +56,6 @@ func TestReadmeExample(t *testing.T) {
 			"path": "data/main.sqlite",
 		}
 	})
-	daemon.route("POST /v1/databases/sync", func(*fakeRequest) (int, any) {
-		return http.StatusOK, databaseStatus("main.sqlite", "origin", "synced", 3, 3)
-	})
 	client, err := Connect(t.Context(), &ConnectArgs{SocketPath: daemon.socket})
 	if err != nil {
 		t.Fatal(err)
@@ -79,9 +76,8 @@ func TestReadmeExample(t *testing.T) {
 		!strings.HasSuffix(fmt.Sprint(started[0].Body["path"]), "/data/main.sqlite") {
 		t.Fatalf("the example started %v", started)
 	}
-	if synced := daemon.received("/v1/databases/sync"); len(synced) != 1 ||
-		synced[0].Body["name"] != "main.sqlite" {
-		t.Fatalf("the example synced %v", synced)
+	if synced := daemon.received("/v1/databases/sync"); len(synced) != 0 {
+		t.Fatalf("starting a background backup unexpectedly requested a sync: %v", synced)
 	}
 }
 
@@ -91,16 +87,10 @@ func readmeExample(ctx context.Context, path string) {
 	if err != nil {
 		log.Fatal(err)
 	}
-	rule, err := client.Backups.Start(ctx, path, nil)
+	_, err = client.Backups.Start(ctx, path, nil)
 	if err != nil {
 		log.Fatal(err)
 	}
-	// Optional: wait until your server has it.
-	synced, err := client.Databases.Sync(ctx, rule.Name, nil)
-	if err != nil {
-		log.Fatal(err)
-	}
-	fmt.Printf("%s version %d is on your server\n", rule.Name, synced.SyncedServer.Version)
 }
 
 // readmeExampleSource returns readmeExample's body as the README writes it:

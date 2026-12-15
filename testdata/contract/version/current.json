@@ -1,5 +1,5 @@
 {
   "description": "The current daemon version is accepted.",
-  "client_version": "2.1.0-beta.1",
+  "client_version": "2.1.0",
   "accepted": true
 }

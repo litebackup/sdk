@@ -3,7 +3,7 @@
 <p align="center"><strong>Use SQLite in production.</strong></p>
 
 <p align="center">
-Litebackup gives your app continuous SQLite backups, read replicas, and automatic failover.<br>
+Litebackup backs up SQLite while your app writes and keeps readonly replicas on other machines.<br>
 Keep your SQLite driver, run your own server, and restore from your own bucket.
 </p>
 
@@ -25,11 +25,10 @@ Keep your SQLite driver, run your own server, and restore from your own bucket.
 </p>
 
 [![Watch how to use SQLite in production with
-Litebackup](https://litebackup-cdn.com/media/e78e0e688b92fe65-litebackup-light-poster.jpg)](media/litebackup.mp4)
+Litebackup](https://litebackup-cdn.com/media/97269f05b15efac8-litebackup-poster.jpg)](media/litebackup.mp4)
 
-Start continuous backups with one command or one line of code. Find a deleted order in an earlier
-backup, run the same query in the terminal editor, and ask your agent to chart the busiest hours
-using live order data over MCP.
+See how SQLite runs queries locally, how Litebackup saves encrypted backups in object
+storage, and how to recover a dropped table from an earlier database version.
 
 [Watch on litebackup.com](https://litebackup.com/overview#video) · [Download the
 MP4](https://raw.githubusercontent.com/litebackup/sdk/main/media/litebackup.mp4)
@@ -37,9 +36,9 @@ MP4](https://raw.githubusercontent.com/litebackup/sdk/main/media/litebackup.mp4)
 <!-- mdformat-toc start --slug=github --no-anchors --maxlevel=2 --minlevel=2 -->
 
 - [Why Litebackup](#why-litebackup)
+- [What you can build](#what-you-can-build)
 - [Common questions](#common-questions)
 - [Getting started](#getting-started)
-- [What you can build](#what-you-can-build)
 - [More questions](#more-questions)
 - [Documentation](#documentation)
 - [License](#license)
@@ -50,15 +49,32 @@ MP4](https://raw.githubusercontent.com/litebackup/sdk/main/media/litebackup.mp4)
 
 - **Your app stays on SQLite.** It reads and writes a local file at local
   speed, with the driver it already uses.
-- **Every change is backed up.** A background client sends changes to your
-  server as your app writes, so a restore brings back everything up to the
-  last sync.
-- **Restore any version.** Bring back the newest copy, or the database as it
-  was at any time your retention keeps, on any machine.
+- **Continuous backups.** Your app writes to a local SQLite file. A background
+  client sends committed changes to your Litebackup server.
+- **Restore a version.** Open a saved version in the console or restore it to
+  a new file on a joined machine.
 - **Your bucket, your keys.** Versions are encrypted and archived to S3, R2,
   Google Cloud Storage, or any S3-compatible bucket you own.
-- **Live read replicas.** Serve reads from local SQLite copies on other machines.
-- **Automatic failover.** Let a standby take over writes if the writer goes down.
+- **Readonly replicas.** Serve reads from local SQLite copies on other machines.
+- **Live SQL.** Inspect the live file from the console or [edit a test order](https://litebackup.com/overview#edit-order)
+  with write access enabled.
+
+## What you can build
+
+- [Back up SQLite while your app writes][live-backup]. Keep using the file and SQLite driver
+  your app already uses.
+- [Back up SQLite for AI agents][agent-backups]. Keep a version history of the agent's local
+  memory, tasks, and results.
+- [Back up SQLite on IoT devices][iot-backups]. Save each device's local database and restore
+  a copy if a device needs replacing.
+- [Back up SQLite for SaaS][saas-backups]. Back up a directory of tenant databases and
+  restore one tenant's file at a time.
+
+Follow the [readonly replica guide](https://litebackup.com/sdk-sqlite-replication) to run
+queries against a local copy on a reporting machine. The [multitenancy
+guide](docs/sqlite-multitenancy.md) covers offloading idle tenant files to save disk.
+See [autoscaling](https://litebackup.com/sqlite-autoscaling) for machines that come and go
+and the [product overview](https://litebackup.com/overview) for a look at the console.
 
 ## Common questions
 
@@ -133,14 +149,8 @@ Go, PHP, and Rust apps install it with
 
 ### 3. Back up a database
 
-Register the file your app opens. The call returns once the backup rule is
-saved, and the client backs up every later change in the background. Calling
-it again on the next start returns the same rule.
-
-A change waits at most the backup latency before the client sends it: 10 s
-unless your server sets another, or the rule sets its own with `latency`, from
-1 ms up to a day. `sync` skips that wait and returns once your server has the
-database.
+Register the file your app opens. Once the client saves the rule, it backs up changes
+in the background. Starting the same rule again returns the existing rule.
 
 ```ts
 import { mkdirSync } from "node:fs";
@@ -154,9 +164,9 @@ db.exec("CREATE TABLE IF NOT EXISTS notes (body TEXT)");
 db.prepare("INSERT INTO notes (body) VALUES (?)").run("hello");
 
 const litebackup = new Litebackup();
-const rule = await litebackup.backups.start(path);
-const status = await litebackup.databases.sync(rule.name); // optional: wait until your server has it
-console.log(`${rule.name} version ${status.syncedServer.version} is on your server`);
+await litebackup.backups.start(path);
+litebackup.close();
+db.close();
 ```
 
 <details>
@@ -176,9 +186,8 @@ db.execute("INSERT INTO notes (body) VALUES (?)", ("hello",))
 db.commit()
 
 with Litebackup() as litebackup:
-    rule = litebackup.backups.start(path)
-    status = litebackup.databases.sync(rule.name)  # optional: wait until your server has it
-    print(f"{rule.name} version {status.synced_server.version} is on your server")
+    litebackup.backups.start(path)
+db.close()
 ```
 
 </details>
@@ -193,7 +202,6 @@ package main
 import (
 	"context"
 	"database/sql"
-	"fmt"
 	"log"
 	"os"
 
@@ -223,23 +231,14 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	rule, err := client.Backups.Start(ctx, path, nil)
+	_, err = client.Backups.Start(ctx, path, nil)
 	if err != nil {
 		log.Fatal(err)
 	}
-	// Optional: wait until your server has it.
-	synced, err := client.Databases.Sync(ctx, rule.Name, nil)
-	if err != nil {
-		log.Fatal(err)
-	}
-	fmt.Printf("%s version %d is on your server\n", rule.Name, synced.SyncedServer.Version)
 }
 ```
 
 Add the driver with `go get modernc.org/sqlite`.
-An app whose database moves between machines acquires it at startup and drains
-at shutdown with `litebackup.NewLifecycle`; see
-[Go](docs/sqlite-go.md#acquire-at-startup-drain-at-shutdown).
 
 </details>
 
@@ -254,8 +253,9 @@ litebackup start data/main.sqlite
 
 ### 4. Restore it
 
-Restore the newest version, or the database as it was at any time your
-retention keeps, into a new file on this or any joined machine:
+In **Databases**, select `main.sqlite` and open a saved version under **Restore**.
+Check that `notes` contains `hello`. Now restore the latest version into a new file.
+Use one of the following examples and choose an unused destination.
 
 ```ts
 import Database from "better-sqlite3";
@@ -281,39 +281,23 @@ print(sqlite3.connect("data/restored.sqlite").execute("SELECT body FROM notes").
 
 ```sh
 litebackup restore main.sqlite "${PWD}/data/restored.sqlite"
-litebackup restore main.sqlite "${PWD}/data/before.sqlite" --time 2026-11-15T09:30:00Z
 ```
 
 </details>
 
-A restore writes a new file and never overwrites an existing one. To roll
-back under the same name, `litebackup revert main.sqlite --version 2`
-publishes that version as the newest. Every later version stays restorable.
-[Point-in-time restore](docs/sqlite-restore.md)
-
-## What you can build
-
-| Use case                                                                                     | Guide                                                                        |
-| -------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------- |
-| A database for every tenant, backed up with one glob                                         | [Multitenancy](docs/sqlite-multitenancy.md)                                  |
-| Agent or customer state that moves between machines                                          | [Agent state](docs/sqlite-agent-state.md)                                    |
-| Live readonly replicas on other machines                                                     | [Replication](docs/sqlite-replication.md)                                    |
-| An app that keeps writing when a server goes down                                            | [High availability](https://litebackup.com/failover)                         |
-| Backups from cron, CI, or a serverless function                                              | [One-shot jobs](docs/sqlite-backup-script.md)                                |
-| better-sqlite3, node:sqlite, Drizzle, sqlite3, aiosqlite, SQLAlchemy, Django, FastAPI, or Go | [Integrations](docs/sqlite-integrations.md)                                  |
-| The client as a service or in Docker                                                         | [Client runtime](docs/litebackup-client.md), [Docker](docs/sqlite-docker.md) |
+Your app keeps using `main.sqlite`. Open `restored.sqlite` to inspect the copy.
+[Choose an earlier version](docs/sqlite-restore.md) if you need the state before a change.
 
 ## More questions
 
 <details>
 <summary><strong>When should my code wait for a backup?</strong></summary>
 
-Usually never. `backups.start` saves the rule and returns, and the client
-uploads in the background. Foreground jobs (`backups.once`,
-`litebackup backup`) and releasing a database you acquired wait for your
-server by default. Your server archives each version to your bucket after
-its archive delay, so wait for `bucket` only when a job's machine goes away
-afterwards and holds the only copy.
+`backups.start` saves the rule and returns, and the client uploads in the
+background. Call `databases.sync` when your next step needs to know the
+server has the backup. At each archive, your server encrypts the latest version
+and sends it to your bucket. Use the [console](https://litebackup.com/overview)
+to check when a version has reached your server and bucket.
 
 </details>
 
@@ -335,9 +319,15 @@ own key; an API key is used as it is.
 | [Live SQLite backup](docs/sqlite-live-backup.md)    | Backing up a running database and its WAL                 |
 | [Recover deleted rows](docs/sqlite-deleted-rows.md) | Restoring selected records without replacing the database |
 | [Storage providers](docs/sqlite-cloud-backup.md)    | S3, R2, Google Cloud Storage, and S3-compatible buckets   |
+| [Integrations](docs/sqlite-integrations.md)         | SQLite drivers and frameworks                             |
 | [Troubleshooting](docs/sqlite-backup-errors.md)     | Join failures, name conflicts, timeouts, and diagnostics  |
 | [Changelog](CHANGELOG.md)                           | What each release changes                                 |
 
 ## License
 
 The SDKs are released under the [MIT License](LICENSE).
+
+[agent-backups]: https://litebackup.com/sqlite-backups-for-ai-agents
+[iot-backups]: https://litebackup.com/sqlite-backups-for-iot-devices
+[live-backup]: https://litebackup.com/back-up-sqlite-while-your-app-writes
+[saas-backups]: https://litebackup.com/sqlite-backups-for-saas

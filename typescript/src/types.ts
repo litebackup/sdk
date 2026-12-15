@@ -1,5 +1,5 @@
 /** The SDK version sent with every call. */
-export const sdkVersion = "2.1.0-beta.1";
+export const sdkVersion = "2.1.0";
 
 /** The oldest daemon this SDK talks to; connecting to an older one fails with daemon_unsupported. */
 export const minimumDaemonVersion = "2.0.0";

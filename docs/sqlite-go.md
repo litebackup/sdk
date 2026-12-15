@@ -307,10 +307,8 @@ is then not released and stays acquired here. A failed close or release is
 a `*litebackup.Error` whose `Code` is `litebackup.CodeLeaseCleanupFailed`
 and whose `LeaseCleanup.Step` is `LeaseCleanupStepClose` or
 `LeaseCleanupStepRelease`; `errors.As` finds it, and it unwraps to the
-failure. Complete programs are in
-[examples/goapp/tenants](../examples/goapp/tenants/main.go) and
-[examples/goapp/agent](../examples/goapp/agent/main.go). See
-[agents](sqlite-agent-state.md) for leases and offloading.
+failure. See the [runnable tenant example](../examples/goapp/tenants/main.go)
+and the [pool contract](sdk-contract.md#pools-and-leases).
 
 ## Iterate pages
 

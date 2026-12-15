@@ -11,7 +11,7 @@ Add the crate `litebackup` from crates.io, at the version of the
 
 ```toml
 [dependencies]
-litebackup = "2.1.0-beta.1"
+litebackup = "2.1.0"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ```
 
@@ -130,7 +130,7 @@ this machine, so no other machine writes it, and keeps the lock until the
 pool releases it. With the `rusqlite` feature:
 
 ```toml
-litebackup = { version = "2.1.0-beta.1", features = ["rusqlite"] }
+litebackup = { version = "2.1.0", features = ["rusqlite"] }
 ```
 
 ```rust

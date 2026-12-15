@@ -444,7 +444,7 @@ that succeeded, a cleanup timeout that holds after cancellation, rollback of
 what the work did not commit, and `lease_cleanup_failed` errors whose lease
 cleanup says how to recover.
 
-See [agent state](sqlite-agent-state.md) for retries and concurrency.
+See [pools and leases](sdk-contract.md#pools-and-leases) for concurrency and cleanup rules.
 
 ## Supported drivers and frameworks
 
