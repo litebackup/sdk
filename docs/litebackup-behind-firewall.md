@@ -17,7 +17,7 @@ docker load -i litebackup-server-VERSION-linux-amd64.tar
 docker tag ghcr.io/litebackup/server:VERSION-amd64 ghcr.io/litebackup/server:VERSION
 ```
 
-Replace `VERSION` with the release, such as `2.1.0`, here and in the
+Replace `VERSION` with the release, such as `2.1.1`, here and in the
 examples below.
 
 <!-- mdformat-toc start --slug=github --no-anchors --maxlevel=2 --minlevel=2 -->
