@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "litebackup"
-version = "2.1.2"
+version = "2.1.3"
 description = "Continuous backups, live read replicas, and automatic failover for SQLite"
 readme = "README.md"
 license = "MIT"

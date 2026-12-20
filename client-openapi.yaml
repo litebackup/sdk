@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: Litebackup socket API
-  version: 2.1.2
+  version: 2.1.3
   description: The Litebackup client's unix-socket API for SDKs and the litebackup CLI. Every call carries Litebackup-SDK-Version; responses carry Litebackup-Client-Version and Litebackup-Minimum-SDK-Version, and an SDK older than the minimum is denied with 426 sdk_unsupported. A query parameter or body field a route does not define is 400 invalid_argument naming it in field.
 paths:
   /v1/status/get:

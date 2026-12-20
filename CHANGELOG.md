@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.1.3
+
+- **Compatibility.** The 2.1.3 SDKs work with Litebackup clients from 2.0.0 onward.
+
 ## 2.1.2
 
 - **Compatibility.** The 2.1.2 SDKs work with Litebackup clients from 2.0.0 onward.

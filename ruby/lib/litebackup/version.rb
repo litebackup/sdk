@@ -2,7 +2,7 @@
 
 module Litebackup
   # Sent with every call. Daemons refuse SDKs older than their minimum with sdk_unsupported.
-  VERSION = "2.1.2"
+  VERSION = "2.1.3"
   # Connecting to an older daemon fails with daemon_unsupported.
   MINIMUM_DAEMON_VERSION = "2.0.0"
 end
