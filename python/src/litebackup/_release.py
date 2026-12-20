@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from typing import Any
 
 RELEASE_KEYS: dict[str, str] = {
-    "01a21b80-c106-7d2a-ab03-c305fbb7d46f": "iUAcapVFbnp7ojjxLMff2rnx4XZR5wLfLhnjoJY1hhI",
+    "01a28f47-3f85-72f4-9b70-ad0cb8108be5": "ny3mpcxEcsgjPA_nmv9Mfln8aiCnZnca31Jcnk6tFmc",
 }
 """Litebackup's Ed25519 release keys by key ID, base64url without padding, as the litebackup command checks them."""
 

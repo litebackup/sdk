@@ -1,0 +1,150 @@
+{
+  "count": 3,
+  "packages": [
+    {
+      "description": "The litebackup command for Linux and macOS: protects databases on the machine it runs on and manages your instance.",
+      "executable": "litebackup",
+      "install_scope": "user",
+      "installation_available": true,
+      "name": "litebackup command",
+      "releases": [
+        {
+          "artifacts": [
+            {
+              "architecture": "amd64",
+              "filename": "litebackup-linux-amd64",
+              "image": null,
+              "name": "litebackup-linux-amd64",
+              "os": "linux",
+              "platforms": [],
+              "sha256": "b7cdf20d0e030e86de8aa6147a983f90258837b91a58a64bf8d06fa0e8bb7653",
+              "size": 63944712,
+              "type": "file",
+              "url": "https://litebackup-cdn.com/litebackup/2.1.2/litebackup-linux-amd64"
+            },
+            {
+              "architecture": "arm64",
+              "filename": "litebackup-linux-arm64",
+              "image": null,
+              "name": "litebackup-linux-arm64",
+              "os": "linux",
+              "platforms": [],
+              "sha256": "64bf71deece5304d875620458a833ddf9b0eb0d22c96497154ac91d2a7072fb2",
+              "size": 58572888,
+              "type": "file",
+              "url": "https://litebackup-cdn.com/litebackup/2.1.2/litebackup-linux-arm64"
+            },
+            {
+              "architecture": "amd64",
+              "filename": "litebackup-darwin-amd64",
+              "image": null,
+              "name": "litebackup-darwin-amd64",
+              "os": "darwin",
+              "platforms": [],
+              "sha256": "abc13bb5f4fa1340ce1bce36bc0c75079d0b466098704142f86ab5afd6f5613a",
+              "size": 63835528,
+              "type": "file",
+              "url": "https://litebackup-cdn.com/litebackup/2.1.2/litebackup-darwin-amd64"
+            },
+            {
+              "architecture": "arm64",
+              "filename": "litebackup-darwin-arm64",
+              "image": null,
+              "name": "litebackup-darwin-arm64",
+              "os": "darwin",
+              "platforms": [],
+              "sha256": "c5d3138eb1f6c059a7f4e9cb960f69bc85ec3438cb7d2eaed08fb1b44f3990d5",
+              "size": 59094162,
+              "type": "file",
+              "url": "https://litebackup-cdn.com/litebackup/2.1.2/litebackup-darwin-arm64"
+            }
+          ],
+          "channels": [
+            "stable"
+          ],
+          "signature": {
+            "key_id": "01a28f47-3f85-72f4-9b70-ad0cb8108be5",
+            "document": "eyJ2ZXJzaW9uIjoiMi4xLjIiLCJhcnRpZmFjdHMiOlt7Im5hbWUiOiJsaXRlYmFja3VwLWxpbnV4LWFtZDY0IiwiZmlsZW5hbWUiOiJsaXRlYmFja3VwLWxpbnV4LWFtZDY0IiwidXJsIjoiaHR0cHM6Ly9saXRlYmFja3VwLWNkbi5jb20vbGl0ZWJhY2t1cC8yLjEuMi9saXRlYmFja3VwLWxpbnV4LWFtZDY0Iiwic2hhMjU2IjoiMDdjZGYyMGQwZTAzMGU4NmRlOGFhNjE0N2E5ODNmOTAyNTg4MzdiOTFhNThhNjRiZjhkMDZmYTBlOGJiNzY1MyIsInNpemUiOjYzOTQ0NzEyLCJvcyI6ImxpbnV4IiwiYXJjaGl0ZWN0dXJlIjoiYW1kNjQifSx7Im5hbWUiOiJsaXRlYmFja3VwLWxpbnV4LWFybTY0IiwiZmlsZW5hbWUiOiJsaXRlYmFja3VwLWxpbnV4LWFybTY0IiwidXJsIjoiaHR0cHM6Ly9saXRlYmFja3VwLWNkbi5jb20vbGl0ZWJhY2t1cC8yLjEuMi9saXRlYmFja3VwLWxpbnV4LWFybTY0Iiwic2hhMjU2IjoiNjRiZjcxZGVlY2U1MzA0ZDg3NTYyMDQ1OGE4MzNkZGY5YjBlYjBkMjJjOTY0OTcxNTRhYzkxZDJhNzA3MmZiMiIsInNpemUiOjU4NTcyODg4LCJvcyI6ImxpbnV4IiwiYXJjaGl0ZWN0dXJlIjoiYXJtNjQifSx7Im5hbWUiOiJsaXRlYmFja3VwLWRhcndpbi1hbWQ2NCIsImZpbGVuYW1lIjoibGl0ZWJhY2t1cC1kYXJ3aW4tYW1kNjQiLCJ1cmwiOiJodHRwczovL2xpdGViYWNrdXAtY2RuLmNvbS9saXRlYmFja3VwLzIuMS4yL2xpdGViYWNrdXAtZGFyd2luLWFtZDY0Iiwic2hhMjU2IjoiYWJjMTNiYjVmNGZhMTM0MGNlMWJjZTM2YmMwYzc1MDc5ZDBiNDY2MDk4NzA0MTQyZjg2YWI1YWZkNmY1NjEzYSIsInNpemUiOjYzODM1NTI4LCJvcyI6ImRhcndpbiIsImFyY2hpdGVjdHVyZSI6ImFtZDY0In0seyJuYW1lIjoibGl0ZWJhY2t1cC1kYXJ3aW4tYXJtNjQiLCJmaWxlbmFtZSI6ImxpdGViYWNrdXAtZGFyd2luLWFybTY0IiwidXJsIjoiaHR0cHM6Ly9saXRlYmFja3VwLWNkbi5jb20vbGl0ZWJhY2t1cC8yLjEuMi9saXRlYmFja3VwLWRhcndpbi1hcm02NCIsInNoYTI1NiI6ImM1ZDMxMzhlYjFmNmMwNTlhN2Y0ZTljYjk2MGY2OWJjODVlYzM0MzhjYjdkMmVhZWQwOGZiMWI0NGYzOTkwZDUiLCJzaXplIjo1OTA5NDE2Miwib3MiOiJkYXJ3aW4iLCJhcmNoaXRlY3R1cmUiOiJhcm02NCJ9XX0",
+            "signature": "mFbnwKFWqvXggSNs6mwtlPPYCEKP2ngo5UR39Rapxyh2Wgl2KXl-qII3Nk8uUsfUq3tEwzZMt-B7NW01ZZoSBg"
+          },
+          "version": "2.1.2"
+        }
+      ],
+      "slug": "cli",
+      "type": "cli"
+    },
+    {
+      "description": "The Litebackup server, installed and kept up to date by the Apps launcher.",
+      "executable": null,
+      "install_scope": null,
+      "installation_available": true,
+      "name": "Litebackup server",
+      "releases": [],
+      "slug": "server",
+      "type": "daemon"
+    },
+    {
+      "description": "The Litebackup server as a container image, pinned by digest, for servers that run with a license file behind your own proxy.",
+      "executable": null,
+      "install_scope": null,
+      "installation_available": false,
+      "name": "Litebackup server image",
+      "releases": [
+        {
+          "artifacts": [
+            {
+              "architecture": null,
+              "filename": null,
+              "image": "ghcr.io/litebackup/server@sha256:6402591c2067bc6ef6447a292216e616838807951b578d377134d90d4ed7c525",
+              "name": "litebackup-server",
+              "os": null,
+              "platforms": [
+                "linux/amd64",
+                "linux/arm64"
+              ],
+              "sha256": null,
+              "size": 0,
+              "type": "image",
+              "url": null
+            },
+            {
+              "architecture": "amd64",
+              "filename": "litebackup-server-2.1.2-linux-amd64.tar",
+              "image": null,
+              "name": "litebackup-server-linux-amd64",
+              "os": "linux",
+              "platforms": [],
+              "sha256": "98f8912890e3c90966e93efe6944a1df05cdbebc189f5414172427887b2fc35a",
+              "size": 312628736,
+              "type": "file",
+              "url": "https://litebackup-cdn.com/litebackup/2.1.2/litebackup-server-2.1.2-linux-amd64.tar"
+            },
+            {
+              "architecture": "arm64",
+              "filename": "litebackup-server-2.1.2-linux-arm64.tar",
+              "image": null,
+              "name": "litebackup-server-linux-arm64",
+              "os": "linux",
+              "platforms": [],
+              "sha256": "6082468b29101de95a125cce8cb80c8d8cd9a1c412e6bcd413878999111068aa",
+              "size": 307256832,
+              "type": "file",
+              "url": "https://litebackup-cdn.com/litebackup/2.1.2/litebackup-server-2.1.2-linux-arm64.tar"
+            }
+          ],
+          "channels": [
+            "stable"
+          ],
+          "signature": {
+            "key_id": "01a28f47-3f85-72f4-9b70-ad0cb8108be5",
+            "document": "eyJ2ZXJzaW9uIjoiMi4xLjIiLCJhcnRpZmFjdHMiOlt7InR5cGUiOiJpbWFnZSIsIm5hbWUiOiJsaXRlYmFja3VwLXNlcnZlciIsImltYWdlIjoiZ2hjci5pby9saXRlYmFja3VwL3NlcnZlckBzaGEyNTY6NjQwMjU5MWMyMDY3YmM2ZWY2NDQ3YTI5MjIxNmU2MTY4Mzg4MDc5NTFiNTc4ZDM3NzEzNGQ5MGQ0ZWQ3YzUyNSIsInBsYXRmb3JtcyI6WyJsaW51eC9hbWQ2NCIsImxpbnV4L2FybTY0Il19LHsibmFtZSI6ImxpdGViYWNrdXAtc2VydmVyLWxpbnV4LWFtZDY0IiwiZmlsZW5hbWUiOiJsaXRlYmFja3VwLXNlcnZlci0yLjEuMi1saW51eC1hbWQ2NC50YXIiLCJ1cmwiOiJodHRwczovL2xpdGViYWNrdXAtY2RuLmNvbS9saXRlYmFja3VwLzIuMS4yL2xpdGViYWNrdXAtc2VydmVyLTIuMS4yLWxpbnV4LWFtZDY0LnRhciIsInNoYTI1NiI6Ijk4Zjg5MTI4OTBlM2M5MDk2NmU5M2VmZTY5NDRhMWRmMDVjZGJlYmMxODlmNTQxNDE3MjQyNzg4N2IyZmMzNWEiLCJzaXplIjozMTI2Mjg3MzYsIm9zIjoibGludXgiLCJhcmNoaXRlY3R1cmUiOiJhbWQ2NCJ9LHsibmFtZSI6ImxpdGViYWNrdXAtc2VydmVyLWxpbnV4LWFybTY0IiwiZmlsZW5hbWUiOiJsaXRlYmFja3VwLXNlcnZlci0yLjEuMi1saW51eC1hcm02NC50YXIiLCJ1cmwiOiJodHRwczovL2xpdGViYWNrdXAtY2RuLmNvbS9saXRlYmFja3VwLzIuMS4yL2xpdGViYWNrdXAtc2VydmVyLTIuMS4yLWxpbnV4LWFybTY0LnRhciIsInNoYTI1NiI6IjYwODI0NjhiMjkxMDFkZTk1YTEyNWNjZThjYjgwYzhkOGNkOWExYzQxMmU2YmNkNDEzODc4OTk5MTExMDY4YWEiLCJzaXplIjozMDcyNTY4MzIsIm9zIjoibGludXgiLCJhcmNoaXRlY3R1cmUiOiJhcm02NCJ9XX0",
+            "signature": "zCDjh1RLHa_ycScaq-GWXnTK6kfNFY2WvU_uYQnMlqE0TU-M8IYNq7IunndU2mCWDY-Nfa-lb6KESx5OPovGCw"
+          },
+          "version": "2.1.2"
+        }
+      ],
+      "slug": "server-image",
+      "type": "download"
+    }
+  ]
+}

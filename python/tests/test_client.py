@@ -355,19 +355,27 @@ def test_foreground_backup_gets_the_api_key(tmp_path: Path) -> None:
     assert calls.read_text().splitlines() == [f"backup {API_KEY}"]
 
 
+def test_release_with_default_keys() -> None:
+    assert find_release((METADATA / "package-metadata-2.1.2.json").read_text()).version == "2.1.2"
+    with pytest.raises(SignatureError):
+        find_release((METADATA / "package-metadata-2.1.2-tampered.json").read_text())
+
+
 def test_release_metadata() -> None:
-    release = find_release((METADATA / "package-metadata.json").read_text())
+    fixture_key_id = "01a21b80-c106-7d2a-ab03-c305fbb7d46f"
+    fixture_keys = {fixture_key_id: "iUAcapVFbnp7ojjxLMff2rnx4XZR5wLfLhnjoJY1hhI"}
+    metadata = (METADATA / "package-metadata.json").read_text()
+    release = find_release(metadata, keys=fixture_keys)
     assert release.version == "1.8.0" and release.channels == ["stable"]
     assert release.file("litebackup-linux-amd64").sha256 == "67191ad43a02b3bc4637506825f6c76d749abdc05a65d201a63fd09cbbbcbe60"
     with pytest.raises(LookupError):
-        find_release((METADATA / "package-metadata.json").read_text(), version="0.3.1")
+        find_release(metadata, version="0.3.1", keys=fixture_keys)
     with pytest.raises(SignatureError):
-        find_release((METADATA / "package-metadata-tampered.json").read_text())
+        find_release((METADATA / "package-metadata-tampered.json").read_text(), keys=fixture_keys)
     with pytest.raises(SignatureError):
-        find_release(
-            (METADATA / "package-metadata.json").read_text(),
-            keys={"01a21b80-c106-7d2a-ab03-c305fbb7d46f": "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo"},
-        )
+        find_release(metadata, keys={fixture_key_id: "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo"})
+    with pytest.raises(SignatureError):
+        find_release(metadata)
 
 
 async def test_stopping_with_an_empty_name_or_id_sends_nothing() -> None:

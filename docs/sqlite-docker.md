@@ -23,7 +23,7 @@ your application's image stage. BuildKit sets `TARGETARCH` to `amd64` or `arm64`
 release version and the SHA-256 of its plain Linux executable for that architecture in your build
 configuration. The signed CLI release metadata lists the executable checksum as
 `artifacts[].sha256`. The build fails if the downloaded bytes differ. [Release
-metadata](https://litebackup.com/pkg/metadata)
+metadata](https://litebackup.com/v1/packages/metadata)
 
 ```dockerfile
 # syntax=docker/dockerfile:1.10
@@ -41,10 +41,10 @@ Build the [standalone example](../examples/docker/cli.Dockerfile) with those two
 multi-platform release, supply the matching checksum in each platform's build.
 
 ```sh
-# artifacts[].sha256 of litebackup-linux-amd64 for 2.1.1 in the release metadata
+# artifacts[].sha256 of litebackup-linux-amd64 for 2.1.2 in the release metadata
 LITEBACKUP_SHA256=...
 docker build -f examples/docker/cli.Dockerfile --platform linux/amd64 \
-  --build-arg LITEBACKUP_VERSION=2.1.1 \
+  --build-arg LITEBACKUP_VERSION=2.1.2 \
   --build-arg LITEBACKUP_SHA256="$LITEBACKUP_SHA256" \
   -t litebackup-cli:pinned .
 docker run --rm litebackup-cli:pinned litebackup version

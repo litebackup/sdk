@@ -792,20 +792,40 @@ class LaunchTest < Minitest::Test
 end
 
 class ReleaseTest < Minitest::Test
+  FIXTURE_KEY_ID = "01a21b80-c106-7d2a-ab03-c305fbb7d46f"
+  FIXTURE_KEYS = { FIXTURE_KEY_ID => "iUAcapVFbnp7ojjxLMff2rnx4XZR5wLfLhnjoJY1hhI" }.freeze
+
   def metadata(name)
     File.read(File.join(CONTRACT_ROOT, "binary", name))
   end
 
+  def test_release_with_default_keys
+    release = Litebackup::Internal::Release.find_release(metadata("package-metadata-2.1.2.json"))
+    assert_equal("2.1.2", release.version)
+    assert_raises(Litebackup::Internal::Release::SignatureError) do
+      Litebackup::Internal::Release.find_release(metadata("package-metadata-2.1.2-tampered.json"))
+    end
+  end
+
   def test_release_metadata
-    release = Litebackup::Internal::Release.find_release(metadata("package-metadata.json"), version: "1.8.0")
+    signed_metadata = metadata("package-metadata.json")
+    release = Litebackup::Internal::Release.find_release(signed_metadata, version: "1.8.0", keys: FIXTURE_KEYS)
     assert_equal("1.8.0", release.version)
     assert_equal("litebackup-linux-amd64", release.file("litebackup-linux-amd64").filename)
     assert_raises(Litebackup::Internal::Release::NotListed) { release.file("missing") }
+    tampered_metadata = metadata("package-metadata-tampered.json")
     assert_raises(Litebackup::Internal::Release::SignatureError) do
-      Litebackup::Internal::Release.find_release(metadata("package-metadata-tampered.json"), version: "1.8.0")
+      Litebackup::Internal::Release.find_release(tampered_metadata, version: "1.8.0", keys: FIXTURE_KEYS)
     end
     assert_raises(Litebackup::Internal::Release::NotListed) do
-      Litebackup::Internal::Release.find_release(metadata("package-metadata.json"), version: "9.9.9")
+      Litebackup::Internal::Release.find_release(signed_metadata, version: "9.9.9", keys: FIXTURE_KEYS)
+    end
+    assert_raises(Litebackup::Internal::Release::SignatureError) do
+      wrong_keys = { FIXTURE_KEY_ID => "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo" }
+      Litebackup::Internal::Release.find_release(signed_metadata, version: "1.8.0", keys: wrong_keys)
+    end
+    assert_raises(Litebackup::Internal::Release::SignatureError) do
+      Litebackup::Internal::Release.find_release(signed_metadata, version: "1.8.0")
     end
   end
 end

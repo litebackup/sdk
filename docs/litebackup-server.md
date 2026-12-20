@@ -152,6 +152,7 @@ Keep this listener private. Public client traffic uses HTTPS 443.
 scrape job, alert rules, and a Grafana dashboard.
 
 Update the server through its instance controls, then update each installed
-client with `litebackup install cli`, run as the user that installed it. Keep npm SDK and binary
+client with the [CLI installer](https://litebackup.com/cli.sh) as the original user.
+Restart the client service and check `litebackup status`. Keep npm SDK and binary
 versions aligned when upgrading an app. See [troubleshooting](sqlite-backup-errors.md) for
 compatibility errors and [restore](sqlite-restore.md) for recovery after losing the VM.

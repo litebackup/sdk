@@ -83,7 +83,7 @@ test("sends the SDK version, converts answers to camelCase, and maps errors", as
   for (const request of daemon.requests) {
     assert.equal(request.headers["litebackup-sdk-version"], `typescript/${sdkVersion}`);
   }
-  assert.equal(sdkVersion, "2.1.1");
+  assert.equal(sdkVersion, "2.1.2");
 });
 
 /** Reads every item an iterator yields. */

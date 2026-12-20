@@ -16,6 +16,7 @@ class BuildGemsTest < Minitest::Test
   include WorkingDirectory
 
   METADATA = File.join(CONTRACT_ROOT, "binary")
+  FIXTURE_KEYS = { "01a21b80-c106-7d2a-ab03-c305fbb7d46f" => "iUAcapVFbnp7ojjxLMff2rnx4XZR5wLfLhnjoJY1hhI" }.freeze
   SCRIPT = File.expand_path("../scripts/build-gems", __dir__)
   VERSION = Litebackup::VERSION
   GEM_VERSION = Gem::Version.new(VERSION)
@@ -118,10 +119,9 @@ class BuildGemsTest < Minitest::Test
 
   def test_tampered_metadata_builds_nothing
     error = assert_raises(GemBuild::BuildError) do
-      build(Litebackup::Internal::Release::RELEASE_KEYS, File.join(METADATA, "package-metadata-tampered.json"),
-            version: VERSION, package_version: VERSION)
+      build(FIXTURE_KEYS, File.join(METADATA, "package-metadata-tampered.json"), version: "1.8.0")
     end
-    assert_includes(error.message, "does not hold a verified release")
+    assert_includes(error.message, "the release signature does not match Litebackup's release keys")
     refute_path_exists("out")
   end
 
@@ -158,11 +158,19 @@ class BuildGemsTest < Minitest::Test
     refute_path_exists("out")
   end
 
-  def test_the_command_denies_the_real_release_without_its_binaries
+  def test_the_real_release_without_its_binaries_builds_nothing
+    error = assert_raises(GemBuild::BuildError) do
+      build(FIXTURE_KEYS, File.join(METADATA, "package-metadata.json"), version: "1.8.0")
+    end
+    assert_includes(error.message, "is missing; every platform is built together")
+    refute_path_exists("out")
+  end
+
+  def test_the_command_rejects_the_historical_signing_key
     output, status = Open3.capture2e(RbConfig.ruby, SCRIPT, "--version", "1.8.0", "--output", "out",
                                      @working_directory, File.join(METADATA, "package-metadata.json"))
     assert_equal(1, status.exitstatus, output)
-    assert_includes(output, "is missing; every platform is built together")
+    assert_includes(output, "the release signature does not match Litebackup's release keys")
     refute_path_exists("out")
   end
 end

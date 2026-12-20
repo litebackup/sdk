@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import importlib.machinery
 import importlib.util
 import os
@@ -18,6 +19,7 @@ import pytest
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "build-wheels"
 METADATA = Path(__file__).resolve().parents[2] / "testdata" / "contract" / "binary"
+FIXTURE_KEYS = {"01a21b80-c106-7d2a-ab03-c305fbb7d46f": "iUAcapVFbnp7ojjxLMff2rnx4XZR5wLfLhnjoJY1hhI"}
 
 
 def load_script() -> ModuleType:
@@ -71,23 +73,43 @@ def test_macos_tags_follow_the_minimum_os() -> None:
         build_wheels.macho_platform(macho((11, 0)), "x86_64")
 
 
-def build(*arguments: str) -> subprocess.CompletedProcess[str]:
-    """Calls scripts/build-wheels with arguments."""
-    return subprocess.run([str(SCRIPT), *arguments], capture_output=True, text=True, timeout=300, check=False)
-
-
-def test_tampered_metadata_builds_nothing(tmp_path: Path) -> None:
-    completed = build(
-        "--version", "1.8.0", "--output", str(tmp_path / "out"), str(tmp_path), str(METADATA / "package-metadata-tampered.json")
+def build_with_fixture_keys(monkeypatch: pytest.MonkeyPatch, directory: Path, metadata: str) -> None:
+    build_wheels = load_script()
+    monkeypatch.setattr(build_wheels, "find_release", functools.partial(build_wheels.find_release, keys=FIXTURE_KEYS))
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [str(SCRIPT), "--version", "1.8.0", "--output", str(directory / "out"), str(directory), str(METADATA / metadata)],
     )
-    assert completed.returncode == 1 and "does not hold a verified release" in completed.stderr
+    with pytest.raises(SystemExit) as error:
+        build_wheels.main()
+    assert error.value.code == 1
+
+
+def test_the_command_rejects_the_historical_signing_key(tmp_path: Path) -> None:
+    completed = subprocess.run(
+        [str(SCRIPT), "--version", "1.8.0", "--output", str(tmp_path / "out"), str(tmp_path), str(METADATA / "package-metadata.json")],
+        capture_output=True,
+        text=True,
+        timeout=300,
+        check=False,
+    )
+    assert completed.returncode == 1 and "the release signature does not match Litebackup's release keys" in completed.stderr
     assert not (tmp_path / "out").exists()
 
 
-def test_a_binary_that_does_not_match_builds_nothing(tmp_path: Path) -> None:
+def test_tampered_metadata_builds_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    build_with_fixture_keys(monkeypatch, tmp_path, "package-metadata-tampered.json")
+    assert "the release signature does not match Litebackup's release keys" in capsys.readouterr().err
+    assert not (tmp_path / "out").exists()
+
+
+def test_a_binary_that_does_not_match_builds_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
     (tmp_path / "litebackup-linux-amd64").write_bytes(b"not the signed binary")
-    completed = build("--version", "1.8.0", "--output", str(tmp_path / "out"), str(tmp_path), str(METADATA / "package-metadata.json"))
-    assert completed.returncode == 1 and "does not match release 1.8.0" in completed.stderr
+    build_with_fixture_keys(monkeypatch, tmp_path, "package-metadata.json")
+    assert "does not match release 1.8.0" in capsys.readouterr().err
     assert not (tmp_path / "out").exists()
 
 
@@ -101,9 +123,9 @@ def test_package_metadata_names_the_license_and_project_links() -> None:
     }
 
 
-def test_a_missing_platform_builds_nothing(tmp_path: Path) -> None:
-    completed = build("--version", "1.8.0", "--output", str(tmp_path / "out"), str(tmp_path), str(METADATA / "package-metadata.json"))
-    assert completed.returncode == 1 and "is missing; every platform is built together" in completed.stderr
+def test_a_missing_platform_builds_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    build_with_fixture_keys(monkeypatch, tmp_path, "package-metadata.json")
+    assert "is missing; every platform is built together" in capsys.readouterr().err
     assert not (tmp_path / "out").exists()
 
 

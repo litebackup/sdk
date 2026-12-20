@@ -4,7 +4,7 @@
         "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
         "This file is @generated automatically"
     ],
-    "content-hash": "bc1d8f7a8db448dfbada20b7b17ae000",
+    "content-hash": "34c9ce7702059e9f9e22e3545485b936",
     "packages": [
         {
             "name": "doctrine/dbal",
@@ -533,11 +533,11 @@
         },
         {
             "name": "litebackup/sdk",
-            "version": "2.1.1",
+            "version": "2.1.2",
             "dist": {
                 "type": "path",
                 "url": "../../..",
-                "reference": "b008d55e0ca33e74bd3124b90ea882c1518b810f"
+                "reference": "d5752c9bf96c285efcbe39ef81621c0d0547f58f"
             },
             "require": {
                 "ext-json": "*",
